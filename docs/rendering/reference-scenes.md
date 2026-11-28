@@ -26,7 +26,7 @@ The Blender file's camera is a custom one with depth of field at f/2.8. The refe
 - **The camera** is at (0.4, -1.7, 1.6) in Blender and looks level at the wall, with a lens of 35 mm on a sensor 36 mm wide, so the `Camera`'s `vertical_fov` is 0.5632 radians. The floor and the cube are below the frame. The wall's front takes only bounced light, nearly all of it off the sunlit copper, and the rays from it reach the floor off the screen, so they take the hits' own light (see [World probes](global-illumination.md#world-probes)). The mirror on the left shows the cube's sunlit +y side, about pixel (340, 580), beside its shaded +x side, about (430, 560), and the sunlit floor around it.
 - **The volume** is the room's: a black `Environment` with no ambient light, `Manual` exposure of 2, and AgX.
 
-With the floor on the screen, as in a first framing from farther back, the rays from the wall took the floor's light from the lit scene, which is the copper as the camera sees it. The wall was then 2.1 to 2.6 stops brighter than Cycles before #701's change and after it alike, in one run at Ultra. So a reference that measures the hits' light keeps the surfaces whose light it measures off the screen.
+With the floor on the screen, as in a first framing from farther back, the rays from the wall took the floor's light from the lit scene, which is the copper as the camera sees it. The wall was then 2.1 to 2.6 stops brighter than Cycles, with Filter Glossy on, before the first version of #701's change, which lit the specular lobe as if diffuse, and after it alike, in one run at Ultra. So a reference that measures the hits' light keeps the surfaces whose light it measures off the screen ([#705](https://github.com/aszecsei/cinnabar/issues/705)).
 
 ## Comparing
 
@@ -52,7 +52,7 @@ A change to the global illumination is worth its cost when it brings the image n
 - **Noise:** `refdiff` of single screenshots, whose stops grow with the noise, and [`flickerstat`](../editor/capture.md#flicker) over the screenshots of the lit view and of the `Gi_Diffuse` and `Gi_Specular` debug views. `Gi_Specular` is the world probes' radiance along each pixel's reflection, so it shows their noise, which the screen's own light can hide.
 - **Lag:** `editorctl viewport --viewport 4 --set sunYaw=0.15` turns the sun, and its patch moves. The mean difference of the screenshots that follow from the view where it settles shows how fast the light follows.
 
-The world probes' guided rays (#675) were measured so, two runs of each, at Ultra. With the guide, the mean luminance was 0.17 and 0.18 stops brighter than Cycles, against 0.19 in both runs without it. The dark half of the room was 0.77 to 1.09 stops brighter, against 0.88 to 1.11. The world probes' `Gi_Specular` view, which was the same in every screenshot without the guide (a median spread of 0 codes), flickered with it (0.23 and 0.29 codes, and a p99 step of 6.0 against 4.6 and 5.2). The lit view 1.65 s after a turn of the sun was 1.44 codes from where it settled, against 1.49. The change was not merged.
+The world probes' guided rays (#675) were measured so, against the room's first reference, rendered with Filter Glossy on (see [Making a reference](#making-a-reference)), two runs of each, at Ultra. With the guide, the mean luminance was 0.17 and 0.18 stops brighter than Cycles, against 0.19 in both runs without it. The dark half of the room was 0.77 to 1.09 stops brighter, against 0.88 to 1.11. The world probes' `Gi_Specular` view, which was the same in every screenshot without the guide (a median spread of 0 codes), flickered with it (0.23 and 0.29 codes, and a p99 step of 6.0 against 4.6 and 5.2). The lit view 1.65 s after a turn of the sun was 1.44 codes from where it settled, against 1.49. The change was not merged.
 
 ReSTIR GI's brightness with and without the ray guide (#674) was measured so, with the mean of the dark half's regions, and without the spatial pass, the resolve's clamp or the filter, one at a time, to find which pass moved it (see [Ray guiding](global-illumination.md#ray-guiding)).
 
@@ -67,7 +67,7 @@ blender --background --factory-startup reference.blend --python render_reference
 It changes the scene in memory only, and does not save the `.blend`.
 
 - **The camera** becomes a perspective camera of the same lens and sensor, with no depth of field.
-- **The render** is 1280 × 720, 4096 samples without adaptive sampling, OpenImageDenoise, and on the GPU where Cycles has one. Cycles' clamps are off: they cut the indirect light's fireflies, which is a bias the engine does not have.
+- **The render** is 1280 × 720, 4096 samples without adaptive sampling, OpenImageDenoise, and on the GPU where Cycles has one. Cycles' clamps are off: they cut the indirect light's fireflies, which is a bias the engine does not have. So is Filter Glossy (`blur_glossy`), which raises the roughness of a glossy surface that a ray reaches after a diffuse bounce. With it at its default of 1, the metal scene's copper lit the wall the same at roughness 0.1 as at 0.5, nearly as a diffuse floor would. The room's reference was first rendered with Filter Glossy at 1, and again without it for [#701](https://github.com/aszecsei/cinnabar/issues/701): its mean is 0.065 stops brighter, most of it in the dark west half (see [What the room shows](#what-the-room-shows)).
 - **The images** are `reference.png`, 16-bit RGB in the Standard view at an exposure of one stop, which `refdiff` reads, and `reference_agx.png`, 8-bit in AgX at no exposure, to look at.
 - **The mesh** is `reference_room.gltf` and its `.bin`, the room's object (`Cube.001`) alone, with +Y up. The room's copy in `models/` then had its mesh and materials renamed `Room`, `Wall` and `Blue` by hand, which name its slots.
 - **The arguments** after the output folder are the samples, 4096 by default, the object to export, `Cube.001` by default, and the glTF's name, `reference_room` by default. The metal scene's are `4096 Metal_Scene reference_metal`.
@@ -77,16 +77,18 @@ A new reference is a folder of its own with these files, a model, materials and 
 
 ## What the room shows
 
-At first, on an RTX 5090, with 8 screenshots after 20 s:
+On an RTX 5090, with `just reference room` and 8 screenshots after 20 s, the technique set in the Game view, two runs each, after [#701](https://github.com/aszecsei/cinnabar/issues/701) and against the reference rendered without Filter Glossy:
 
 | | Ultra (ReSTIR GI) | High (split cascades) |
 |---|---|---|
-| Mean luminance | +0.18 stops | +0.15 stops |
-| Pixels' \|stops\|, p50 / p90 / p99 | 0.43 / 1.02 / 1.39 | 0.39 / 0.90 / 1.30 |
-| The dark west half (2nd and 3rd columns) | +0.8 to +1.0 | +0.7 to +0.9 |
-| The sunlit patch (centre right) | +0.05 to +0.1 | +0.03 to +0.08 |
-| The east wall's sunlit corner (pixel 1155,360) | 0.197 against 0.155 | |
+| Mean luminance | +0.13 to +0.14 stops | +0.14 to +0.15 stops |
+| Pixels' \|stops\|, p50 / p90 / p99 | 0.38–0.40 / 0.89–0.97 / 1.04–1.09 | 0.40–0.43 / 0.87–0.95 / 1.20–1.22 |
+| The dark west half (2nd and 3rd columns) | +0.67 to +0.95 | +0.62 to +0.94 |
+| The sunlit patch (centre right) | −0.03 to +0.06 | −0.02 to +0.09 |
+| The east wall's sunlit corner (pixel 1155,360, red) | 0.197 against 0.160 | 0.197 against 0.160 |
 
-- **The indirect light is too bright.** Every surface that takes only bounced light is 0.7 to 1 stop brighter than Cycles, with both techniques, so the cause is likely what they share: the world probes, the hits' light, or the bounces past the first.
-- **The direct light is right.** The sunlit blue patch is within a tenth of a stop. The east wall's sunlit corner is 0.35 stops brighter, which is the material model, not the global illumination: Cycles' Principled BSDF takes the diffuse's share from what the specular reflects, which at the camera's grazing angle there is most of it, and the engine's diffuse does not.
+The same screenshots against the first reference, rendered with Filter Glossy on, read +0.19 to +0.22 stops in their mean and +0.77 to +1.09 in the dark west half. At first, before #701 and against that reference, the means were +0.18 stops at Ultra and +0.15 at High, and the dark west half +0.7 to +1.0.
+
+- **The indirect light is too bright.** Every surface that takes only bounced light is 0.6 to 0.95 stops brighter than Cycles, with both techniques, so the cause is likely what they share: the world probes, the hits' light, or the bounces past the first. Filter Glossy made the reference's dark half about 0.15 stops darker than it is, which is part of what was measured before.
+- **The direct light is right.** The sunlit blue patch is within a tenth of a stop. The east wall's sunlit corner is 0.3 stops brighter, which is the material model, not the global illumination: Cycles' Principled BSDF takes the diffuse's share from what the specular reflects, which at the camera's grazing angle there is most of it, and the engine's diffuse does not.
 - **The corner is missing light.** Next to the east wall, the blue wall is darker than in Cycles (blue in the ratio map): the light that bounces between the sunlit corner and the end wall, a few centimeters apart, is lost.

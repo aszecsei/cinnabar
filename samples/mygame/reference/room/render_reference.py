@@ -48,6 +48,9 @@ c.samples = samples
 c.use_adaptive_sampling = False
 c.sample_clamp_indirect = 0
 c.sample_clamp_direct = 0
+# Filter Glossy blurs a glossy surface that a ray reaches after a diffuse bounce, which makes a metal's light on the
+# surfaces around it nearly diffuse whatever its roughness. The engine has no such blur.
+c.blur_glossy = 0
 c.use_denoising = True
 
 # The comparison image: no tone curve, one stop of exposure, 16-bit sRGB-encoded, so it decodes to scene-linear * 2.
