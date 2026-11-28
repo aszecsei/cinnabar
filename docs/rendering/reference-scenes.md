@@ -2,7 +2,7 @@
 
 A reference scene is a scene of the sample with a path traced image of the same view: Blender's Cycles, with the same geometry, materials, sun and camera. `tools/refdiff` compares the engine's image with it in linear light, so the global illumination can be tuned toward a known answer instead of toward what looks right (`samples/mygame/reference/`, `tools/refdiff`).
 
-**In this document:** [The reference room](#the-reference-room) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
+**In this document:** [The reference room](#the-reference-room) · [The metal scene](#the-metal-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
 
 ## The reference room
 
@@ -15,6 +15,18 @@ A reference scene is a scene of the sample with a path traced image of the same 
 - **The volume.** A black `Environment` with no ambient light, `Manual` exposure of 2 (one stop, as the reference has), and AgX for viewing.
 
 The Blender file's camera is a custom one with depth of field at f/2.8. The reference drops both for a plain perspective camera of the same lens, since the engine's image has neither (see [Making a reference](#making-a-reference)).
+
+## The metal scene
+
+`scenes/reference_metal.scene`, from `samples/mygame/reference/metal/reference.blend`, which `build_reference.py` there builds (`blender --background --factory-startup --python build_reference.py -- reference.blend`). It checks a metal's light as the global illumination's rays see it ([#701](https://github.com/aszecsei/cinnabar/issues/701)).
+
+- **Geometry.** A floor 6 m square and 10 cm thick, a wall 3 m high and 20 cm thick along its back, a cube of 80 cm on the floor, and a mirror 2.8 m wide and 1.6 m high, 25 cm in front of the wall's left half. `models/reference_metal/reference_metal.gltf` is the four boxes joined, with their transforms applied, as `Metal_Scene`, with the slots `Wall`, `Metal` and `Mirror`. The room's coordinates apply: Blender's (x, y, z) is (-x, z, -y) in the scene.
+- **Materials.** The wall is `reference_metal_wall`, 0.8 grey, roughness 0.5 and metallic 0. The floor and the cube are `reference_metal_copper`, a copper of (0.955, 0.638, 0.538), roughness 0.5 and metallic 1. The mirror is `reference_metal_mirror`, 0.95 grey, roughness 0.05 and metallic 1.
+- **The sun** is 1 W/m², with an angle of 0.526°, and travels along (0.4, -0.5, -0.77) normalized in Blender, (-0.399, -0.769, 0.499) in the scene. It lights the floor, the cube's top and its +y and -x sides from above the wall's back, so the wall's front, the floor along it, the mirror and the cube's other sides are in shade.
+- **The camera** is at (0.4, -1.7, 1.6) in Blender and looks level at the wall, with a lens of 35 mm on a sensor 36 mm wide, so the `Camera`'s `vertical_fov` is 0.5632 radians. The floor and the cube are below the frame. The wall's front takes only bounced light, nearly all of it off the sunlit copper, and the rays from it reach the floor off the screen, so they take the hits' own light (see [World probes](global-illumination.md#world-probes)). The mirror on the left shows the cube's sunlit +y side, about pixel (340, 580), beside its shaded +x side, about (430, 560), and the sunlit floor around it.
+- **The volume** is the room's: a black `Environment` with no ambient light, `Manual` exposure of 2, and AgX.
+
+With the floor on the screen, as in a first framing from farther back, the rays from the wall took the floor's light from the lit scene, which is the copper as the camera sees it. The wall was then 2.1 to 2.6 stops brighter than Cycles before #701's change and after it alike, in one run at Ultra. So a reference that measures the hits' light keeps the surfaces whose light it measures off the screen.
 
 ## Comparing
 
@@ -46,10 +58,10 @@ ReSTIR GI's brightness with and without the ray guide (#674) was measured so, wi
 
 ## Making a reference
 
-`reference/<name>/render_reference.py` renders the reference from the `.blend` with Blender in the background, and exports the mesh:
+`reference/room/render_reference.py` renders a reference from its `.blend` with Blender in the background, and exports the mesh:
 
 ```
-blender --background reference.blend --python render_reference.py -- <out_dir> [samples]
+blender --background --factory-startup reference.blend --python render_reference.py -- <out_dir> [samples] [object] [name]
 ```
 
 It changes the scene in memory only, and does not save the `.blend`.
@@ -58,6 +70,8 @@ It changes the scene in memory only, and does not save the `.blend`.
 - **The render** is 1280 × 720, 4096 samples without adaptive sampling, OpenImageDenoise, and on the GPU where Cycles has one. Cycles' clamps are off: they cut the indirect light's fireflies, which is a bias the engine does not have.
 - **The images** are `reference.png`, 16-bit RGB in the Standard view at an exposure of one stop, which `refdiff` reads, and `reference_agx.png`, 8-bit in AgX at no exposure, to look at.
 - **The mesh** is `reference_room.gltf` and its `.bin`, the room's object (`Cube.001`) alone, with +Y up. The room's copy in `models/` then had its mesh and materials renamed `Room`, `Wall` and `Blue` by hand, which name its slots.
+- **The arguments** after the output folder are the samples, 4096 by default, the object to export, `Cube.001` by default, and the glTF's name, `reference_room` by default. The metal scene's are `4096 Metal_Scene reference_metal`.
+- **`--factory-startup`** keeps Blender's add-ons out, which can fail to load in the background.
 
 A new reference is a folder of its own with these files, a model, materials and a scene made as the room's are, and `just reference <name>`.
 

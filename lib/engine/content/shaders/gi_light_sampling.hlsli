@@ -96,14 +96,13 @@ uint light_cells_at(uint buffer, uint offset, Light_Grid g, Light_Cells c, uint 
 }
 
 // Hit_Choice is the light that a hit picked: its light at the hit with the cosine, before the shadow, the direction
-// toward it and how far its shadow ray goes, its weight, the weights' sum over its target, which is 0 when the hit
-// picked none, and whether it is an emissive triangle.
+// toward it and how far its shadow ray goes, and its weight, the weights' sum over its target, which is 0 when the
+// hit picked none.
 struct Hit_Choice {
 	float3 light;
 	float3 direction;
 	float distance;
 	float weight;
-	bool emitter;
 };
 
 float hit_target(float3 light) {
@@ -118,7 +117,6 @@ Hit_Choice pick_hit_light(uint buffer, uint offset, uint candidates, uint emitte
 	choice.direction = normal;
 	choice.distance = 0;
 	choice.weight = 0;
-	choice.emitter = false;
 	Light_Grid g = cn_buffer(buffer).Load<Light_Grid>(offset);
 	Light_Cells c = light_grid_cells(buffer, offset, g, p);
 	// The build writes a count of 0 when the triangles have no power.
@@ -154,7 +152,6 @@ Hit_Choice pick_hit_light(uint buffer, uint offset, uint candidates, uint emitte
 			choice.light = lit;
 			choice.direction = light.direction;
 			choice.distance = length(l.position - p);
-			choice.emitter = false;
 			target = t;
 		}
 	}
@@ -191,7 +188,6 @@ Hit_Choice pick_hit_light(uint buffer, uint offset, uint candidates, uint emitte
 			choice.direction = direction;
 			// The shadow ray stops short of the triangle, so the emitter does not shadow itself.
 			choice.distance = max(distance * (1 - 1e-3) - 1e-3, 0);
-			choice.emitter = true;
 			target = t;
 		}
 	}

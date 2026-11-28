@@ -1,7 +1,9 @@
 """Renders a reference scene's image for tools/refdiff and exports its mesh (see docs/rendering/reference-scenes.md#making-a-reference).
 It changes the scene in memory only, and writes nothing but its outputs.
 
-usage: blender --background reference.blend --python render_reference.py -- <out_dir> [samples]
+usage: blender --background reference.blend --python render_reference.py -- <out_dir> [samples] [object] [name]
+
+object is the mesh to export, Cube.001 by default (the room's), and name its glTF's, reference_room by default.
 """
 import os
 import sys
@@ -11,6 +13,8 @@ import bpy
 argv = sys.argv[sys.argv.index("--") + 1:]
 out = os.path.abspath(argv[0])
 samples = int(argv[1]) if len(argv) > 1 else 4096
+object_name = argv[2] if len(argv) > 2 else "Cube.001"
+gltf_name = argv[3] if len(argv) > 3 else "reference_room"
 os.makedirs(out, exist_ok=True)
 scene = bpy.context.scene
 
@@ -64,12 +68,12 @@ scene.render.image_settings.color_depth = "8"
 img = bpy.data.images["Render Result"]
 img.save_render(os.path.join(out, "reference_agx.png"), scene=scene)
 
-# The room's mesh alone, glTF with +Y up.
+# The scene's mesh alone, glTF with +Y up.
 bpy.ops.object.select_all(action="DESELECT")
-room = bpy.data.objects["Cube.001"]
-room.select_set(True)
-bpy.context.view_layer.objects.active = room
-bpy.ops.export_scene.gltf(filepath=os.path.join(out, "reference_room.gltf"), export_format="GLTF_SEPARATE",
+mesh = bpy.data.objects[object_name]
+mesh.select_set(True)
+bpy.context.view_layer.objects.active = mesh
+bpy.ops.export_scene.gltf(filepath=os.path.join(out, gltf_name + ".gltf"), export_format="GLTF_SEPARATE",
                           use_selection=True, export_yup=True, export_apply=True, export_materials="EXPORT",
                           export_cameras=False, export_lights=False)
 print("DONE", out)

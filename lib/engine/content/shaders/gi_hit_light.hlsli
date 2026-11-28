@@ -105,11 +105,8 @@ float4 hit_light(Hit_Record hit, uint surfaces, uint ray, Hit_Lights lights, Pro
 		}
 		uint state = lowbias32(lights.seed ^ lowbias32(ray));
 		Hit_Choice choice = pick_hit_light(lights.light_grid, lights.light_grid_offset, lights.candidates, lights.emitters, lights.emitter_count, origin, normal, state);
-		float3 emitted = 0;
 		if (choice.weight > 0) {
-			float3 picked = choice.light * choice.weight * hit_shadow(lights, origin, choice.direction, choice.distance);
-			direct += picked;
-			emitted = choice.emitter ? picked : 0;
+			direct += choice.light * choice.weight * hit_shadow(lights, origin, choice.direction, choice.distance);
 		}
 		// The probes' light without the listed emitters', which the hit sampled itself.
 		grid.irradiance = grid.irradiance_hit;
@@ -119,14 +116,14 @@ float4 hit_light(Hit_Record hit, uint surfaces, uint ray, Hit_Lights lights, Pro
 			bounce = ambient_light(frame.ambient, normal);
 		}
 		light += albedo / PI * direct + albedo * bounce;
-		// The specular part, so a metal is not black: where the probes count, the light that they give around the normal,
-		// and elsewhere the sky's cubemap along the reflection, at the hit's roughness. A second probe lookup along the
+		// The specular part, so a metal is not black, taken as if it were diffuse: the direct light over π, as the diffuse
+		// albedo takes it, and where the probes count, the light that they give around the normal, and elsewhere the sky's
+		// cubemap along the reflection, at the hit's roughness. The direct light holds the directional lights and the
+		// picked light or emitter, none of which the probes' hit irradiance holds. A second probe lookup along the
 		// reflection hung the GPU on an RTX 5090, as the screen light did here (see gi_hit_screen.hlsli).
 		float3 specular = hit_specular(s);
 		if (any(specular > 0)) {
-			light += specular * (probes ? bounce : frame_sky_specular(reflect(direction, normal), hit_roughness(s)));
-			// The emitters' light, which the probes' light leaves out, as a surrounding as bright would give.
-			light += specular * emitted / PI;
+			light += specular * (direct / PI + (probes ? bounce : frame_sky_specular(reflect(direction, normal), hit_roughness(s))));
 		}
 	}
 	return float4(light, hit.t);
