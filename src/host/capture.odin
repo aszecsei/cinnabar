@@ -25,8 +25,10 @@ CAPTURE :: #config(CAPTURE, true)
 // The history ring's frames and the time between them: five seconds at ten frames per second.
 RING_FRAMES :: 50
 RING_INTERVAL :: 100 * time.Millisecond
-// A screenshot request that finds no free capture slot for this many frames fails with a reason.
-CAPTURE_WAIT_FRAMES :: 8
+// A screenshot request that finds no free capture slot for this long fails with a reason: what 8 frames were at 60
+// frames a second, as a time, because the frame rate is the display's or the limit's (see
+// docs/gpu/presentation.md#pacing).
+CAPTURE_WAIT :: 8 * time.Second / 60
 // The GIF's delay between frames, in hundredths of a second.
 GIF_DELAY_CS :: 10
 
@@ -72,10 +74,11 @@ In_Flight :: struct {
 }
 
 Request :: struct {
-	id:     u32,
-	kind:   link.Capture_Kind,
-	path:   string,
-	waited: int,
+	id:            u32,
+	kind:          link.Capture_Kind,
+	path:          string,
+	// When it first found no free capture slot, or zero.
+	waiting_since: time.Tick,
 }
 
 Job_Kind :: enum u8 {
@@ -270,11 +273,13 @@ capture_tick :: proc(c: ^Capture) {
 	if !core.request_frame_capture(c.next_ticket) {
 		if screenshot >= 0 {
 			r := &c.requests[screenshot]
-			r.waited += 1
-			if r.waited >= CAPTURE_WAIT_FRAMES {
+			if r.waiting_since == {} {
+				r.waiting_since = time.tick_now()
+			}
+			if time.tick_since(r.waiting_since) >= CAPTURE_WAIT {
 				reason := fmt.tprintf(
-					"no frame was captured for %d frames; the window may be minimized, or the capture's viewport is not open",
-					CAPTURE_WAIT_FRAMES,
+					"no frame was captured for %v; the window may be minimized, or the capture's viewport is not open",
+					CAPTURE_WAIT,
 				)
 				link_send(
 					c.editor,
@@ -387,7 +392,12 @@ take_frame :: proc(c: ^Capture, done: gpu.Frame_Capture) {
 			inject_at(
 				&c.requests,
 				0,
-				Request{id = f.id, kind = .Screenshot, path = f.path, waited = 1},
+				Request {
+					id = f.id,
+					kind = .Screenshot,
+					path = f.path,
+					waiting_since = time.tick_now(),
+				},
 			)
 		} else {
 			delete(f.path, runtime.heap_allocator())

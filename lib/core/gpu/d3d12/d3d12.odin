@@ -118,6 +118,7 @@ dev: struct {
 	// Shared mode renders into shared textures instead of the swapchain (see shared.odin).
 	shared_mode:         bool,
 	shared:              Shared_State,
+	pacing:              Pacing,
 	// The host's frame captures (see capture.odin).
 	captures:            Captures,
 	using resources:     Resources,
@@ -212,6 +213,7 @@ init :: proc(window: rawptr, size: [2]i32, shared_name := "", adapter: u64 = 0) 
 	init_denoisers()
 	init_timestamps() or_return
 	init_captures()
+	init_pacing() or_return
 	for &frame in dev.frames {
 		init_upload_ring(&frame.upload) or_return
 	}
@@ -229,6 +231,7 @@ shutdown :: proc() {
 	}
 	release_back_buffers()
 	release_shared_target()
+	shutdown_pacing()
 	if dev.latency_waitable != nil {
 		win.CloseHandle(dev.latency_waitable)
 	}
@@ -375,6 +378,7 @@ begin_frame :: proc(size: [2]i32) {
 		begin_wait("Wait for swapchain")
 		win.WaitForSingleObjectEx(dev.latency_waitable, 1000, true)
 		profile.end_zone()
+		pace_window_frame()
 		dev.back_buffer_index = dev.swapchain->GetCurrentBackBufferIndex()
 		target.resource = dev.back_buffers[dev.back_buffer_index]
 		target.rtv = rtv_handle(gpu.MAX_TEXTURES + dev.back_buffer_index)
@@ -604,7 +608,7 @@ end_frame :: proc() {
 	if dev.shared_mode {
 		end_shared_frame()
 	} else {
-		hr := dev.swapchain->Present(1, {})
+		hr := dev.swapchain->Present(dev.pacing.sync_interval, {})
 		if hr == dxgi.ERROR_DEVICE_REMOVED || hr == dxgi.ERROR_DEVICE_RESET {
 			log.panicf("d3d12: device removed: 0x%8x", u32(dev.device->GetDeviceRemovedReason()))
 		}
@@ -939,7 +943,8 @@ OUTPUT_COLOR_SPACE := [gpu.Output_Mode]dxgi.COLOR_SPACE_TYPE {
 @(private = "file")
 update_output :: proc() {
 	if dev.frame_index % DISPLAY_CHECK_FRAMES == 0 || !dev.factory->IsCurrent() {
-		display := find_display()
+		display, refresh_hz := find_display()
+		dev.pacing.window_refresh_hz = refresh_hz
 		if display != dev.output.display {
 			log.infof("d3d12: display %v", display)
 		}

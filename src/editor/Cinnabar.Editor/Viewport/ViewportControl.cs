@@ -204,7 +204,7 @@ public sealed class ViewportControl : Control
         }
         // The fence says the frame is finished, so the copy reads a complete frame. The host draws into this texture
         // again only after the editor acknowledges the copy (see docs/editor/viewport.md#viewport).
-        image.Present(device.Context, frames.Texture(latest), latest, attachment.Surface);
+        image.Present(device, frames, latest, attachment.Surface);
         Session.Presented(latest);
     }
 

@@ -91,6 +91,8 @@ ACCEL_TRIANGLE_BYTES :: 64
 @(private = "file")
 state: struct {
 	frame_start:      time.Tick,
+	// The most frames a second, or 0 for no limit.
+	frame_rate_limit: int,
 	frame_target:     gpu.Texture,
 	// The null backend has no display, so Auto gives Sdr, but the other requests change the frame target's format.
 	request:          gpu.Output_Request,
@@ -320,9 +322,19 @@ pipeline_ready :: proc(pipeline: gpu.Pipeline) -> bool {
 	return pipeline_status(pipeline) == .Ready
 }
 
+// set_frame_rate_limit makes fps the most frames a second from the next frame on, or lifts the limit with 0. The null
+// backend has no display, so a limit only lengthens its FRAME_TIME.
+set_frame_rate_limit :: proc(fps: int) {
+	state.frame_rate_limit = max(fps, 0)
+}
+
 begin_frame :: proc(size: [2]i32) {
-	if elapsed := time.tick_since(state.frame_start); elapsed < FRAME_TIME {
-		time.sleep(FRAME_TIME - elapsed)
+	frame_time := FRAME_TIME
+	if state.frame_rate_limit > 0 {
+		frame_time = max(frame_time, time.Second / time.Duration(state.frame_rate_limit))
+	}
+	if elapsed := time.tick_since(state.frame_start); elapsed < frame_time {
+		time.sleep(frame_time - elapsed)
 	}
 	state.frame_start = time.tick_now()
 	state.recording = size.x > 0 && size.y > 0

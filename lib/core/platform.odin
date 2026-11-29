@@ -99,6 +99,7 @@ Platform :: struct {
 	output_override:    Maybe(gpu.Output_Request),
 	// The output that the game asked for last, or the override's: what Display_State reports.
 	output_request:     gpu.Output_Request,
+	frame_rate_limit:   i32,
 	// The host renders into shared textures for the editor, with the window hidden, so window modes do not apply. A
 	// mode change in it is logged once.
 	shared_mode:        bool,
@@ -262,6 +263,7 @@ init :: proc(
 		display_resolutions             = display_resolutions,
 		display_state                   = display_state,
 		set_window_mode                 = set_window_mode,
+		set_frame_rate_limit            = set_frame_rate_limit,
 		jobs_run                        = jobs.run,
 		jobs_wait                       = jobs.wait,
 		jobs_lock                       = jobs.lock,
@@ -618,7 +620,16 @@ display_state :: proc() -> Display_State {
 	state := _window_display_state()
 	state.hdr_available = backend.output().display.hdr
 	state.output = platform.output_request
+	state.frame_rate_limit = platform.frame_rate_limit
 	return state
+}
+
+// set_frame_rate_limit makes fps the most frames a second from the next frame on, in shared mode as in a window, or
+// lifts the limit with 0 (see docs/gpu/presentation.md#pacing). It clamps fps to MAX_FRAME_RATE_LIMIT.
+@(private = "file")
+set_frame_rate_limit :: proc(fps: i32) {
+	platform.frame_rate_limit = clamp(fps, 0, MAX_FRAME_RATE_LIMIT)
+	backend.set_frame_rate_limit(int(platform.frame_rate_limit))
 }
 
 // set_window_mode shows the window in a mode and a size, from the next frame on (see

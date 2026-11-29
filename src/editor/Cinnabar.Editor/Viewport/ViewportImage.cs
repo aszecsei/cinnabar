@@ -62,10 +62,12 @@ sealed class ViewportImage : IAsyncDisposable
     }
 
     /// <summary>Copies a frame into the image and gives it to the surface. Call only when <see cref="Ready"/>.</summary>
-    public void Present(ID3D11DeviceContext context, ID3D11Texture2D frame, ulong number, CompositionDrawingSurface surface)
+    public void Present(ViewportDevice device, SharedFrames frames, ulong number, CompositionDrawingSurface surface)
     {
+        var context = device.Context;
         _mutex.AcquireSync(0, int.MaxValue);
-        context.CopyResource(_texture, frame);
+        context.CopyResource(_texture, frames.Texture(number));
+        frames.SignalCopied(device.Context4, number);
         context.End(_copied);
         Copying = number;
         context.Flush();

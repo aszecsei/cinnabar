@@ -14,11 +14,12 @@ import "cinnabar:engine/script"
 @(test)
 display_settings_round_trip_and_keep_other_lines :: proc(t: ^testing.T) {
 	choice := Display_Choice {
-		mode        = .Fullscreen,
-		width       = 2560,
-		height      = 1440,
-		output      = .Sdr,
-		paper_white = 275.5,
+		mode             = .Fullscreen,
+		width            = 2560,
+		height           = 1440,
+		output           = .Sdr,
+		paper_white      = 275.5,
+		frame_rate_limit = 120,
 	}
 	before := "# Mine.\nquality.preset = High\noutput = Hdr10\n\nui.scale = 1.5\ndisplay.mode = Windowed\n"
 	text := with_display(before, choice, context.temp_allocator)
@@ -31,12 +32,13 @@ display_settings_round_trip_and_keep_other_lines :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		settings.display.given,
-		Display_Keys{.Mode, .Width, .Height, .Paper_White},
+		Display_Keys{.Mode, .Width, .Height, .Paper_White, .Frame_Rate_Limit},
 	)
 	testing.expect_value(t, settings.display.mode, core.Window_Mode.Fullscreen)
 	testing.expect_value(t, settings.display.width, i32(2560))
 	testing.expect_value(t, settings.display.height, i32(1440))
 	testing.expect_value(t, settings.display.paper_white, f32(275.5))
+	testing.expect_value(t, settings.display.frame_rate_limit, i32(120))
 	// The other lines stay, in their places, and the keys that the file had are replaced, not repeated.
 	testing.expect(
 		t,
@@ -59,6 +61,9 @@ display_settings_round_trip_and_keep_other_lines :: proc(t: ^testing.T) {
 	parse(kept, &again)
 	testing.expect_value(t, again.display.paper_white, f32(150))
 	testing.expect_value(t, again.display.mode, core.Window_Mode.Windowed)
+	// No limit is a choice too, which the file keeps as 0.
+	testing.expect_value(t, again.display.frame_rate_limit, i32(0))
+	testing.expect_value(t, .Frame_Rate_Limit in again.display.given, true)
 }
 
 @(test)
@@ -66,11 +71,16 @@ display_keys_that_do_not_fit_are_problems :: proc(t: ^testing.T) {
 	settings: Settings
 	problems := make([dynamic]string, context.temp_allocator)
 	parse(
-		"display.mode = Maximized\ndisplay.width = 0\ndisplay.height = wide\ndisplay.paper_white = 900\ndisplay.paper_white = 79\n",
+		"display.mode = Maximized\ndisplay.width = 0\ndisplay.height = wide\ndisplay.paper_white = 900\ndisplay.paper_white = 79\ndisplay.frame_rate_limit = -1\ndisplay.frame_rate_limit = 1001\ndisplay.frame_rate_limit = 59.94\n",
 		&settings,
 		&problems,
 	)
-	testing.expect_value(t, len(problems), 5)
+	testing.expect_value(t, len(problems), 8)
+	testing.expect_value(
+		t,
+		problems[5],
+		`6: display.frame_rate_limit takes a whole number of frames a second from 0, for no limit, to 1000, not "-1"`,
+	)
 	testing.expect_value(
 		t,
 		problems[0],
@@ -88,6 +98,8 @@ Fake_Display :: struct {
 	// What set_window_mode gives back, and how often it was called.
 	accepts:      bool,
 	calls:        int,
+	// How often set_frame_rate_limit was called.
+	limit_calls:  int,
 	output:       gpu.Output_Request,
 	display:      gpu.Display,
 	files:        map[string]string,
@@ -132,6 +144,10 @@ fake_platform :: proc(arena: ^virtual.Arena) -> core.Platform_API {
 		},
 		gpu_request_output = proc(request: gpu.Output_Request) {
 			fake.output = request
+		},
+		set_frame_rate_limit = proc(fps: i32) {
+			fake.state.frame_rate_limit = fps
+			fake.limit_calls += 1
 		},
 		gpu_output = proc() -> gpu.Output {
 			return {display = fake.display}
@@ -328,6 +344,38 @@ assert(Display.save())
 }
 
 @(test)
+display_set_and_save_the_frame_rate_limit :: proc(t: ^testing.T) {
+	reset_fake()
+	defer free_fake()
+	renderer := run_display_script(
+		t,
+		`
+assert(Display.get().frame_rate_limit == 0, "no limit at the start")
+for _, fps in { -1, 1001, 59.94 } do
+	local ok, err = pcall(Display.set, { frame_rate_limit = fps })
+	assert(not ok and string.find(err, "frame_rate_limit takes a whole number of frames a second from 0", 1, true), err)
+end
+local ok, err = pcall(Display.set, { frame_rate_limit = "60" })
+assert(not ok and string.find(err, "frame_rate_limit takes a number", 1, true), err)
+Display.set({ frame_rate_limit = 60 })
+assert(Display.get().frame_rate_limit == 60)
+-- The same limit again does not reach the platform.
+Display.set({ frame_rate_limit = 60 })
+assert(Display.save())
+Display.set({ frame_rate_limit = 0 })
+assert(Display.get().frame_rate_limit == 0)
+`,
+	)
+	defer free(renderer)
+	testing.expect_value(t, fake.limit_calls, 2)
+	testing.expect_value(t, fake.calls, 0)
+
+	saved: Settings
+	parse(fake.files["game/project.user.settings"], &saved)
+	testing.expect_value(t, saved.display.frame_rate_limit, i32(60))
+}
+
+@(test)
 the_definitions_have_the_display_library_and_its_types :: proc(t: ^testing.T) {
 	reset_fake()
 	defer free_fake()
@@ -353,7 +401,7 @@ the_definitions_have_the_display_library_and_its_types :: proc(t: ^testing.T) {
 		"\n",
 		context.temp_allocator,
 	)
-	for fragment in ([]string{"type DisplaySize = {\n\twidth: number,\n\theight: number,\n}", "type DisplayState = {\n\tmode: string,\n\twidth: number,\n\theight: number,\n\thdr: boolean,\n\thdr_available: boolean,\n\tpaper_white: number,\n}", "type DisplayChange = {\n\tmode: string?,\n\twidth: number?,\n\theight: number?,\n\thdr: boolean?,\n\tpaper_white: number?,\n}", "modes: () -> { string }", "resolutions: () -> { DisplaySize }", "get: () -> DisplayState", "set: (change: DisplayChange) -> ()", "save: () -> boolean"}) {
+	for fragment in ([]string{"type DisplaySize = {\n\twidth: number,\n\theight: number,\n}", "type DisplayState = {\n\tmode: string,\n\twidth: number,\n\theight: number,\n\thdr: boolean,\n\thdr_available: boolean,\n\tpaper_white: number,\n\tframe_rate_limit: number,\n}", "type DisplayChange = {\n\tmode: string?,\n\twidth: number?,\n\theight: number?,\n\thdr: boolean?,\n\tpaper_white: number?,\n\tframe_rate_limit: number?,\n}", "modes: () -> { string }", "resolutions: () -> { DisplaySize }", "get: () -> DisplayState", "set: (change: DisplayChange) -> ()", "save: () -> boolean"}) {
 		testing.expectf(
 			t,
 			strings.contains(text, fragment),
@@ -374,7 +422,10 @@ a_refused_window_change_is_not_committed :: proc(t: ^testing.T) {
 	renderer := new(render.Renderer)
 	defer free(renderer)
 	settings: Settings
-	parse("display.mode = Borderless\ndisplay.paper_white = 200\noutput = Sdr\n", &settings)
+	parse(
+		"display.mode = Borderless\ndisplay.paper_white = 200\ndisplay.frame_rate_limit = 60\noutput = Sdr\n",
+		&settings,
+	)
 	applied: Maybe(Display_File)
 
 	// The window refuses: nothing is committed, the output and the paper white apply, and the next refresh tries again.
@@ -384,6 +435,7 @@ a_refused_window_change_is_not_committed :: proc(t: ^testing.T) {
 	testing.expect_value(t, fake.calls, 1)
 	testing.expect_value(t, fake.output, gpu.Output_Request.Sdr)
 	testing.expect_value(t, renderer.paper_white, f32(200))
+	testing.expect_value(t, fake.state.frame_rate_limit, i32(60))
 	testing.expect_value(t, fake.state.mode, core.Window_Mode.Windowed)
 
 	fake.accepts = true
