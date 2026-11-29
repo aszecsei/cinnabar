@@ -2,7 +2,10 @@
 metal floor in the sun, a grey wall beside it in its own shade, a rough metal cube on the floor and a mirror that shows
 the cube from in front of the wall, under a black sky. It prints the camera and the sun as the engine's scene gives them.
 
-usage: blender --background --factory-startup --python build_reference.py -- <out.blend>
+usage: blender --background --factory-startup --python build_reference.py -- <out.blend> [far]
+
+With far, the camera stands back and above, so the sunlit floor is on the screen below the wall, as the metal_far
+reference has it.
 """
 import math
 import os
@@ -13,6 +16,7 @@ from mathutils import Matrix, Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 out = os.path.abspath(argv[0])
+far = len(argv) > 1 and argv[1] == "far"
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -86,9 +90,10 @@ sun.rotation_quaternion = travel.to_track_quat("-Z", "Y")
 
 # The camera looks level at the wall and the mirror, which shows the cube. The floor and the cube are below the frame, so
 # the GI's rays from the wall take the floor's light from the hits' own light, not from the screen's (see
-# docs/rendering/global-illumination.md#world-probes).
-eye = Vector((0.4, -1.7, 1.6))
-target = Vector((0.4, 3, 1.6))
+# docs/rendering/global-illumination.md#world-probes). The far camera looks down at the wall from behind the floor, so
+# the sunlit copper is on the screen and those rays find it in last frame's lit scene.
+eye = Vector((0.4, -5, 3.5)) if far else Vector((0.4, -1.7, 1.6))
+target = Vector((0.4, 2, 0.3)) if far else Vector((0.4, 3, 1.6))
 cam_data = bpy.data.cameras.new("Camera")
 cam_data.lens = 35
 cam_data.sensor_width = 36
