@@ -1,8 +1,9 @@
 // A traced ray's hit that the screen shows takes its light from the global illumination's lit scene of last frame (see
 // docs/rendering/global-illumination.md#world-probes), as the cascades' rays do: the light of small emissive surfaces
-// that few rays hit, and of everything that the cascades lit. A pass includes it with the camera's frame constants set,
-// and calls it in a pass of its own, after the hits' light: folded into the light's shader beside its probe lookups, it
-// hung the GPU on an RTX 5090.
+// that few rays hit, and of everything that the cascades lit. The lit scene is the light toward the camera, so only a
+// hit whose light is mostly diffuse takes it (gi_probe_screen.hlsl). A pass includes it with the camera's frame
+// constants set, and calls it in a pass of its own, after the hits' light: folded into the light's shader beside its
+// probe lookups, it hung the GPU on an RTX 5090.
 #ifndef GI_HIT_SCREEN_HLSLI
 #define GI_HIT_SCREEN_HLSLI
 

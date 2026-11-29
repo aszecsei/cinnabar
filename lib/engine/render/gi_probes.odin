@@ -697,8 +697,9 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 
 // add_hit_light_passes lights a batch of hits after its hit shading, into a float4 for each ray in rays: the hits'
 // light (gi_probe_light.hlsl), then, with a lit scene of last frame, the light there of the hits that the screen shows
-// (gi_probe_screen.hlsl), in a pass of its own. The world probes' rays, the split cascades' and the traced reflections'
-// take their light so. It takes the batch that add_hit_shading shaded this frame, so it never reads old surfaces.
+// and whose specular albedo is less than their diffuse albedo (gi_probe_screen.hlsl), in a pass of its own. The world
+// probes' rays, the split cascades' and the traced reflections' take their light so. It takes the batch that
+// add_hit_shading shaded this frame, so it never reads old surfaces.
 @(private)
 add_hit_light_passes :: proc(
 	f: ^Frame,
