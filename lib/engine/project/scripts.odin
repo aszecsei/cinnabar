@@ -56,6 +56,7 @@ SCRIPT_QUALITY_FIELDS := [Quality_Key]cstring {
 	.Virtual_Shadow_Cache = "virtual_shadow_cache",
 	.Atlas_Shadow_Cache   = "atlas_shadow_cache",
 	.Depth_Of_Field       = "depth_of_field",
+	.Denoiser             = "denoiser",
 }
 
 // script_quality is the Script_Quality of a renderer and a project settings file.
@@ -193,12 +194,12 @@ set_quality_binding :: proc(L: ^luau.State) -> c.int {
 }
 
 // Render.caps() is what the device can do that the quality depends on: ray_query for traced shadows, the adapter's
-// vendor and video memory in bytes, aa, the anti-aliasing techniques that it runs, gi, the global illumination's, and
-// reflections, the reflections'.
+// vendor and video memory in bytes, aa, the anti-aliasing techniques that it runs, gi, the global illumination's,
+// reflections, the reflections', and denoiser, the denoisers'.
 @(private = "file")
 caps_binding :: proc(L: ^luau.State) -> c.int {
 	caps := script_quality_of(L).renderer.caps
-	luau.createtable(L, 0, 6)
+	luau.createtable(L, 0, 7)
 	luau.pushboolean(L, b32(caps.ray_query))
 	luau.setfield(L, -2, "ray_query")
 	vendor, _ := reflect.enum_name_from_value(caps.vendor)
@@ -236,6 +237,15 @@ caps_binding :: proc(L: ^luau.State) -> c.int {
 		},
 	)
 	luau.setfield(L, -2, "reflections")
+	push_techniques(
+		L,
+		render.Denoiser_Technique,
+		caps,
+		proc(t: render.Denoiser_Technique, caps: render.Caps) -> bool {
+			return render.clamp_quality({denoiser = t}, caps).denoiser == t
+		},
+	)
+	luau.setfield(L, -2, "denoiser")
 	return 1
 }
 

@@ -16,7 +16,7 @@ public sealed partial class EditorShell
 {
     /// <summary>The settings of a viewport that shows the lit scene, with every feature, the icons and the selection's shapes.</summary>
     public static readonly ViewportSettings DefaultViewportSettings =
-        new(DebugView.Lit, false, false, false, false, false, false, false, false, false, false, false, false, 0, true, HelperMode.Selected, ViewportPreset.Game, ViewportAa.Game, ViewportGi.Game, 0, ViewportReflections.Game, ViewportLevel.Game, 0);
+        new(DebugView.Lit, false, false, false, false, false, false, false, false, false, false, false, false, 0, true, HelperMode.Selected, ViewportPreset.Game, ViewportAa.Game, ViewportGi.Game, 0, ViewportReflections.Game, ViewportLevel.Game, ViewportDenoiser.Game, 0);
 
     /// <summary>The viewport's choice that keeps the game's quality.</summary>
     public const string GameQualityLabel = "Game's";
@@ -32,6 +32,9 @@ public sealed partial class EditorShell
 
     /// <summary>The viewport's reflections, as the menu shows them, in <see cref="ViewportReflections"/>'s order.</summary>
     public static IReadOnlyList<string> ViewportReflectionsNames { get; } = [GameQualityLabel, "Off", "Probes", "Screen Space", "Ray Traced"];
+
+    /// <summary>The viewport's denoiser, as the menu shows it, in <see cref="ViewportDenoiser"/>'s order.</summary>
+    public static IReadOnlyList<string> ViewportDenoiserNames { get; } = [GameQualityLabel, "Engine", "ReLAX"];
 
     /// <summary>A level of the viewport's quality, as the menu shows it, in <see cref="ViewportLevel"/>'s order.</summary>
     public static IReadOnlyList<string> ViewportLevelNames { get; } = [GameQualityLabel, "Low", "Medium", "High", "Ultra"];

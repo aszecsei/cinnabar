@@ -30,6 +30,7 @@ A volume says how far the ambient occlusion reaches; the quality says how many s
 | `clouds` | `Low` … `Ultra` | The [clouds](clouds.md#levels)' buffer's share of the frame, the march's steps and light steps, the shadow map's size and steps, and the history's frames (`CLOUD_PARAMS`) |
 | `depth_of_field` | `Off`, `Gather`, `Bokeh` | The [depth of field](post-processing.md#depth-of-field)'s gather: none, a cheap one on a disk, or one with more taps on the aperture's polygon. Low gives `Off`, so the pass is not in the frame's graph, Medium `Gather`, and High and Ultra `Bokeh` |
 | `aa` | `Off`, `Taa`, `Fxaa`, `Smaa`, `Fsr` | The [anti-aliasing](anti-aliasing.md#anti-aliasing). `Fsr` needs the device to run it |
+| `denoiser` | `Engine`, `Relax` | What denoises [ReSTIR GI](global-illumination.md#denoising)'s diffuse light: its own history and filter, or NVIDIA's ReLAX, which needs the device and the opt-in library that run it (see [GPU: Denoisers](../gpu/denoisers.md#nrd)). No preset chooses `Relax` |
 | `render_scale` | `MIN_RENDER_SCALE` (0.5) to 1; 0 gives 1 | The scene's share of the frame's width and height, which temporal AA and FSR [upscale](anti-aliasing.md#upscaling) and the output pass otherwise stretches |
 | `lod_error` | `MIN_LOD_ERROR` (0.25) to `MAX_LOD_ERROR` (8) pixels; 0 gives 1 | The largest error that the mesh shader path's [levels of detail](gpu-scene.md#mesh-shader-path) may show: 2, 1.5, 1 and 0.5 pixels from Low to Ultra (`LOD_ERRORS`) |
 | `mesh_pool` | `MIN_MESH_POOL` (16) to `MAX_MESH_POOL` (3,584) MiB, and at most a quarter of the device's video memory; 0 gives 1,024 | The budget of the pool of [mesh pages](assets.md#mesh-pages): 256, 512, 1,024 and 2,048 MiB from Low to Ultra (`MESH_POOLS`). A change makes the pool again, and every page streams in again |
@@ -89,10 +90,10 @@ So a room whose volume turns the ambient occlusion off has none at Ultra, and a 
 
 ## Hardware caps
 
-`Renderer.caps`, a `Caps`, is what the device can do that the quality depends on: `ray_query`, `mesh_shaders`, which the [mesh shader path](gpu-scene.md#mesh-shader-path) needs, the adapter's `vendor`, its `video_memory`, and the vendors' `upscalers` that it runs. `device_caps(platform)` reads them from `Platform_API.gpu_features`, `gpu_adapter` (see [GPU: Adapter](../gpu/interface.md#adapter)) and `gpu_upscalers` (see [GPU: Upscalers](../gpu/upscalers.md#upscalers)) when the renderer starts.
+`Renderer.caps`, a `Caps`, is what the device can do that the quality depends on: `ray_query`, `mesh_shaders`, which the [mesh shader path](gpu-scene.md#mesh-shader-path) needs, the adapter's `vendor`, its `video_memory`, the vendors' `upscalers` that it runs, and their `denoisers`. `device_caps(platform)` reads them from `Platform_API.gpu_features`, `gpu_adapter` (see [GPU: Adapter](../gpu/interface.md#adapter)), `gpu_upscalers` (see [GPU: Upscalers](../gpu/upscalers.md#upscalers)) and `gpu_denoisers` (see [GPU: Denoisers](../gpu/denoisers.md#denoisers)) when the renderer starts.
 
 - **Defaults:** `default_quality(caps)` picks a preset by the video memory: Low below 4 GiB, Medium below 6 GiB, High below 10 GiB, Ultra above, and High when the memory is unknown, as on an adapter that shares the CPU's.
-- **Limits:** `clamp_quality(q, caps)` turns off what the device cannot do, such as traced shadows without `Ray_Query`, turns the virtual shadow map off at Low, gives the screen cascades for the split cascades and ReSTIR GI without `Ray_Query`, gives temporal AA, which upscales too, for an upscaler that the device does not run, and puts each enum back in its range, since a settings file or a script may give any number. `set_quality` and `Frame_Desc.quality` both go through it.
+- **Limits:** `clamp_quality(q, caps)` turns off what the device cannot do, such as traced shadows without `Ray_Query`, turns the virtual shadow map off at Low, gives the screen cascades for the split cascades and ReSTIR GI without `Ray_Query`, gives temporal AA, which upscales too, for an upscaler that the device does not run, gives `Engine` for a denoiser that it does not run, and puts each enum back in its range, since a settings file or a script may give any number. `set_quality` and `Frame_Desc.quality` both go through it.
 - `CINNABAR_DISABLE_FEATURES=Ray_Query` hides the feature, as it does everywhere, to try the fallback on hardware that has it.
 
 ## Changing quality while the game runs
@@ -128,6 +129,7 @@ The player's choice is in the [project settings](../overview/architecture.md#pro
 | `quality.clouds` | `Low` … `Ultra`; a file without it keeps the preset's |
 | `quality.depth_of_field` | `Off`, `Gather`, `Bokeh`; a file without it keeps the preset's |
 | `quality.aa` | `Off`, `Taa`, `Fxaa`, `Smaa`, `Fsr` |
+| `quality.denoiser` | `Engine`, `Relax`; a file without it keeps the preset's, `Engine` |
 | `quality.render_scale` | A number from 0.5 to 1 |
 | `quality.lod_error` | A number of pixels from 0.25 to 8 |
 | `quality.mesh_pool` | A number of MiB from 16 to 3584 |

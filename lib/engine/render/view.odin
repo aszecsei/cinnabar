@@ -125,7 +125,8 @@ projection_constants :: proc(view: View, aspect: f32) -> View_Projection {
 // limit_quality is the quality that a view draws at: an orthographic view (see
 // docs/rendering/frame.md#orthographic-views) has no upscaler, no virtual shadow map and no screen-space or ray-traced
 // reflections, which all take a perspective projection, so it draws with temporal AA, the cascades' shadow maps and
-// the reflection probes in their place.
+// the reflection probes in their place. It has no vendor's denoiser either, which was measured in perspective only, so
+// it takes the technique's own filter.
 limit_quality :: proc(view: View, quality: Quality) -> Quality {
 	q := quality
 	if !is_orthographic(view) {
@@ -135,6 +136,7 @@ limit_quality :: proc(view: View, quality: Quality) -> Quality {
 		q.aa = .Taa
 	}
 	q.shadows.virtual = false
+	q.denoiser = .Engine
 	if q.reflections.technique == .Screen || q.reflections.technique == .Ray_Traced {
 		q.reflections.technique = .Probes
 	}

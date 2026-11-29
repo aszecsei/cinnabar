@@ -97,6 +97,16 @@ Aa_Technique :: enum u8 {
 	Fsr,
 }
 
+// The denoisers of traced light (see docs/rendering/global-illumination.md#denoising), in the order that they were
+// added, so a code reload keeps a quality's choice. Engine is the technique's own filter. The others are vendors'
+// denoisers, which the device runs where the backend has their libraries, in the filter's place: they take ReSTIR GI's
+// diffuse light.
+Denoiser_Technique :: enum u8 {
+	Engine,
+	// NVIDIA's ReLAX, through the GPU interface's denoisers (see docs/gpu/denoisers.md#nrd).
+	Relax,
+}
+
 // The depth of field's techniques (see docs/rendering/post-processing.md#depth-of-field), in the order that they were
 // added, so a code reload keeps a quality's choice.
 Dof_Technique :: enum u8 {
@@ -154,6 +164,8 @@ Quality :: struct {
 	// The clouds' march, shadow map and history (CLOUD_PARAMS, see clouds.odin).
 	clouds:             Quality_Level,
 	aa:                 Aa_Technique,
+	// The denoiser of the traced light, which gives the technique's own filter where the device has no other.
+	denoiser:           Denoiser_Technique,
 	// The depth of field's gather (DOF_PARAMS, see depth_of_field.odin). Low has none.
 	depth_of_field:     Dof_Technique,
 	// The share of the frame's width and height that the scene renders at, from MIN_RENDER_SCALE to 1, 0 giving 1.
@@ -197,6 +209,8 @@ Caps :: struct {
 	video_memory: u64,
 	// The vendors' upscalers that the device runs, from Platform_API.gpu_upscalers.
 	upscalers:    gpu.Upscaler_Kinds,
+	// The vendors' denoisers that the device runs, from Platform_API.gpu_denoisers.
+	denoisers:    gpu.Denoiser_Kinds,
 }
 
 // The smallest render scale: below half, temporal AA has too few samples a pixel to upscale from.
@@ -299,6 +313,9 @@ device_caps :: proc(platform: ^core.Platform_API) -> (caps: Caps) {
 	}
 	if platform.gpu_upscalers != nil {
 		caps.upscalers = platform.gpu_upscalers()
+	}
+	if platform.gpu_denoisers != nil {
+		caps.denoisers = platform.gpu_denoisers()
 	}
 	return
 }
@@ -403,8 +420,8 @@ default_quality :: proc(caps: Caps) -> Quality {
 
 // clamp_quality turns off what the device cannot do, and puts each enum back in its range, since a settings file or a
 // script may give any number. An upscaler that the device does not run gives temporal AA, which upscales too, the split
-// cascades and ReSTIR GI without Ray_Query give the screen-space cascades alone, and the traced reflections the
-// screen-space ones.
+// cascades and ReSTIR GI without Ray_Query give the screen-space cascades alone, the traced reflections the
+// screen-space ones, and a denoiser that the device does not run the technique's own filter.
 clamp_quality :: proc(q: Quality, caps: Caps) -> Quality {
 	q := q
 	clamp_enum :: proc(value: $T, fallback: T) -> T {
@@ -432,6 +449,10 @@ clamp_quality :: proc(q: Quality, caps: Caps) -> Quality {
 	q.depth_of_field = clamp_enum(q.depth_of_field, .Off)
 	if kind, upscales := upscaler_kind(q.aa); upscales && kind not_in caps.upscalers {
 		q.aa = .Taa
+	}
+	q.denoiser = clamp_enum(q.denoiser, .Engine)
+	if kind, vendor := denoiser_kind(q.denoiser); vendor && kind not_in caps.denoisers {
+		q.denoiser = .Engine
 	}
 	// Not a number, or 0, is full resolution.
 	q.render_scale = q.render_scale > 0 ? clamp(q.render_scale, MIN_RENDER_SCALE, 1) : 1
@@ -489,6 +510,7 @@ apply_quality :: proc(settings: ^Frame_Settings, q: Quality) {
 	settings.gi.technique = q.gi.technique
 	settings.gi.level = q.gi.level
 	settings.gi.off ||= q.gi.technique == .Off
+	settings.gi.denoiser = q.denoiser
 	settings.reflections.technique = q.reflections.technique
 	settings.reflections.level = q.reflections.level
 	settings.reflections.off ||= q.reflections.technique == .Off

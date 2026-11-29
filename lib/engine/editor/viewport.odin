@@ -365,6 +365,10 @@ viewport_quality :: proc(
 		q.reflections.level = render.Quality_Level(int(s.reflections_level) - 1)
 		ok = true
 	}
+	if s.denoiser != .Game {
+		q.denoiser = render.Denoiser_Technique(int(s.denoiser) - 1)
+		ok = true
+	}
 	if s.render_scale > 0 {
 		q.render_scale = s.render_scale
 		ok = true
@@ -377,6 +381,7 @@ viewport_quality :: proc(
 #assert(int(max(link.Viewport_Gi)) == int(max(render.Gi_Technique)) + 1)
 #assert(int(max(link.Viewport_Reflections)) == int(max(render.Reflection_Technique)) + 1)
 #assert(int(max(link.Viewport_Level)) == int(max(render.Quality_Level)) + 1)
+#assert(int(max(link.Viewport_Denoiser)) == int(max(render.Denoiser_Technique)) + 1)
 
 // entity_id is an entity's value in the ID buffer: its index + 1, so 0 is no entity. A pick finds the entity that
 // is in that slot when the answer arrives.

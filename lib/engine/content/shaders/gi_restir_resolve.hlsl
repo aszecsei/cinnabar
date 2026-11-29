@@ -10,10 +10,39 @@
 // it. Then both blend into their histories, found by the velocity, as the screen cascades' gather does, and a history
 // whose depth is not where this frame's point was last frame starts over. The view model's pixels take the light
 // around the camera.
+//
+// With a vendor's denoiser, the resolve also writes its inputs (see docs/rendering/global-illumination.md#denoising):
+// this frame's diffuse light before the history, with the distance to its sample, the view depth, and the normal and
+// roughness. It writes its history's light into the denoiser's output, which the denoiser overwrites where it
+// denoises, so a pixel that it skips, as the sky and the view model's are, keeps the resolve's light.
 #include "gi_restir.hlsli"
 
 // A history counts while its depth is within this share of the pixel's.
 static const float HISTORY_TOLERANCE = 0.05;
+
+// The view depth that marks a pixel with nothing to denoise: past DENOISE_RANGE in lib/engine/render/gi_denoise.odin.
+static const float NO_SURFACE_Z = 1e9;
+
+// restir_hit_distance is the distance from a surface to a reservoir's sample, or the rays' reach for a sample at
+// infinity.
+float restir_hit_distance(Restir_Reservoir r, float3 p, float reach) {
+	return r.infinite ? reach : length(r.position - p);
+}
+
+// write_denoise writes a pixel's inputs for the denoiser, when the frame has one.
+void write_denoise(int2 pixel, float4 signal, float z, float4 guide, float4 output) {
+	if (constants.denoise == 0) {
+		return;
+	}
+	RWTexture2D<float4> out_signal = cn_rw_texture(constants.denoise_signal);
+	RWTexture2D<float4> out_view_z = cn_rw_texture(constants.denoise_view_z);
+	RWTexture2D<float4> out_guide = cn_rw_texture(constants.denoise_guide);
+	RWTexture2D<float4> out_output = cn_rw_texture(constants.denoise_output);
+	out_signal[pixel] = signal;
+	out_view_z[pixel] = z;
+	out_guide[pixel] = guide;
+	out_output[pixel] = output;
+}
 
 // restir_contribution is a reservoir's diffuse light at a surface.
 float3 restir_contribution(Restir_Reservoir r, float3 p, float3 normal) {
@@ -35,6 +64,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	if (depth <= 0) {
 		out_diffuse[pixel] = 0;
 		out_specular[pixel] = 0;
+		write_denoise(pixel, 0, NO_SURFACE_Z, float4(0, 0, 1, 1), 0);
 		return;
 	}
 	float3 normal = octahedral_normal(pixel);
@@ -42,18 +72,22 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	float z;
 	if (!surface_at(pixel, position, z)) {
 		float3 reflected = reflect(from_camera(position), normal);
-		out_diffuse[pixel] = float4(surrounding_light(0, normal), 0);
+		float4 around = float4(surrounding_light(0, normal), 0);
+		out_diffuse[pixel] = around;
 		out_specular[pixel] = float4(beyond_specular(0, normal, reflected, gather_roughness(pixel)), 0);
+		write_denoise(pixel, 0, NO_SURFACE_Z, float4(normal, 1), around);
 		return;
 	}
 	Restir_Grid g = restir_grid();
 	float3 reflected = reflect(from_camera(position), normal);
 
 	float3 diffuse = 0;
+	float hit = 0;
 	float total = 0;
 	if (all(g.tile == 1)) {
 		Restir_Reservoir r = restir_load(push.sample_in, push.light_in, push.normal_in, pixel);
 		diffuse = restir_contribution(r, position, normal);
+		hit = restir_hit_distance(r, position, g.reach);
 		total = r.M > 0 ? 1 : 0;
 	} else {
 		// A reservoir's ray is from the pixel at its tile's rotation.
@@ -81,12 +115,15 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 				continue;
 			}
 			diffuse += restir_contribution(r, position, normal) * w;
+			hit += restir_hit_distance(r, position, g.reach) * w;
 			total += w;
 		}
 		diffuse = total > 1e-4 ? diffuse / total : 0;
+		hit = total > 1e-4 ? hit / total : 0;
 	}
 	if (total <= 1e-4) {
 		diffuse = surrounding_light(position, normal);
+		hit = g.reach;
 	}
 	float exposure = cn_buffer(push.exposure).Load<float>(0);
 	diffuse = clamp_hit_light(diffuse, exposure, g.radiance_max);
@@ -111,4 +148,5 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	}
 	out_diffuse[pixel] = diffuse_result;
 	out_specular[pixel] = specular_result;
+	write_denoise(pixel, float4(diffuse, hit), z, float4(normal, gather_roughness(pixel)), diffuse_result);
 }

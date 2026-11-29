@@ -113,6 +113,7 @@ an_orthographic_view_draws_without_what_takes_a_perspective :: proc(t: ^testing.
 		aa = .Fsr,
 		shadows = {virtual = true},
 		reflections = {technique = .Screen},
+		denoiser = .Relax,
 	}
 	testing.expect_value(t, limit_quality(perspective_view(1, 1, 0.05), quality), quality)
 	flat := orthographic_view(1, 10, 0.1, 100)
@@ -120,6 +121,7 @@ an_orthographic_view_draws_without_what_takes_a_perspective :: proc(t: ^testing.
 	testing.expect_value(t, q.aa, Aa_Technique.Taa)
 	testing.expect(t, !q.shadows.virtual)
 	testing.expect_value(t, q.reflections.technique, Reflection_Technique.Probes)
+	testing.expect_value(t, q.denoiser, Denoiser_Technique.Engine)
 	quality.reflections.technique, quality.aa = .Ray_Traced, .Smaa
 	q = limit_quality(flat, quality)
 	testing.expect_value(t, q.reflections.technique, Reflection_Technique.Probes)

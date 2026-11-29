@@ -60,6 +60,8 @@ Gi_Settings :: struct {
 	// The cascades' GI_PARAMS, the world probes' GI_PROBE_PARAMS, the split cascades' GI_SPLIT_PARAMS, ReSTIR GI's
 	// GI_RESTIR_PARAMS and the voxel cones' GI_VOXEL_PARAMS.
 	level:     Quality_Level,
+	// What denoises ReSTIR GI's diffuse light: its own filter, or a vendor's denoiser where it can make one.
+	denoiser:  Denoiser_Technique,
 }
 
 // Gi_Passes is the global illumination's pipelines and the scratch that its passes share, in the Renderer. What a
@@ -81,11 +83,13 @@ Gi_Passes :: struct {
 // level, and ReSTIR GI's frame count, whose reservoirs the graph's history cache keeps.
 Gi_State :: struct {
 	// Counts the frames, for the noise.
-	frame:  u32,
-	probes: Gi_Probe_State,
-	split:  Gi_Split_State,
-	restir: Gi_Restir_State,
-	voxel:  Gi_Voxel_State,
+	frame:   u32,
+	probes:  Gi_Probe_State,
+	split:   Gi_Split_State,
+	restir:  Gi_Restir_State,
+	voxel:   Gi_Voxel_State,
+	// A vendor's denoiser of ReSTIR GI's diffuse light.
+	denoise: Gi_Denoise_State,
 }
 
 // gi_state_destroy frees a view's global illumination.
@@ -95,6 +99,7 @@ gi_state_destroy :: proc(g: ^Gi_State, platform: ^core.Platform_API) {
 	gi_split_state_destroy(&g.split, platform)
 	destroy_restir_guide(&g.restir.guide, platform)
 	destroy_voxel_storage(&g.voxel, platform)
+	denoise_state_destroy(&g.denoise, platform)
 	g^ = {}
 }
 
@@ -148,9 +153,18 @@ Gi_Constants :: struct {
 	capture:           u32,
 	padding:           [2]u32,
 	origin:            [4]f32,
+	// Whether ReSTIR GI's resolve writes a vendor's denoiser's inputs, and the textures that it writes them into: the
+	// diffuse light with its hit distance, the view depth, the normal and roughness, and the output, which the denoiser
+	// overwrites where it denoises (see gi_denoise.odin).
+	denoise:           u32,
+	denoise_signal:    u32,
+	denoise_view_z:    u32,
+	denoise_guide:     u32,
+	denoise_output:    u32,
+	denoise_padding:   [3]u32,
 }
 
-#assert(size_of(Gi_Constants) == 368)
+#assert(size_of(Gi_Constants) == 400)
 
 // Gi_Frame is what one frame's global illumination passes need, in frame memory.
 @(private)

@@ -74,6 +74,10 @@ public static class ViewportOptions
         "Draw the viewport's reflections at a level in place of the game's or the preset's: the probes' slots, faces captured a frame and cube size, and the rays' share of the pixels.",
         v => EditorShell.ViewportLevelNames[(int)v], s => s.ReflectionsLevel, (s, v) => s with { ReflectionsLevel = v });
 
+    public static ViewportChoice Denoiser { get; } = OfEnum<ViewportDenoiser>(EditorCommands.ViewportDenoiser, "Denoiser",
+        "Denoise the viewport's ReSTIR GI with a denoiser in place of the game's: its own filter, or NVIDIA's ReLAX. ReLAX needs the engine built with NRD (just install-nrd); elsewhere the viewport uses the engine's filter.",
+        v => EditorShell.ViewportDenoiserNames[(int)v], s => s.Denoiser, (s, v) => s with { Denoiser = v });
+
     public static ViewportChoice RenderScale { get; } = new(EditorCommands.ViewportRenderScale, "Render Scale",
         "Draw the viewport's scene at a share of its size in place of the game's, which TAA or FSR upscale.",
         [.. EditorShell.ViewportRenderScales.Select(s => s.Label)],
@@ -81,7 +85,7 @@ public static class ViewportOptions
         (s, label) => EditorShell.ViewportRenderScales.FirstOrDefault(r => r.Label == label) is { Label: not null } choice ? s with { RenderScale = choice.Scale } : s);
 
     /// <summary>The choices that draw a viewport at a quality in place of the game's (see docs/editor/viewport.md#quality).</summary>
-    public static IReadOnlyList<ViewportChoice> QualityChoices { get; } = [Quality, AntiAliasing, GlobalIllumination, Reflections, ReflectionsLevel, RenderScale];
+    public static IReadOnlyList<ViewportChoice> QualityChoices { get; } = [Quality, AntiAliasing, GlobalIllumination, Reflections, ReflectionsLevel, Denoiser, RenderScale];
 
     public static IReadOnlyList<ViewportChoice> Choices { get; } = [Shapes, .. QualityChoices];
 

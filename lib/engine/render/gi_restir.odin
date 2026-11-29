@@ -247,6 +247,8 @@ Gi_Restir_Frame :: struct {
 	spatial:  Restir_Reservoirs,
 	// The filter's two textures, which its steps write in turn.
 	filtered: [2]Texture,
+	// A vendor's denoise in the filter's place, or nil.
+	denoise:  ^Gi_Denoise_Frame,
 }
 
 @(private = "file")
@@ -637,8 +639,8 @@ add_restir_trace :: proc(rf: ^Gi_Restir_Frame) {
 	write(g, p, rf.pdfs)
 }
 
-// add_restir_denoise adds the resolve of the frame's spatial reservoirs into the diffuse and specular histories and
-// the filter's steps, and sets Frame.gi_diffuse and Frame.gi_specular.
+// add_restir_denoise adds the resolve of the frame's spatial reservoirs into the diffuse and specular histories, then
+// a vendor's denoise or the filter's steps, and sets Frame.gi_diffuse and Frame.gi_specular.
 @(private = "file")
 add_restir_denoise :: proc(rf: ^Gi_Restir_Frame) {
 	f := rf.frame
@@ -646,6 +648,7 @@ add_restir_denoise :: proc(rf: ^Gi_Restir_Frame) {
 	gf := f.gi
 	params := rf.params
 	platform := f.renderer.platform
+	rf.denoise = begin_gi_denoise(f)
 	p := add_compute_pass(
 		g,
 		"gi restir resolve",
@@ -666,6 +669,11 @@ add_restir_denoise :: proc(rf: ^Gi_Restir_Frame) {
 	declare_gather_specular(f, p)
 
 	f.gi_diffuse, f.gi_specular = gf.diffuse.current, gf.specular.current
+	if rf.denoise != nil {
+		declare_denoise_writes(rf.denoise, g, p)
+		add_gi_denoise(rf.denoise)
+		return
+	}
 	if params.filter_passes > 0 {
 		rf.filtered = {
 			create_texture(g, {size = f.size, format = GI_FORMAT, label = "gi restir filtered"}),
@@ -812,6 +820,14 @@ run_restir_pass :: proc(ctx: ^Pass_Context) {
 		c.out_diffuse = write_index(g, gf.diffuse.current)
 		c.out_specular = write_index(g, gf.specular.current)
 		c.max_frames = rf.params.history_frames
+		if d := rf.denoise; d != nil {
+			c.denoise = 1
+			c.denoise_signal, c.denoise_view_z, c.denoise_guide, c.denoise_output =
+				write_index(g, d.signal),
+				write_index(g, d.view_z),
+				write_index(g, d.guide),
+				write_index(g, d.output)
+		}
 	case .Filter:
 		pipeline, dispatch = s.filter.pipeline, groups(f.size, POST_GROUP_SIZE)
 		push.filter_in, push.filter_out = read_index(g, step.input), write_index(g, step.output)

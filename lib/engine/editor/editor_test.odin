@@ -1691,6 +1691,13 @@ the_viewports_quality_replaces_the_games_where_it_chooses :: proc(t: ^testing.T)
 	step(f, 1, link.Set_Viewport_Settings{settings = {global_illumination = .Off}})
 	q, _ = viewport_quality(&f.editor, renderer.quality, renderer.caps, 0)
 	testing.expect_value(t, q.gi.technique, render.Gi_Technique.Off)
+	// The denoiser replaces the game's; a device without it takes the technique's own filter.
+	step(f, 1, link.Set_Viewport_Settings{settings = {denoiser = .Relax}})
+	q, ok = viewport_quality(&f.editor, renderer.quality, {denoisers = {.Relax}}, 0)
+	testing.expect(t, ok)
+	testing.expect_value(t, q.denoiser, render.Denoiser_Technique.Relax)
+	q, _ = viewport_quality(&f.editor, renderer.quality, renderer.caps, 0)
+	testing.expect_value(t, q.denoiser, render.Denoiser_Technique.Engine)
 	// The reflections' technique and level each replace the game's, or the preset's, on their own; without Ray_Query,
 	// the traced reflections are the screen-space ones.
 	game := renderer.quality.reflections

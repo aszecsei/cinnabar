@@ -375,8 +375,9 @@ Frame :: struct {
 	// The camera's subpixel jitter for temporal AA, in normalized device coordinates, which the renderer's draws add
 	// (see jittered_view_projection). Zero without temporal AA.
 	jitter:                   [2]f32,
-	// Last frame's view_projection, and how far the camera moved since then.
+	// Last frame's view_projection and camera rotation, and how far the camera moved since then.
 	previous_view_projection: matrix[4, 4]f32,
+	previous_rotation:        quaternion128,
 	camera_motion:            [3]f32,
 	// The scene's colors, pre-exposed: a game's own draws in the world pass scale theirs by the float at 0 of exposure,
 	// which the exposure pass writes after the world pass.

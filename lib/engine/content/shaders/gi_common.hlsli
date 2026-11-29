@@ -69,6 +69,14 @@ struct Gi_Constants {
 	uint capture;
 	uint2 padding;
 	float4 origin;
+	// Whether ReSTIR GI's resolve writes a vendor's denoiser's inputs, and the textures that it writes them into (see
+	// gi_restir_resolve.hlsl).
+	uint denoise;
+	uint denoise_signal;
+	uint denoise_view_z;
+	uint denoise_guide;
+	uint denoise_output;
+	uint3 denoise_padding;
 };
 CN_PASS_CONSTANTS(Gi_Constants, constants);
 

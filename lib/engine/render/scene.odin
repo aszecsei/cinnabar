@@ -1580,6 +1580,7 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 	previous := &f.state.previous
 	has_previous := previous.valid
 	f.previous_view_projection = has_previous ? previous.view_projection : f.view_projection
+	f.previous_rotation = has_previous ? previous.rotation : f.view.rotation
 	f.camera_motion = has_previous ? ecs.position_sub(f.view.position, previous.position) : {}
 	now := frame_time(r)
 	defer previous^ = {

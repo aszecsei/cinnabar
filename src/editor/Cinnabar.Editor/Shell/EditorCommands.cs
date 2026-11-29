@@ -222,6 +222,7 @@ static partial class EditorCommands
     public const string ViewportRenderScale = "view.renderScale";
     public const string ViewportReflections = "view.reflections";
     public const string ViewportReflectionsLevel = "view.reflectionsLevel";
+    public const string ViewportDenoiser = "view.denoiser";
     public const string CaptureProbe = "reflections.captureProbe";
     public const string CaptureAllProbes = "reflections.captureAllProbes";
     public const string OpenProject = "project.open";

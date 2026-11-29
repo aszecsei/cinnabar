@@ -153,6 +153,7 @@ Quality_Key :: enum u8 {
 	Virtual_Shadow_Cache,
 	Atlas_Shadow_Cache,
 	Depth_Of_Field,
+	Denoiser,
 }
 
 Quality_Keys :: bit_set[Quality_Key]
@@ -183,6 +184,7 @@ QUALITY_KEY_NAMES := [Quality_Key]string {
 	.Virtual_Shadow_Cache = "quality.shadows.virtual_cache",
 	.Atlas_Shadow_Cache   = "quality.shadows.atlas_cache",
 	.Depth_Of_Field       = "quality.depth_of_field",
+	.Denoiser             = "quality.denoiser",
 }
 
 // Watch is a project's settings and when their files last changed. It is plain data, so a code reload keeps it.
@@ -582,6 +584,8 @@ parse :: proc(text: string, settings: ^Settings, problems: ^[dynamic]string = ni
 				ok = enum_value(problems, line, key, value, &q.fog)
 			case .Aa:
 				ok = enum_value(problems, line, key, value, &q.aa)
+			case .Denoiser:
+				ok = enum_value(problems, line, key, value, &q.denoiser)
 			case .Render_Scale:
 				scale: f32
 				scale, ok = strconv.parse_f32(value)
@@ -823,6 +827,7 @@ with_keys :: proc(q: render.Quality, settings: Settings, caps: render.Caps) -> r
 	if .Virtual_Shadow_Cache in given {q.shadows.virtual_cache = s.shadows.virtual_cache}
 	if .Atlas_Shadow_Cache in given {q.shadows.atlas_cache = s.shadows.atlas_cache}
 	if .Depth_Of_Field in given {q.depth_of_field = s.depth_of_field}
+	if .Denoiser in given {q.denoiser = s.denoiser}
 	return render.clamp_quality(q, caps)
 }
 
@@ -857,6 +862,7 @@ quality_values :: proc(q: render.Quality, caps: render.Caps) -> (values: [Qualit
 		.Virtual_Shadow_Cache = q.shadows.virtual_cache ? "true" : "false",
 		.Atlas_Shadow_Cache   = q.shadows.atlas_cache ? "true" : "false",
 		.Depth_Of_Field       = name(q.depth_of_field),
+		.Denoiser             = name(q.denoiser),
 	}
 	return
 }
