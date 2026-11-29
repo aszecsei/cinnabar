@@ -126,6 +126,7 @@ dev: struct {
 	using uploads:       Uploads,
 	using streaming:     Streaming,
 	using upscalers:     Upscalers,
+	using denoisers:     Denoisers,
 }
 
 // A non-empty shared_name selects shared mode: the frame target is a set of named shared textures, and nothing presents.
@@ -208,6 +209,7 @@ init :: proc(window: rawptr, size: [2]i32, shared_name := "", adapter: u64 = 0) 
 	init_uploads() or_return
 	init_streaming() or_return
 	init_upscalers()
+	init_denoisers()
 	init_timestamps() or_return
 	init_captures()
 	for &frame in dev.frames {
@@ -238,6 +240,7 @@ shutdown :: proc() {
 	shutdown_captures()
 	shutdown_resources()
 	shutdown_upscalers()
+	shutdown_denoisers()
 	for &frame in dev.frames {
 		for lists in frame.lists {
 			for &l in lists {

@@ -44,6 +44,9 @@ Validation_Error :: enum u8 {
 	Bad_Copy,
 	Invalid_Upscaler,
 	Bad_Upscale,
+	Invalid_Denoiser,
+	// A denoise's signals are the denoiser's, and its textures cover the denoiser's size.
+	Bad_Denoise,
 	Unknown_Marker_Flags,
 }
 
@@ -54,6 +57,7 @@ Resources :: struct {
 	pipeline: proc(pipeline: Pipeline) -> (Pipeline_Info, bool),
 	accel:    proc(accel: Accel_Struct) -> (Accel_Info, bool),
 	upscaler: proc(upscaler: Upscaler) -> (Upscaler_Desc, bool),
+	denoiser: proc(denoiser: Denoiser) -> (Denoiser_Desc, bool),
 }
 
 // Layout_Tracker follows texture layouts across submissions for validation. The backends do not track layouts
@@ -399,6 +403,15 @@ validate :: proc(
 			}
 			// The upscaler binds its own pipelines.
 			compute_bound, ray_tracing_bound = false, false
+		case .Denoise:
+			if in_pass {
+				return .Dispatch_Inside_Pass, packet
+			}
+			if err = validate_denoise(resources, layouts, payload(p, Denoise)); err != .None {
+				return err, packet
+			}
+			// The denoiser binds its own pipelines.
+			compute_bound, ray_tracing_bound = false, false
 		case .Barriers:
 			if in_pass {
 				return .Barrier_Inside_Pass, packet
@@ -564,6 +577,61 @@ validate_upscale :: proc(
 	}
 	if !in_layout(layouts, u.output, .Unordered_Access) {
 		return .Layout_Mismatch
+	}
+	return .None
+}
+
+// validate_denoise checks a denoise's textures against its denoiser: the guides, and the input of each signal that it
+// denoises, are sampled color textures that cover its size and are in the Shader_Resource layout, each signal's output
+// is a storage texture that covers its size in the Unordered_Access layout, and the signals that it does not denoise
+// have none.
+@(private = "file")
+validate_denoise :: proc(
+	resources: Resources,
+	layouts: ^Layout_Tracker,
+	d: ^Denoise,
+) -> Validation_Error {
+	desc, ok := resources.denoiser(d.denoiser)
+	if !ok {
+		return .Invalid_Denoiser
+	}
+	Use :: struct {
+		texture: Texture,
+		signal:  Maybe(Denoiser_Signal),
+		output:  bool,
+	}
+	uses := [?]Use {
+		{d.view_z, nil, false},
+		{d.normal_roughness, nil, false},
+		{d.motion, nil, false},
+		{d.diffuse, .Diffuse, false},
+		{d.diffuse_output, .Diffuse, true},
+		{d.specular, .Specular, false},
+		{d.specular_output, .Specular, true},
+	}
+	for use in uses {
+		if signal, is_signal := use.signal.?; is_signal && signal not_in desc.signals {
+			if use.texture != {} {
+				return .Bad_Denoise
+			}
+			continue
+		}
+		texture, valid := resources.texture(use.texture)
+		if !valid {
+			return .Invalid_Texture
+		}
+		usage: Texture_Usage = use.output ? .Storage : .Sampled
+		if usage not_in texture.usage ||
+		   is_depth_format(texture.format) ||
+		   texture.depth != 0 ||
+		   texture.size.x < desc.size.x ||
+		   texture.size.y < desc.size.y {
+			return .Bad_Denoise
+		}
+		layout: Texture_Layout = use.output ? .Unordered_Access : .Shader_Resource
+		if !in_layout(layouts, use.texture, layout) {
+			return .Layout_Mismatch
+		}
 	}
 	return .None
 }
@@ -960,6 +1028,8 @@ Desc_Error :: enum u8 {
 	// Only a bottom-level structure has Allow_Compaction. A compaction's destination is a bottom-level structure with
 	// a compacted size, and no geometries, flags or instances.
 	Bad_Compaction,
+	// A denoiser denoises at least one signal.
+	No_Signals,
 }
 
 // Backends check descriptions with these procedures before they create a resource.
@@ -1136,6 +1206,17 @@ validate_upscaler_desc :: proc(desc: Upscaler_Desc) -> Desc_Error {
 	render, output := desc.max_render_size, desc.output_size
 	if render.x == 0 || render.y == 0 || render.x > output.x || render.y > output.y {
 		return .Bad_Size
+	}
+	return .None
+}
+
+// A denoiser denoises at least one signal, at a size of at least a pixel.
+validate_denoiser_desc :: proc(desc: Denoiser_Desc) -> Desc_Error {
+	if desc.size.x == 0 || desc.size.y == 0 {
+		return .Bad_Size
+	}
+	if desc.signals == {} {
+		return .No_Signals
 	}
 	return .None
 }

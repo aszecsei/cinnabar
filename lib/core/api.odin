@@ -221,6 +221,10 @@ Platform_API :: struct {
 	// Creation compiles the upscaler's pipelines before it returns, which can take a moment.
 	gpu_upscalers:                   proc() -> gpu.Upscaler_Kinds,
 	gpu_create_upscaler:             proc(desc: gpu.Upscaler_Desc) -> gpu.Upscaler,
+	// The vendors' denoisers that the device runs, whose libraries the backend found (see docs/gpu/denoisers.md#denoisers).
+	// Creation compiles the denoiser's pipelines before it returns, which can take a moment.
+	gpu_denoisers:                   proc() -> gpu.Denoiser_Kinds,
+	gpu_create_denoiser:             proc(desc: gpu.Denoiser_Desc) -> gpu.Denoiser,
 	// Destruction invalidates the handle at once and releases the resource when the GPU no longer uses it.
 	gpu_destroy_buffer:              proc(buffer: gpu.Buffer),
 	gpu_destroy_texture:             proc(texture: gpu.Texture),
@@ -228,6 +232,7 @@ Platform_API :: struct {
 	gpu_destroy_pipeline:            proc(pipeline: gpu.Pipeline),
 	gpu_destroy_accel:               proc(accel: gpu.Accel_Struct),
 	gpu_destroy_upscaler:            proc(upscaler: gpu.Upscaler),
+	gpu_destroy_denoiser:            proc(denoiser: gpu.Denoiser),
 	// Destroys every resource in the scope and returns how many there were. See gpu.Scope.
 	gpu_destroy_scope:               proc(scope: gpu.Scope) -> int,
 

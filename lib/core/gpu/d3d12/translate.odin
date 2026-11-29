@@ -214,6 +214,11 @@ translate :: proc(
 			// The upscaler bound its own heaps, root signature and pipeline. Upscales are on the graphics queue.
 			bind_root_signature(list)
 			pipeline_ready, program = false, nil
+		case .Denoise:
+			denoise(list, gpu.payload(p, gpu.Denoise))
+			// The denoiser bound its own heap, root signature and pipeline, on either queue.
+			bind_root_signature(list, queue)
+			pipeline_ready, program = false, nil
 		case .Dispatch_Indirect:
 			if !pipeline_ready {
 				continue

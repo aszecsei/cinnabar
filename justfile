@@ -39,6 +39,12 @@ dxc := "vendor/dxc/" + dxc_version + "/dxc.exe"
 # FFX_SDK_VERSION in lib/core/gpu/d3d12/ffx.odin.
 fidelityfx_version := "2.3.0"
 fidelityfx_dir := "vendor/fidelityfx/" + fidelityfx_version
+# NVIDIA's Real-Time Denoisers, whose ReLAX the D3D12 backend runs (see docs/gpu/denoisers.md#nrd). NRD is under the
+# NVIDIA RTX SDKs license, not MIT, so it is opt-in: just install does not fetch it, and without just install-nrd there is
+# no cinnabar_nrd.dll and no ReLAX. NRD's own build pins the NRI it wraps the device with.
+nrd_version := "4.17.3"
+nrd_src := build_dir + "/vendor/nrd"
+nrd_dir := obj_dir + "/nrd"
 # The physics backend that release builds and tests link (see docs/physics/backends.md#loading): jolt, or null for a
 # game without physics. The development host and game DLL take the plugin loader instead, which loads the project's
 # physics.backend, physics_<name>.dll beside the host.
@@ -192,6 +198,15 @@ install-fidelityfx:
     done
     echo "✓ FidelityFX {{fidelityfx_version}}"
 
+# Opt in to ReLAX: fetch NRD, which is under the NVIDIA RTX SDKs license, for cinnabar_nrd.dll (see vendor/nrd/README.md)
+[script]
+install-nrd:
+    set -euo pipefail
+    if [ -d "{{nrd_src}}/.git" ] && [ "$(git -C "{{nrd_src}}" describe --tags 2> /dev/null)" = "v{{nrd_version}}" ]; then exit 0; fi
+    rm -rf "{{nrd_src}}" "{{nrd_dir}}"
+    git clone -q -c advice.detachedHead=false --depth 1 --branch "v{{nrd_version}}" https://github.com/NVIDIA-RTX/NRD.git "{{nrd_src}}"
+    echo "✓ NRD {{nrd_version}}, under the NVIDIA RTX SDKs license in {{nrd_src}}/LICENSE.txt"
+
 # Setup project for first time
 setup: install
     echo "✓ Project ready"
@@ -323,7 +338,7 @@ alias b := build
 build: host game-dll script-types scripts scenes shaders textures models meshes stages instance-sets materials effects animation_graphs audio fonts ui sprite_sheets navmeshes blackboards decisions perceptions worlds cutscenes
 
 # Build the development host
-host: (agility-runtime dev_dir) (fidelityfx-runtime dev_dir) luau jolt opus lz4
+host: (agility-runtime dev_dir) (fidelityfx-runtime dev_dir) (nrd-runtime dev_dir) luau jolt opus lz4
     mkdir -p "{{dev_dir}}"
     odin build src/host {{dev_collections}} {{dev_defines}} -out:"{{dev_dir}}/host.exe" -debug
 
@@ -347,6 +362,17 @@ luau:
     # A running host keeps luau.dll locked. Luau is host code, so a changed luau.dll needs a host restart anyway.
     mkdir -p "{{dev_dir}}"
     cmp -s "{{luau_dir}}/shared/out/luau.dll" "{{dev_dir}}/luau.dll" || cp "{{luau_dir}}/shared/out/luau.dll" "{{dev_dir}}/"
+
+# NRD's own build fetches NRI, ShaderMake, MathLib and the DXC that compiles its shaders.
+# Build cinnabar_nrd.dll, which runs ReLAX, from the NRD that just install-nrd fetched, if it did
+[script]
+nrd:
+    set -euo pipefail
+    [ -f "{{nrd_src}}/Include/NRD.h" ] || exit 0
+    [ -f "{{nrd_dir}}/CMakeCache.txt" ] || cmake -S lib/core/gpu/d3d12/nrd -B "{{nrd_dir}}" -G "{{cmake_generator}}" -A x64 -DNRD_DIR="$PWD/{{nrd_src}}" > /dev/null
+    cmake --build "{{nrd_dir}}" --config Release --target cinnabar_nrd -- -m -nologo -v:quiet
+    # The license goes where the DLL does.
+    cp "{{nrd_src}}/LICENSE.txt" "{{nrd_dir}}/out/nvidia_nrd_LICENSE.txt"
 
 # Build Jolt and its backend: physics_jolt.dll for development, and static libraries for release builds and tests
 [script]
@@ -668,6 +694,21 @@ agility-runtime dir layers="true": install-agility
     cp "{{agility_dir}}/D3D12Core.dll" "{{dir}}/D3D12/"
     if [ "{{layers}}" = true ]; then cp "{{agility_dir}}/d3d12SDKLayers.dll" "{{dir}}/D3D12/"; else rm -f "{{dir}}/D3D12/d3d12SDKLayers.dll"; fi
 
+# Copy cinnabar_nrd.dll next to an executable, where the D3D12 backend loads it, with NVIDIA's license, when it was
+# built. Otherwise remove them, so a folder holds NRD only while it is opted in. A running host keeps the DLL loaded,
+# so only a changed one is copied.
+[private]
+[script]
+nrd-runtime dir: nrd
+    set -euo pipefail
+    mkdir -p "{{dir}}"
+    if [ -f "{{nrd_dir}}/out/cinnabar_nrd.dll" ]; then
+        cmp -s "{{nrd_dir}}/out/cinnabar_nrd.dll" "{{dir}}/cinnabar_nrd.dll" || cp "{{nrd_dir}}/out/cinnabar_nrd.dll" "{{dir}}/"
+        cp "{{nrd_dir}}/out/nvidia_nrd_LICENSE.txt" "{{dir}}/"
+    else
+        rm -f "{{dir}}/cinnabar_nrd.dll" "{{dir}}/nvidia_nrd_LICENSE.txt"
+    fi
+
 # Copy FSR's libraries next to an executable, where the D3D12 backend loads them, with their license. A running host
 # keeps them loaded, so only changed ones are copied.
 [private]
@@ -789,7 +830,7 @@ edit scene="main": build editor
 # logs to %LOCALAPPDATA%\<game.name>\log.txt (see docs/world/game-package.md#releases).
 # The release cache is the game's own, and the cook in one pass deletes the blobs of assets that left its content, so the
 # bundles hold only its content's (see docs/content/blobs-and-loading.md#bundles).
-release: (agility-runtime release_dir "false") (fidelityfx-runtime release_dir) luau jolt opus lz4 script-types cook install-dxc
+release: (agility-runtime release_dir "false") (fidelityfx-runtime release_dir) (nrd-runtime release_dir) luau jolt opus lz4 script-types cook install-dxc
     "./{{tools_dir}}/cook.exe" all --cache "{{release_cache}}" --config release --definitions "{{script_types}}" {{shader_tools}} --prune {{roots}}
     mkdir -p "{{release_dir}}"
     rm -f "{{release_dir}}"/*.exe
@@ -886,10 +927,11 @@ test: luau jolt opus lz4 vorbis audio-plugin compressonator meshoptimizer lightu
 test-e2e: build null-host cook
     dotnet test --project src/editor/Cinnabar.Editor.EndToEnd
 
-# Time the creation of thousands of resources on the D3D12 device (see docs/gpu/resources-and-pipelines.md#memory). It needs
-# a GPU, so just test leaves it out. The Agility SDK sits beside the executable, as beside the host.
-gpu-bench: (agility-runtime obj_dir + "/gpu-bench" "false") (fidelityfx-runtime obj_dir + "/gpu-bench")
-    odin test lib/core/gpu/d3d12 {{collections}} -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=gpu_d3d12.resource_creation -out:"{{obj_dir}}/gpu-bench/gpu-bench.exe"
+# Time the creation of thousands of resources on the D3D12 device (see docs/gpu/resources-and-pipelines.md#memory), and
+# run ReLAX on it when cinnabar_nrd.dll is built (see docs/gpu/denoisers.md#nrd). It needs a GPU, so just test leaves it
+# out. The Agility SDK sits beside the executable, as beside the host.
+gpu-bench: (agility-runtime obj_dir + "/gpu-bench" "false") (fidelityfx-runtime obj_dir + "/gpu-bench") (nrd-runtime obj_dir + "/gpu-bench")
+    odin test lib/core/gpu/d3d12 {{collections}} -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=gpu_d3d12.resource_creation,gpu_d3d12.relax_denoises_on_the_device -out:"{{obj_dir}}/gpu-bench/gpu-bench.exe"
 
 # =================================
 # Cleanup

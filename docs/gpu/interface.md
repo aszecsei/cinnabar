@@ -24,7 +24,7 @@ Some features are above the floor. The backend reports them at device creation i
 - Inline ray tracing (ray queries).
 - Ray tracing pipelines.
 
-The engine checks `Features` before it uses a capability. Every capability must have a fallback path in the engine, or the engine must report that the device is not supported. The vendors' upscalers are optional the same way, but depend on the vendor's library as well as the device, so `gpu_upscalers` reports them apart (see [Upscalers](upscalers.md#upscalers)).
+The engine checks `Features` before it uses a capability. Every capability must have a fallback path in the engine, or the engine must report that the device is not supported. The vendors' upscalers are optional the same way, but depend on the vendor's library as well as the device, so `gpu_upscalers` reports them apart (see [Upscalers](upscalers.md#upscalers)), and so does `gpu_denoisers` the vendors' denoisers (see [Denoisers](denoisers.md#denoisers)).
 
 To test a fallback path on hardware that has the capability, set `CINNABAR_DISABLE_FEATURES` to a comma-separated list of `Feature` names, for example `CINNABAR_DISABLE_FEATURES=Mesh_Shaders`. `core` then hides those features from `gpu_features`. The null backend reports `Mesh_Shaders`, so it validates mesh pipelines and mesh draws.
 

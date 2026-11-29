@@ -19,6 +19,9 @@ RELEASE_LIBRARIES :: [?]string {
 	"amd_fidelityfx_upscaler_dx12.dll",
 	"amd_fidelityfx_LICENSE.txt",
 }
+// The runtime libraries that a release takes when the engine's build/dev has them: ReLAX's, which is opt-in, with
+// NVIDIA's license (see vendor/nrd/README.md).
+OPTIONAL_RELEASE_LIBRARIES :: [?]string{"cinnabar_nrd.dll", "nvidia_nrd_LICENSE.txt"}
 
 // game_dll_command builds a project's game package into its development DLL, which the host hot-reloads. Each build
 // writes a PDB of its own, because a running host's debugger keeps the last one open.
@@ -234,6 +237,12 @@ export_project :: proc(e: Engine, p: Project, out: string) -> bool {
 			out,
 			library,
 		) {
+			return false
+		}
+	}
+	for library in OPTIONAL_RELEASE_LIBRARIES {
+		source := strings.concatenate({e.dev, "/", library}, context.temp_allocator)
+		if os.exists(source) && !copy_into(source, out, library) {
 			return false
 		}
 	}
