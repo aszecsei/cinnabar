@@ -54,13 +54,13 @@ display_resolutions_binding :: proc(L: ^luau.State) -> c.int {
 }
 
 // Display.get() is how the display is: the window's mode and client size, whether HDR output is on, whether the display
-// is in HDR now, and the paper white of HDR output that is in effect.
+// is in HDR now, the paper white of HDR output that is in effect, and the frame rate limit, 0 for none.
 @(private = "file")
 display_get_binding :: proc(L: ^luau.State) -> c.int {
 	platform := script.runtime_of(L).platform
 	renderer := script_quality_of(L).renderer
 	state := platform.display_state()
-	luau.createtable(L, 0, 6)
+	luau.createtable(L, 0, 7)
 	mode, _ := reflect.enum_name_from_value(state.mode)
 	luau.pushodinstring(L, mode)
 	luau.setfield(L, -2, "mode")
@@ -75,6 +75,8 @@ display_get_binding :: proc(L: ^luau.State) -> c.int {
 	nits := render.paper_white_nits(renderer.paper_white, 0, platform.gpu_output().display)
 	luau.pushnumber(L, f64(nits))
 	luau.setfield(L, -2, "paper_white")
+	luau.pushnumber(L, f64(state.frame_rate_limit))
+	luau.setfield(L, -2, "frame_rate_limit")
 	return 1
 }
 
@@ -132,6 +134,15 @@ display_change_of :: proc(
 				return {}, "paper_white takes a number"
 			}
 			change.paper_white = f32(luau.tonumber(L, -1))
+		case "frame_rate_limit":
+			if luau.type(L, -1) != .NUMBER {
+				return {}, "frame_rate_limit takes a number"
+			}
+			fps := luau.tonumber(L, -1)
+			if fps != math.floor(fps) || fps < 0 || fps > core.MAX_FRAME_RATE_LIMIT {
+				return {}, fmt.aprintf("frame_rate_limit takes a whole number of frames a second from 0, for no limit, to %d, not %v", core.MAX_FRAME_RATE_LIMIT, fps, allocator = allocator)
+			}
+			change.frame_rate_limit = i32(fps)
 		case "hdr_available":
 			return {}, "hdr_available cannot be set"
 		case:
@@ -143,8 +154,9 @@ display_change_of :: proc(
 
 // Display.set(change) makes the fields that change gives the display's, as Display.get has them. The window changes at
 // once, and the frame target follows from the next frame. A field that does not exist, a mode that is not one, a size
-// that is not a display mode while the mode is Fullscreen, or a paper white outside its range raises an error, which
-// changes nothing. A change that the window refuses is logged, and Display.get shows what the window is.
+// that is not a display mode while the mode is Fullscreen, or a paper white or a frame rate limit outside its range
+// raises an error, which changes nothing. A change that the window refuses is logged, and Display.get shows what the
+// window is.
 @(private = "file")
 display_set_binding :: proc(L: ^luau.State) -> c.int {
 	luau.L_checktype(L, 1, .TABLE)

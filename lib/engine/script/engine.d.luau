@@ -343,7 +343,8 @@ type DisplaySize = {
 }
 
 -- How the display is: the window's mode ("Windowed", "Borderless" or "Fullscreen") and client size in pixels, whether
--- HDR output is on, whether the display is in HDR now, and the paper white of HDR output in nits.
+-- HDR output is on, whether the display is in HDR now, the paper white of HDR output in nits, and the most frames a
+-- second, 0 for no limit.
 type DisplayState = {
 	mode: string,
 	width: number,
@@ -351,16 +352,19 @@ type DisplayState = {
 	hdr: boolean,
 	hdr_available: boolean,
 	paper_white: number,
+	frame_rate_limit: number,
 }
 
 -- What Display.set changes: the fields that it gives, which are DisplayState's but hdr_available. A width and a height
--- with Fullscreen must be one of Display.resolutions(), and paper_white is from 80 to 500.
+-- with Fullscreen must be one of Display.resolutions(), paper_white is from 80 to 500, and frame_rate_limit is a whole
+-- number from 0, for no limit, to 1000.
 type DisplayChange = {
 	mode: string?,
 	width: number?,
 	height: number?,
 	hdr: boolean?,
 	paper_white: number?,
+	frame_rate_limit: number?,
 }
 
 -- The player's subtitle settings, which a game defines Subtitles.get and Subtitles.set with (see

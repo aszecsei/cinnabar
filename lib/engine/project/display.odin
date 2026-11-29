@@ -18,6 +18,7 @@ DISPLAY_MODE_KEY :: "display.mode"
 DISPLAY_WIDTH_KEY :: "display.width"
 DISPLAY_HEIGHT_KEY :: "display.height"
 DISPLAY_PAPER_WHITE_KEY :: "display.paper_white"
+DISPLAY_FRAME_RATE_LIMIT_KEY :: "display.frame_rate_limit"
 
 // The most pixels on a side that display.width and display.height take.
 MAX_DISPLAY_SIZE :: 16384
@@ -27,26 +28,30 @@ Display_Key :: enum u8 {
 	Width,
 	Height,
 	Paper_White,
+	Frame_Rate_Limit,
 }
 
 Display_Keys :: bit_set[Display_Key]
 
 @(rodata)
 DISPLAY_KEY_NAMES := [Display_Key]string {
-	.Mode        = DISPLAY_MODE_KEY,
-	.Width       = DISPLAY_WIDTH_KEY,
-	.Height      = DISPLAY_HEIGHT_KEY,
-	.Paper_White = DISPLAY_PAPER_WHITE_KEY,
+	.Mode             = DISPLAY_MODE_KEY,
+	.Width            = DISPLAY_WIDTH_KEY,
+	.Height           = DISPLAY_HEIGHT_KEY,
+	.Paper_White      = DISPLAY_PAPER_WHITE_KEY,
+	.Frame_Rate_Limit = DISPLAY_FRAME_RATE_LIMIT_KEY,
 }
 
 // Display_Settings are the display keys that the files give: given says which, and the others keep their zero values.
 Display_Settings :: struct {
-	given:       Display_Keys,
-	mode:        core.Window_Mode,
-	width:       i32,
-	height:      i32,
+	given:            Display_Keys,
+	mode:             core.Window_Mode,
+	width:            i32,
+	height:           i32,
 	// In nits, from render.MIN_PAPER_WHITE to render.MAX_PAPER_WHITE.
-	paper_white: f32,
+	paper_white:      f32,
+	// The most frames a second, up to core.MAX_FRAME_RATE_LIMIT, or 0 for no limit.
+	frame_rate_limit: i32,
 }
 
 // parse_display_key reads a display key's value into settings. known is whether key is a display key, and problem says
@@ -93,6 +98,17 @@ parse_display_key :: proc(
 			)
 		}
 		d.paper_white, d.given = nits, d.given + {.Paper_White}
+	case DISPLAY_FRAME_RATE_LIMIT_KEY:
+		fps, ok := strconv.parse_int(value, 10)
+		if !ok || fps < 0 || fps > core.MAX_FRAME_RATE_LIMIT {
+			return true, fmt.tprintf(
+				"%s takes a whole number of frames a second from 0, for no limit, to %d, not %q",
+				key,
+				core.MAX_FRAME_RATE_LIMIT,
+				value,
+			)
+		}
+		d.frame_rate_limit, d.given = i32(fps), d.given + {.Frame_Rate_Limit}
 	case:
 		return false, ""
 	}
@@ -105,13 +121,14 @@ window_mode_names :: proc() -> string {
 }
 
 // Display_Choice is what the player chose, as the user file keeps it. A paper_white of 0 is no choice, and its key
-// stays as the file has it.
+// stays as the file has it. A frame_rate_limit of 0 is the choice of no limit.
 Display_Choice :: struct {
-	mode:        core.Window_Mode,
-	width:       i32,
-	height:      i32,
-	output:      gpu.Output_Request,
-	paper_white: f32,
+	mode:             core.Window_Mode,
+	width:            i32,
+	height:           i32,
+	output:           gpu.Output_Request,
+	paper_white:      f32,
+	frame_rate_limit: i32,
 }
 
 // with_display is a settings file's text with the keys of a choice set, and its other lines as they were.
@@ -129,6 +146,7 @@ with_display :: proc(
 	if c.paper_white > 0 {
 		out = set_value(out, DISPLAY_PAPER_WHITE_KEY, fmt.tprintf("%v", c.paper_white))
 	}
+	out = set_value(out, DISPLAY_FRAME_RATE_LIMIT_KEY, fmt.tprintf("%d", c.frame_rate_limit))
 	return strings.clone(out, allocator)
 }
 
@@ -149,20 +167,21 @@ save_display :: proc(platform: ^core.Platform_API, path: string, c: Display_Choi
 }
 
 // display_choice is the player's choice that a window's state and the renderer's paper white make: the mode, the
-// client size that the mode shows, the output, and the paper white if the player has set one.
+// client size that the mode shows, the output, the paper white if the player has set one, and the frame rate limit.
 display_choice :: proc(state: core.Display_State, paper_white: f32) -> Display_Choice {
 	size := state.size if state.mode == .Fullscreen else state.requested
-	return {state.mode, size.x, size.y, state.output, paper_white}
+	return {state.mode, size.x, size.y, state.output, paper_white, state.frame_rate_limit}
 }
 
 // Display_Change is a change to the display. Each field that is set replaces the display's own, and the others stay.
 // The output is the request for the output mode.
 Display_Change :: struct {
-	mode:        Maybe(core.Window_Mode),
-	width:       Maybe(i32),
-	height:      Maybe(i32),
-	output:      Maybe(gpu.Output_Request),
-	paper_white: Maybe(f32),
+	mode:             Maybe(core.Window_Mode),
+	width:            Maybe(i32),
+	height:           Maybe(i32),
+	output:           Maybe(gpu.Output_Request),
+	paper_white:      Maybe(f32),
+	frame_rate_limit: Maybe(i32),
 }
 
 // display_target is the mode and size that a change gives the window, from its state: the mode that it names or the
@@ -218,6 +237,13 @@ display_problem :: proc(
 			nits,
 		)
 	}
+	if fps, ok := change.frame_rate_limit.?; ok && (fps < 0 || fps > core.MAX_FRAME_RATE_LIMIT) {
+		return fmt.tprintf(
+			"frame_rate_limit takes a whole number of frames a second from 0, for no limit, to %d, not %d",
+			core.MAX_FRAME_RATE_LIMIT,
+			fps,
+		)
+	}
 	mode, size := display_target(change, state)
 	moves := change.mode != nil || change.width != nil || change.height != nil
 	if mode == .Fullscreen && moves && !slice.contains(resolutions, size) {
@@ -230,10 +256,10 @@ display_problem :: proc(
 	return ""
 }
 
-// apply_display makes a change the display's: the window's mode and size, the output request and the renderer's paper
-// white. The window changes when the change names a mode or a size that differs from its own, and the change commits
-// only if the window did. It returns false when the window refused, which core logs; the output and the paper white
-// apply either way, because they do not depend on the window.
+// apply_display makes a change the display's: the window's mode and size, the output request, the renderer's paper
+// white and the frame rate limit. The window changes when the change names a mode or a size that differs from its own,
+// and the change commits only if the window did. It returns false when the window refused, which core logs; the
+// output, the paper white and the limit apply either way, because they do not depend on the window.
 apply_display :: proc(
 	platform: ^core.Platform_API,
 	r: ^render.Renderer,
@@ -256,6 +282,9 @@ apply_display :: proc(
 	}
 	if nits, has := change.paper_white.?; has {
 		render.set_paper_white(r, nits)
+	}
+	if fps, has := change.frame_rate_limit.?; has && fps != state.frame_rate_limit {
+		platform.set_frame_rate_limit(fps)
 	}
 	return
 }
@@ -294,6 +323,9 @@ apply_display_settings :: proc(
 	}
 	if .Paper_White in d.given {
 		change.paper_white = d.paper_white
+	}
+	if .Frame_Rate_Limit in d.given {
+		change.frame_rate_limit = d.frame_rate_limit
 	}
 	if apply_display(platform, r, change) {
 		applied^ = file
