@@ -325,6 +325,92 @@ mips = 1
 	)
 	testing.expect_value(t, fume_frame_count(frames), 4)
 	testing.expect_value(t, fume_frame_count(still), 1)
+	// A value's first word is never a comment, so a pattern may start with its #s.
+	bare, bare_problems := fume_parse(
+		"fume 1\nframes = ####.vdb 1 2 # the export\n",
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(bare_problems) == 0, "problems: %v", bare_problems)
+	testing.expect_value(t, bare.source.(Fume_Frames).pattern, "####.vdb")
+
+	// A setting for the frames' files is a warning on a puff, which does not use it, and nothing on frames.
+	_, warned := fume_parse("fume 1\nsource = puff 1 1\nscale = 2\n", context.temp_allocator)
+	testing.expect(
+		t,
+		len(warned) == 1 && warned[0].warning && warned[0].line == 3,
+		fmt.tprint(warned),
+	)
+	_, quiet := fume_parse("fume 1\nframes = steam.vdb\nscale = 2\n", context.temp_allocator)
+	testing.expect_value(t, len(quiet), 0)
+}
+
+@(test)
+a_puff_over_the_grids_limit_is_a_problem :: proc(t: ^testing.T) {
+	cases := []struct {
+		text: string,
+		good: bool,
+	} {
+		{"source = puff 1 1\n", true},
+		{"source = puff 1 1\nvoxel = 0.001\n", false},
+		// Ratios past an f32 and an int, and a voxel too small for an f32.
+		{"source = puff 10000 1\nvoxel = 1e-35\n", false},
+		{"source = puff 1e-44 1\n", false},
+	}
+	for c in cases {
+		text, problems := fume_parse(
+			strings.concatenate({"fume 1\n", c.text}, context.temp_allocator),
+			context.temp_allocator,
+		)
+		testing.expectf(t, len(problems) == 0, "%q: %v", c.text, problems)
+		voxel, problem := fume_plan(text)
+		testing.expectf(t, (problem == "") == c.good, "%q: %q", c.text, problem)
+		if c.good {
+			testing.expect_value(t, voxel, f32(1) / PUFF_VOXELS_PER_RADIUS)
+		}
+	}
+}
+
+@(test)
+a_frames_occlusion_is_its_transmittance :: proc(t: ^testing.T) {
+	dense :: proc() -> Fume_Grid {
+		g := Fume_Grid {
+			size  = {40, 40, 40},
+			voxel = 0.1,
+		}
+		g.samples = make([]f32, 40 * 40 * 40, context.temp_allocator)
+		slice.fill(g.samples, 1)
+		return g
+	}
+	occlusion :: proc(t: ^testing.T, extinction: f32) -> (format.Fume_Frame_Entry, []u8) {
+		entry, ok := fume_encode_frame(dense(), 1, 0, extinction, 3, context.temp_allocator)
+		testing.expect(t, ok)
+		parts, parts_ok := fume_test_decompress(t, entry)
+		testing.expect(t, parts_ok && len(parts.occlusion) > 0)
+		return entry, parts.occlusion
+	}
+	// Without extinction, every ray leaves whole.
+	_, clear := occlusion(t, 0)
+	testing.expect(t, slice.all_of(clear, 255), fmt.tprint(clear))
+	// Inside a dense volume, less of it leaves.
+	thick_entry, thick := occlusion(t, 8)
+	for o in thick {
+		testing.expect(t, o < 255)
+	}
+	// The same frame and seed give the same bytes.
+	again, _ := occlusion(t, 8)
+	testing.expect(t, slice.equal(again.compressed, thick_entry.compressed))
+}
+
+@(test)
+a_frame_under_the_threshold_has_no_block :: proc(t: ^testing.T) {
+	g := fume_test_grid(2)
+	for &s in g.samples {
+		s = min(s, 0.04)
+	}
+	entry, ok := fume_encode_frame(g, 1, 0.05, 8, 0, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, entry.record, format.Fume_Frame{})
+	testing.expect_value(t, len(entry.compressed), 0)
 }
 
 @(test)
@@ -364,6 +450,7 @@ fume_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 		{"fume 1\nframes = s_##.vdb -1 2\n", 2},
 		{"fume 1\nframes = s_##.vdb 1 100\n", 2},
 		{"fume 1\nframes = s_##.vdb 1 x\n", 2},
+		{"fume 1\nframes = s_###################.vdb 0 9223372036854775807\n", 2},
 	}
 	for c in cases {
 		_, problems := fume_parse(c.text, context.temp_allocator)

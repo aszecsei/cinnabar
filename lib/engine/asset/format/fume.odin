@@ -175,32 +175,40 @@ fume_view :: proc(data: []byte) -> (blob: ^Fume_Blob, ok: bool) {
 	return blob, true
 }
 
-// fume_frame_fits is whether a frame's block is inside the blob, and its record's sizes and offsets are the layout of
-// its counts.
+// fume_frame_fits is whether a frame's block is inside the blob, and its record fits its counts.
 @(private = "file")
 fume_frame_fits :: proc "contextless" (data: []byte, f: Fume_Frame) -> bool {
 	if f.offset > u64(len(data)) || u64(f.compressed_size) > u64(len(data)) - f.offset {
 		return false
 	}
+	return fume_frame_counts_fit(f) && (f.size == 0) == (f.compressed_size == 0)
+}
+
+// fume_frame_counts_fit is whether a frame's record holds counts that a block can have, and the sizes and offsets that
+// fume_frame_layout gives for them. A frame without bricks has no groups on any axis.
+@(private = "file")
+fume_frame_counts_fit :: proc "contextless" (f: Fume_Frame) -> bool {
 	if f.extent.x > FUME_MAX_GROUPS ||
 	   f.extent.y > FUME_MAX_GROUPS ||
 	   f.extent.z > FUME_MAX_GROUPS {
 		return false
 	}
 	groups := fume_group_count(f.extent)
-	if (groups == 0) != (f.brick_count == 0) || u64(f.brick_count) > groups * 32 {
+	if f.brick_count == 0 && f.extent != {} {
+		return false
+	}
+	if f.brick_count > 0 && (groups == 0 || u64(f.brick_count) > groups * 32) {
 		return false
 	}
 	l := fume_frame_layout(f.extent, f.brick_count)
-	if l.size > u64(max(u32)) ||
-	   u64(f.size) != l.size ||
-	   u64(f.groups) != l.groups ||
-	   u64(f.bricks) != l.bricks ||
-	   u64(f.ranges) != l.ranges ||
-	   u64(f.occlusion) != l.occlusion {
-		return false
-	}
-	return (f.size == 0) == (f.compressed_size == 0)
+	return(
+		l.size <= u64(max(u32)) &&
+		u64(f.size) == l.size &&
+		u64(f.groups) == l.groups &&
+		u64(f.bricks) == l.bricks &&
+		u64(f.ranges) == l.ranges &&
+		u64(f.occlusion) == l.occlusion \
+	)
 }
 
 fume_frames :: proc "contextless" (data: []byte, blob: ^Fume_Blob) -> []Fume_Frame {
@@ -230,9 +238,9 @@ Fume_Frame_Parts :: struct {
 	occlusion: []u8,
 }
 
-// fume_frame_parts gives the parts of a frame's decompressed block, which is the record's size and 4-aligned. It
-// checks that each group's first counts the bricks of the groups before it, and that they add up to the frame's
-// bricks.
+// fume_frame_parts gives the parts of a frame's decompressed block, which is the record's size and 4-aligned. It checks
+// the record's counts as fume_view does, so it needs no view first, that each group's first counts the bricks of the
+// groups before it, and that they add up to the frame's bricks.
 fume_frame_parts :: proc "contextless" (
 	f: Fume_Frame,
 	block: []byte,
@@ -240,25 +248,26 @@ fume_frame_parts :: proc "contextless" (
 	parts: Fume_Frame_Parts,
 	ok: bool,
 ) {
-	l := fume_frame_layout(f.extent, f.brick_count)
-	if u64(len(block)) != l.size || u64(f.size) != l.size {
+	if !fume_frame_counts_fit(f) || len(block) != int(f.size) {
 		return
 	}
-	if l.size == 0 {
+	if f.size == 0 {
 		return {}, true
 	}
 	if uintptr(raw_data(block)) % align_of(Fume_Group) != 0 {
 		return
 	}
+	l := fume_frame_layout(f.extent, f.brick_count)
 	groups := ([^]Fume_Group)(raw_data(block))[:fume_group_count(f.extent)]
-	running: u32
+	// In 64 bits, as a frame's groups can hold more bits than a u32 counts.
+	running: u64
 	for g in groups {
-		if g.first != running {
+		if u64(g.first) != running {
 			return
 		}
-		running += u32(bits.count_ones(g.mask))
+		running += u64(bits.count_ones(g.mask))
 	}
-	if running != f.brick_count {
+	if running != u64(f.brick_count) {
 		return
 	}
 	parts.groups = groups

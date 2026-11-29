@@ -1,9 +1,9 @@
 package cook
 
+import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:math"
-import "core:mem/virtual"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -29,10 +29,11 @@ FUME_OCCLUSION_RAYS :: 64
 // The optical depth past which a ray of the occlusion stops, as its transmittance is below a step of a byte.
 FUME_OCCLUSION_DEPTH :: 8
 
-// Fume_Problem is an error in a fume's text, at a line from 1.
+// Fume_Problem is an error in a fume's text, or with warning a warning, at a line from 1.
 Fume_Problem :: struct {
 	line:    int,
 	message: string,
+	warning: bool,
 }
 
 // Fume_Up is the up axis of a fume's files.
@@ -113,15 +114,25 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 		a := &pass.assets[i]
 		settings_ok := check_settings(a^, &pass.problems)
 		text, problems := fume_parse(string(source_of(a^)), context.temp_allocator)
+		errors := 0
 		for p in problems {
-			report_error(&pass.problems, a.path, p.line, 0, "%s", p.message)
+			if p.warning {
+				report_warning(&pass.problems, a.path, p.line, 0, "%s", p.message)
+			} else {
+				report_error(&pass.problems, a.path, p.line, 0, "%s", p.message)
+				errors += 1
+			}
 		}
-		voxel, plan_problem := fume_plan(text)
-		if len(problems) == 0 && plan_problem != "" {
-			report_error(&pass.problems, a.path, text.source_line, 0, "%s", plan_problem)
+		voxel: f32
+		plan_problem := ""
+		if errors == 0 {
+			voxel, plan_problem = fume_plan(text)
+			if plan_problem != "" {
+				report_error(&pass.problems, a.path, text.source_line, 0, "%s", plan_problem)
+			}
 		}
-		// A fume with a problem keeps its old blob, so the running game keeps the last good version.
-		if len(problems) > 0 || plan_problem != "" || !settings_ok {
+		// A fume with an error keeps its old blob, so the running game keeps the last good version.
+		if errors > 0 || plan_problem != "" || !settings_ok {
 			settle(pass, i, .Failed)
 			ok = false
 			continue
@@ -154,8 +165,8 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 			}
 		}
 	}
-	defer for &job in encodes {
-		virtual.arena_destroy(&job.arena)
+	defer for job in encodes {
+		delete(job.entry.compressed, runtime.heap_allocator())
 	}
 	// The costliest first, as parallel_for asks: a mip has an eighth of the voxels of the one before.
 	slice.stable_sort_by(encodes[:], proc(x, y: Fume_Job) -> bool {
@@ -237,15 +248,14 @@ Fume_Cook :: struct {
 	density_max: f32,
 }
 
-// Fume_Job is one frame of one mip of a fume. An encode keeps its block in an arena of its own, as parallel_for frees
-// each call's temp allocator, until the pass writes the fume's blob.
+// Fume_Job is one frame of one mip of a fume. An encode keeps its block on the heap, as parallel_for frees each call's
+// temp allocator, until the pass has written the fume's blob and frees it.
 @(private = "file")
 Fume_Job :: struct {
 	cook:    int,
 	frame:   int,
 	mip:     int,
 	largest: f32,
-	arena:   virtual.Arena,
 	entry:   format.Fume_Frame_Entry,
 	ok:      bool,
 }
@@ -278,7 +288,6 @@ fume_encode_job :: proc(data: rawptr, index: int) {
 	cook := w.cooks[job.cook]
 	voxel := cook.voxel * f32(u32(1) << u32(job.mip))
 	grid := fume_source_grid(cook.text, voxel, job.frame, job.mip, context.temp_allocator)
-	_ = virtual.arena_init_growing(&job.arena)
 	seed := u64(job.frame) << 8 | u64(job.mip)
 	job.entry, job.ok = fume_encode_frame(
 		grid,
@@ -286,7 +295,7 @@ fume_encode_job :: proc(data: rawptr, index: int) {
 		cook.text.threshold,
 		cook.text.extinction,
 		seed,
-		virtual.arena_allocator(&job.arena),
+		runtime.heap_allocator(),
 	)
 }
 
@@ -301,17 +310,21 @@ fume_frame_count :: proc(text: Fume_Text) -> int {
 	return 0
 }
 
-// fume_plan checks what a fume asks of the cook before its jobs start, and gives its voxel at mip 0. Its problem is on
-// the line of the source.
-@(private = "file")
+// fume_plan checks what a good fume's text asks of the cook before its jobs start, and gives its voxel at mip 0. Its
+// problem is on the line of the source.
 fume_plan :: proc(text: Fume_Text) -> (voxel: f32, problem: string) {
 	switch s in text.source {
 	case Fume_Puff:
 		voxel = text.voxel > 0 ? text.voxel : s.radius / PUFF_VOXELS_PER_RADIUS
-		if side := 2 * puff_reach(s.radius, voxel) + 1; side > FUME_MAX_GRID {
+		if !(voxel > 0) {
+			return voxel, "the puff is too small for a voxel: make its radius larger, or set voxel"
+		}
+		// In 64 bits, as a large radius over a small voxel is past what an f32 or an int holds.
+		across := 2 * math.ceil(f64(s.radius) / f64(voxel)) + 1
+		if !(across <= FUME_MAX_GRID) {
 			return voxel, fmt.tprintf(
-				"the puff is %d voxels across, more than %d: make voxel larger",
-				side,
+				"the puff is %.0f voxels across, more than %d: make voxel larger",
+				across,
 				FUME_MAX_GRID,
 			)
 		}
@@ -362,9 +375,9 @@ fume_sequence_bounds :: proc(entries: []format.Fume_Frame_Entry) -> (low, high: 
 	return
 }
 
-// fume_parse parses a fume's text: the first line `fume 1`, then lines of `<setting> = <value>`. A # starts a comment
-// at the start of a line or after a space or a tab, so a frames pattern keeps its #s. It gives every problem that it
-// finds, and the fume is good only without any.
+// fume_parse parses a fume's text: the first line `fume 1`, then lines of `<setting> = <value>` (see fume_uncomment for
+// its comments). It gives every problem that it finds, and the fume is good only without errors. Settings that the
+// source does not use are warnings.
 fume_parse :: proc(
 	text: string,
 	allocator := context.allocator,
@@ -375,7 +388,7 @@ fume_parse :: proc(
 	context.allocator = allocator
 	found := make([dynamic]Fume_Problem)
 	problem :: proc(found: ^[dynamic]Fume_Problem, line: int, f: string, args: ..any) {
-		append(found, Fume_Problem{line, fmt.aprintf(f, ..args)})
+		append(found, Fume_Problem{line = line, message = fmt.aprintf(f, ..args)})
 	}
 	fume = FUME_DEFAULTS
 	header := false
@@ -435,14 +448,36 @@ fume_parse :: proc(
 	} else if !named {
 		problem(&found, 1, "a fume names its frames or a source")
 	}
+	if _, is_puff := fume.source.(Fume_Puff); is_puff {
+		for key in ([]string{"grid", "scale", "up"}) {
+			if line, set := given[key]; set {
+				append(
+					&found,
+					Fume_Problem {
+						line,
+						fmt.aprintf("%s is for the frames' files, so a puff does not use it", key),
+						true,
+					},
+				)
+			}
+		}
+	}
 	return fume, found[:]
 }
 
-// fume_uncomment is a line without its comment.
+// fume_uncomment is a line without its comment, which a # starts at the start of the line or after a space or a tab.
+// The first word after the = is a value, so `frames = ####.vdb 1 120` keeps its #s, as a # inside a word does.
 @(private = "file")
 fume_uncomment :: proc(line: string) -> string {
+	value := -1
+	if equals := strings.index_byte(line, '='); equals >= 0 {
+		value = equals + 1
+		for value < len(line) && (line[value] == ' ' || line[value] == '\t') {
+			value += 1
+		}
+	}
 	for i in 0 ..< len(line) {
-		if line[i] == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+		if line[i] == '#' && i != value && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
 			return line[:i]
 		}
 	}
@@ -607,7 +642,8 @@ fume_frames_check :: proc(frames: Fume_Frames, numbered: bool) -> string {
 	if frames.first < 0 || frames.last < frames.first {
 		return "frames: the first number is 0 or more, and the last is not below it"
 	}
-	if frames.last - frames.first + 1 > FUME_MAX_FRAMES {
+	// first and last are in order from 0, so their difference cannot overflow.
+	if frames.last - frames.first >= FUME_MAX_FRAMES {
 		return fmt.tprintf("frames: a fume has at most %d frames", FUME_MAX_FRAMES)
 	}
 	if digits := len(fmt.tprintf("%d", frames.last)); digits > end - start {

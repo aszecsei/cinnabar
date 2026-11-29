@@ -35,13 +35,16 @@ fume_blobs_round_trip :: proc(t: ^testing.T) {
 	full, decompressed := fume_test_block()
 	// The format does not decompress, so any bytes stand for the block here.
 	compressed := []byte{1, 2, 3, 4, 5}
+	// Two frames of two mips: the second mip's first frame has no density.
+	second, second_half := full, full
+	second.origin, second_half.origin = {0, 16, 0}, {32, 0, 0}
 	empty := Fume_Frame{}
 	data := aligned(
 		fume_write(
 			{
 				guid = guid,
 				key = 42,
-				frame_count = 1,
+				frame_count = 2,
 				mip_count = 2,
 				rate = 24,
 				end = .Clear,
@@ -52,7 +55,12 @@ fume_blobs_round_trip :: proc(t: ^testing.T) {
 				anisotropy = 0.3,
 				bounds_min = full.bounds_min,
 				bounds_max = full.bounds_max,
-				frames = {{full, compressed}, {empty, nil}},
+				frames = {
+					{full, compressed},
+					{second, {6, 7}},
+					{empty, nil},
+					{second_half, {8, 9, 10}},
+				},
 				source_path = "game/fumes/puff.fume",
 			},
 			context.temp_allocator,
@@ -68,12 +76,23 @@ fume_blobs_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, blob.mip_count, 2)
 	testing.expect_value(t, blob.albedo, [3]f32{0.8, 0.7, 0.6})
 	testing.expect_value(t, blob_string(data, blob.source_path), "game/fumes/puff.fume")
-	testing.expect_value(t, len(fume_frames(data, blob)), 2)
+	testing.expect_value(t, len(fume_frames(data, blob)), 4)
 	f := fume_frame(data, blob, 0, 0)
 	testing.expect_value(t, f.compressed_size, 5)
 	testing.expect_value(t, f.origin, [3]i32{-16, 0, 8})
 	testing.expect(t, slice.equal(fume_frame_block(data, f), compressed))
-	// The half-resolution frame has no density, so it has no block.
+	// Each mip's frames follow the mip before.
+	testing.expect_value(t, fume_frame(data, blob, 0, 1).origin, [3]i32{0, 16, 0})
+	testing.expect(
+		t,
+		slice.equal(fume_frame_block(data, fume_frame(data, blob, 0, 1)), []byte{6, 7}),
+	)
+	testing.expect_value(t, fume_frame(data, blob, 1, 1).origin, [3]i32{32, 0, 0})
+	testing.expect(
+		t,
+		slice.equal(fume_frame_block(data, fume_frame(data, blob, 1, 1)), []byte{8, 9, 10}),
+	)
+	// The half-resolution copy's first frame has no density, so it has no block.
 	half := fume_frame(data, blob, 1, 0)
 	testing.expect_value(t, half.brick_count, 0)
 	testing.expect_value(t, len(fume_frame_block(data, half)), 0)
@@ -144,6 +163,14 @@ a_fume_blob_that_is_wrong_is_refused :: proc(t: ^testing.T) {
 	no_bricks.brick_count = 0
 	_, ok = fume_view(write(no_bricks))
 	testing.expect(t, !ok, "groups without bricks")
+	_, ok = fume_view(write({extent = {0, 5, 1}}))
+	testing.expect(t, !ok, "a frame without bricks that has groups on an axis")
+
+	// The parts check the record's counts without a view first.
+	huge := full
+	huge.extent = {max(u32), 1, 1}
+	_, ok = fume_frame_parts(huge, decompressed)
+	testing.expect(t, !ok)
 
 	// A group whose first does not count the bricks before it.
 	wrong_first := decompressed

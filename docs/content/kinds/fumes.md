@@ -20,7 +20,7 @@ anisotropy = 0.3
 
 - **The first line** is `fume 1`.
 - **Each other line** is `<setting> = <value>`. A setting is given at most once.
-- **A `#` starts a comment** at the start of a line, or after a space or a tab. A `#` inside a word, as in `smoke_####.vdb`, is part of the word.
+- **A `#` starts a comment** at the start of a line, or after a space or a tab. A `#` inside a word, as in `smoke_####.vdb`, is part of the word, and so is one at the start of a value, as in `frames = ####.vdb 1 120`.
 - **A fume names its frames or a source**, not both.
 
 | Setting | Values | Default |
@@ -39,14 +39,14 @@ anisotropy = 0.3
 | `albedo` | The share of the light that the medium scatters: one value for every channel, or one each for red, green and blue, each from 0 to 1. | 0.8 |
 | `anisotropy` | Henyey-Greenstein's g, from -0.95 to 0.95, as the fog's. | 0.2 |
 
-`grid`, `scale` and `up` are for the frames' files. A puff is in meters already, so it does not use them.
+`grid`, `scale` and `up` are for the frames' files. A puff is in meters already, so it does not use them, and each of them on a puff is a warning on its line. A warning does not stop the cook.
 
 - **Problems** have their line. They include:
   - a first line that is not `fume 1`;
   - a line without `=`, an unknown setting, or a setting given twice;
   - a value that is not one that the setting takes, or that is out of its range;
   - both `frames` and `source`, which names the second; or neither, which names line 1;
-  - a `frames` path with two runs of `#`, numbers without `#` or `#` without numbers, a first number below 0 or after the last, or a last number with more digits than its `#`s.
+  - a `frames` path with two runs of `#`, numbers without `#` or `#` without numbers, a first number below 0 or after the last, more than 10,000 frames, or a last number with more digits than its `#`s.
 
   A fume with a problem keeps its old blob, so the running game keeps the last good version.
 - **The cache key** covers the cooker version, the layout, the source path, the source and the GUID.
@@ -58,7 +58,7 @@ anisotropy = 0.3
 
 - **The voxel** is the radius over 32 when `voxel` is 0, so the ball is 65 voxels across.
 - **The noise is a function of the place in meters**, not of the voxel. So the copy at half the resolution samples the same puff at every other point of the first, and holds no density above the first's largest.
-- **A puff over 512 voxels across** is a problem, on the `source` line. Each job holds its frame's samples as floats, and 512³ of them are half a gigabyte.
+- **A puff over 512 voxels across** is a problem, on the `source` line. Each job holds its frame's samples as floats, and 512³ of them are half a gigabyte. So is a puff whose radius is too small for an f32 to hold its voxel.
 
 ## The blob
 
@@ -106,7 +106,7 @@ Decompressed, a frame's block is its groups, its bricks, their ranges and its oc
 7. **The half-resolution copy.** With `mips = 2`, each frame cooks again at twice the voxel size. A puff is made again at that size.
 8. **The blob.** Each frame of each mip is one LZ4 block.
 
-- **Jobs.** Each frame of each mip cooks as a job on `parallel_for`, the full resolution first, as the loose textures do, with its cap on threads by memory. Each job counts itself done for the progress, and keeps its block in an arena of its own until the fume's blob is written.
+- **Jobs.** Each frame of each mip cooks as a job on `parallel_for`, the full resolution first, as the loose textures do, with its cap on threads by memory. Each job counts itself done for the progress, and keeps its block on the heap until the fume's blob is written.
 - **The kind** is `fumes`, with the extension `.fume`, in `cook all` and as `just fumes`.
 
 ## How much memory
