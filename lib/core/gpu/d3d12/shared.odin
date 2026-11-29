@@ -10,19 +10,24 @@ import "core:time"
 import d3d "vendor:directx/d3d12"
 
 import "cinnabar:core/gpu"
-import "cinnabar:core/profile"
 
 // Shared mode renders the frame target into textures that another process opens, such as the editor's viewport,
 // instead of a swapchain (see docs/gpu/presentation.md#presentation). Each size of the target is a generation, whose textures and
-// fence are named shared objects: <name>.g<generation>.texture0 to .texture2 and <name>.g<generation>.fence. Frame k
+// fence are named shared objects: <name>.g<generation>.texture0 to .texture4 and <name>.g<generation>.fence. Frame k
 // of a generation renders into texture k % SHARED_TEXTURE_COUNT and then signals k on the fence, so a reader that
 // sees fence value v reads texture v % SHARED_TEXTURE_COUNT. A frame ends with its texture in the common layout,
 // which other processes and devices can use. The editor's previews and its viewports have shared targets of their
 // own beside the frame target, the side targets, named <name>.preview<id>.g<generation> (see
 // docs/rendering/materials.md#material-previews) and <name>.viewport<id>.g<generation> (see
 // docs/editor/viewport.md#views).
-SHARED_TEXTURE_COUNT :: 3
-// Nothing presents in shared mode, so this paces the frame.
+// Five, so that at the display's rate a frame's texture comes round again only after the reader has had four frames'
+// time to copy it: at 240 Hz, about 17 ms from a frame's start, where its copy ends 9 ms after its start at the median.
+SHARED_TEXTURE_COUNT :: 5
+// While a reader paces the frames, frame k goes to a shared texture only if k <= acknowledged + SHARED_WINDOW. That is
+// one frame less than the textures allow: when the back-pressure starts, the last frame counts as acknowledged, and
+// the reader may still copy it.
+SHARED_WINDOW :: SHARED_TEXTURE_COUNT - 1
+// Nothing presents in shared mode, so where DWM gives no vblanks, this paces the frame (see pace_frame).
 SHARED_FRAME_TIME :: time.Second / 60
 // The side targets: the previews' first, then the viewports'.
 @(private)
@@ -40,39 +45,39 @@ Side_Kind :: enum {
 
 @(private)
 Shared_Target :: struct {
-	name:            string,
-	generation:      u32,
-	size:            [2]i32,
-	textures:        [SHARED_TEXTURE_COUNT]^d3d.IResource,
-	texture_handles: [SHARED_TEXTURE_COUNT]win.HANDLE,
-	fence:           ^d3d.IFence,
-	fence_handle:    win.HANDLE,
+	name:             string,
+	generation:       u32,
+	size:             [2]i32,
+	textures:         [SHARED_TEXTURE_COUNT]^d3d.IResource,
+	texture_handles:  [SHARED_TEXTURE_COUNT]win.HANDLE,
+	fence:            ^d3d.IFence,
+	fence_handle:     win.HANDLE,
+	// <prefix>.ack, which the reader signals with a frame's number once its copy of the frame is done, from its own
+	// device, so the host sees the copy end without a message.
+	ack_fence:        ^d3d.IFence,
+	ack_fence_handle: win.HANDLE,
 	// A frame that would draw into a texture that the reader may still read goes here, and nobody sees it. The frame
 	// target and the viewports' targets have one, so a viewport keeps drawing, and its histories go on, while the
 	// editor is slow to read it. A preview's target has none: its frame draws nothing instead.
-	scratch:         ^d3d.IResource,
+	scratch:          ^d3d.IResource,
 	// The first render target view slot of the textures.
-	rtv_base:        u32,
+	rtv_base:         u32,
 	// The number of frames of this generation rendered into shared textures, and the fence value of the last one.
-	frame:           u64,
-	// While a reader paces the frames, frame k goes to a shared texture only if k <= acknowledged + 2.
-	acknowledged:    u64,
-	to_scratch:      bool,
+	frame:            u64,
+	// While a reader paces the frames, frame k goes to a shared texture only if k <= acknowledged + SHARED_WINDOW.
+	acknowledged:     u64,
+	to_scratch:       bool,
 	// A side target's texture handle, and whether this frame renders into it.
-	texture:         gpu.Texture,
-	used:            bool,
+	texture:          gpu.Texture,
+	used:             bool,
 }
 
-// Shared_State is shared mode's state: the frame target's shared target, the side targets, and the pacing.
+// Shared_State is shared mode's state: the frame target's shared target, the side targets, and the back-pressure.
 @(private)
 Shared_State :: struct {
 	using target: Shared_Target,
 	sides:        [SIDE_TARGETS]Shared_Target,
 	paced:        bool,
-	frame_start:  time.Tick,
-	// A high-resolution timer for the pacing. time.sleep has the resolution of the system tick, 15.6 ms by default,
-	// so a 16.7 ms frame would sleep for two ticks.
-	timer:        win.HANDLE,
 }
 
 // create_shared_target creates the first generation of the shared target, and the frame target that renders into it.
@@ -81,17 +86,6 @@ create_shared_target :: proc(name: string, size: [2]i32) -> bool {
 	shared := &dev.shared
 	shared.name = strings.clone(name, dev.allocator)
 	shared.rtv_base = gpu.MAX_TEXTURES
-	shared.timer = win.CreateWaitableTimerExW(
-		nil,
-		nil,
-		win.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-		win.TIMER_ALL_ACCESS,
-	)
-	if shared.timer == nil {
-		log.errorf("d3d12: CreateWaitableTimerExW failed: %d", win.GetLastError())
-		return false
-	}
-	shared.frame_start = time.tick_now()
 	dev.frame_target = gpu.pool_add(
 		&dev.textures,
 		Texture_Entry {
@@ -185,6 +179,21 @@ create_shared_objects :: proc(t: ^Shared_Target, size: [2]i32, scratch: bool) ->
 			rtv_handle(t.rtv_base + SHARED_TEXTURE_COUNT),
 		)
 	}
+	// Before the frame fence, because a reader takes the frame fence as the sign that the other objects exist.
+	check(
+		dev.device->CreateFence(0, {.SHARED}, d3d.IFence_UUID, (^rawptr)(&t.ack_fence)),
+		"CreateFence(shared ack)",
+	) or_return
+	check(
+		dev.device->CreateSharedHandle(
+			t.ack_fence,
+			nil,
+			win.GENERIC_ALL,
+			win.utf8_to_wstring(fmt.tprintf("%s.ack", prefix)),
+			&t.ack_fence_handle,
+		),
+		"CreateSharedHandle(ack fence)",
+	) or_return
 	check(
 		dev.device->CreateFence(0, {.SHARED}, d3d.IFence_UUID, (^rawptr)(&t.fence)),
 		"CreateFence(shared)",
@@ -229,6 +238,11 @@ release_shared_objects :: proc(t: ^Shared_Target) {
 		t.fence_handle = nil
 	}
 	release(&t.fence)
+	if t.ack_fence_handle != nil {
+		win.CloseHandle(t.ack_fence_handle)
+		t.ack_fence_handle = nil
+	}
+	release(&t.ack_fence)
 	release(&t.scratch)
 }
 
@@ -242,9 +256,6 @@ release_shared_target :: proc() {
 		if entry := gpu.pool_get(&dev.textures, p.texture); entry != nil {
 			entry.resource = nil
 		}
-	}
-	if dev.shared.timer != nil {
-		win.CloseHandle(dev.shared.timer)
 	}
 	delete(dev.shared.name, dev.allocator)
 }
@@ -278,22 +289,10 @@ begin_shared_frame :: proc(
 			u32(shared.size.y),
 		}
 	}
-	if elapsed := time.tick_since(shared.frame_start); elapsed < SHARED_FRAME_TIME {
-		// A negative due time is relative, in 100 ns units.
-		due := win.LARGE_INTEGER(-i64((SHARED_FRAME_TIME - elapsed) / 100))
-		if win.SetWaitableTimerEx(shared.timer, &due, 0, nil, nil, nil, 0) {
-			begin_wait("Shared frame pacing")
-			win.WaitForSingleObject(shared.timer, win.INFINITE)
-			profile.end_zone()
-		}
-		// On schedule, so the timer's wake-up latency does not add up from frame to frame.
-		shared.frame_start = time.tick_add(shared.frame_start, SHARED_FRAME_TIME)
-	} else {
-		// A late frame starts a new schedule instead of rushing to catch up.
-		shared.frame_start = time.tick_now()
-	}
+	// Nothing presents, so the pacing alone sets the rate: the display's, or the cap's.
+	pace_frame(SHARED_FRAME_TIME)
 	next := shared.frame + 1
-	shared.to_scratch = shared.paced && next > shared.acknowledged + 2
+	shared.to_scratch = shared.paced && next > shared.acknowledged + SHARED_WINDOW
 	if shared.to_scratch {
 		return shared.scratch, rtv_handle(shared.rtv_base + SHARED_TEXTURE_COUNT)
 	}
@@ -459,8 +458,12 @@ side_target :: proc(
 	if p.used {
 		return target, true
 	}
+	// The reader's copies so far. A value past the frames given is a removed device's, and means nothing.
+	if copied := p.ack_fence->GetCompletedValue(); copied <= p.frame {
+		p.acknowledged = max(p.acknowledged, copied)
+	}
 	next := p.frame + 1
-	p.to_scratch = dev.shared.paced && next > p.acknowledged + 2
+	p.to_scratch = dev.shared.paced && next > p.acknowledged + SHARED_WINDOW
 	if p.to_scratch && p.scratch == nil {
 		return
 	}

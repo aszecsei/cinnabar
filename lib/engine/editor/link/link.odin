@@ -860,7 +860,7 @@ Close_Viewport :: struct {
 }
 
 // Game to editor: the shared target that a viewport renders into (see docs/gpu/presentation.md#presentation). The
-// objects are named <prefix>.texture0..2 and <prefix>.fence. Each size makes a new generation, whose frames count from
+// objects are named <prefix>.texture0..4, <prefix>.ack and <prefix>.fence. Each size makes a new generation, whose frames count from
 // 1 again.
 Viewport_Target :: struct {
 	viewport:   u32,
@@ -1703,7 +1703,7 @@ Close_Preview :: struct {
 	id: u32,
 }
 
-// Game to editor: the shared target that preview id renders into, named <prefix>.texture0..2 and <prefix>.fence, as
+// Game to editor: the shared target that preview id renders into, named <prefix>.texture0..4, <prefix>.ack and <prefix>.fence, as
 // Frame_Target names the viewport's. Each size makes a new generation, whose frames count from 1 again.
 Preview_Target :: struct {
 	id:         u32,

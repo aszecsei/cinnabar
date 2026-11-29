@@ -6,10 +6,11 @@ import "vendor:directx/dxgi"
 
 import "cinnabar:core/gpu"
 
-// find_display describes the display that shows most of the window. A factory that is no longer current sees the
-// adapters and outputs as they were, such as the display's HDR mode before it changed, so a new one replaces it.
+// find_display describes the display that shows most of the window, and gives its refresh rate in whole hertz, or 0
+// when Windows does not say. A factory that is no longer current sees the adapters and outputs as they were, such as
+// the display's HDR mode before it changed, so a new one replaces it.
 @(private)
-find_display :: proc() -> (display: gpu.Display) {
+find_display :: proc() -> (display: gpu.Display, refresh_hz: u32) {
 	if !dev.factory->IsCurrent() {
 		factory: ^dxgi.IFactory6
 		if check(
@@ -49,6 +50,17 @@ find_display :: proc() -> (display: gpu.Display) {
 							max_luminance            = desc.MaxLuminance,
 							max_full_frame_luminance = desc.MaxFullFrameLuminance,
 							sdr_white                = sdr_white_level(desc.DeviceName),
+						}
+						mode := win.DEVMODEW {
+							dmSize = size_of(win.DEVMODEW),
+						}
+						refresh_hz = 0
+						if win.EnumDisplaySettingsW(
+							cast(win.wstring)&desc.DeviceName[0],
+							win.ENUM_CURRENT_SETTINGS,
+							&mode,
+						) {
+							refresh_hz = mode.dmDisplayFrequency
 						}
 					}
 				}

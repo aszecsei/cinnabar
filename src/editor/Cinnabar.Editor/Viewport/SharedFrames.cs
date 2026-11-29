@@ -16,6 +16,9 @@ sealed class ViewportDevice : IDisposable
 {
     public ID3D11Device1 Device { get; }
     public ID3D11DeviceContext Context { get; }
+    // For the fences that tell the host a copy is done (see SharedFrames.Copied).
+    public ID3D11Device5 Device5 { get; }
+    public ID3D11DeviceContext4 Context4 { get; }
     public string AdapterName { get; }
 
     // Only D3D12 opens a named shared object, so this device turns the host's names into handles.
@@ -33,6 +36,8 @@ sealed class ViewportDevice : IDisposable
         Device = device.QueryInterface<ID3D11Device1>();
         device.Dispose();
         Context = context;
+        Device5 = Device.QueryInterface<ID3D11Device5>();
+        Context4 = Context.QueryInterface<ID3D11DeviceContext4>();
     }
 
     /// <summary>Opens a named shared object, or returns null if it does not exist (yet).</summary>
@@ -50,8 +55,13 @@ sealed class ViewportDevice : IDisposable
 
     public ID3D12Fence OpenFence(SafeFileHandle handle) => _names.OpenSharedHandle<ID3D12Fence>(handle.DangerousGetHandle());
 
+    /// <summary>Opens a shared fence for this device's context to signal.</summary>
+    public ID3D11Fence OpenD3D11Fence(SafeFileHandle handle) => Device5.OpenSharedFence<ID3D11Fence>(handle.DangerousGetHandle());
+
     public void Dispose()
     {
+        Context4.Dispose();
+        Device5.Dispose();
         Context.Dispose();
         Device.Dispose();
         _names.Dispose();
@@ -59,26 +69,28 @@ sealed class ViewportDevice : IDisposable
 }
 
 /// <summary>
-/// One generation of the host's frames: the named textures <c>&lt;prefix&gt;.texture0..2</c> and the fence
+/// One generation of the host's frames: the named textures <c>&lt;prefix&gt;.texture0..4</c> and the fence
 /// <c>&lt;prefix&gt;.fence</c>, where the prefix comes from the host's <c>Frame_Target</c> message (see
-/// docs/gpu/presentation.md#presentation). Fence value v means that texture v % 3 holds frame v, finished.
+/// docs/gpu/presentation.md#presentation). Fence value v means that texture v % 5 holds frame v, finished.
 /// </summary>
 sealed class SharedFrames : IDisposable
 {
     // SHARED_TEXTURE_COUNT in lib/core/gpu/d3d12/shared.odin.
-    const int TextureCount = 3;
+    const int TextureCount = 5;
 
     readonly ID3D12Fence _fence;
     readonly ID3D11Texture2D[] _textures;
+    readonly ID3D11Fence _copied;
 
     public PixelSize Size { get; }
 
     /// <summary>The number of the newest finished frame, or 0 before the first.</summary>
     public ulong Completed => _fence.CompletedValue;
 
-    SharedFrames(ID3D12Fence fence, ID3D11Texture2D[] textures)
+    SharedFrames(ID3D12Fence fence, ID3D11Fence copied, ID3D11Texture2D[] textures)
     {
         _fence = fence;
+        _copied = copied;
         _textures = textures;
         var desc = textures[0].Description;
         Size = new PixelSize((int)desc.Width, (int)desc.Height);
@@ -109,8 +121,14 @@ sealed class SharedFrames : IDisposable
             return null;
         }
         var textures = new List<ID3D11Texture2D>(TextureCount);
+        ID3D11Fence? copied = null;
         try
         {
+            // The host makes <prefix>.ack before the frame fence.
+            using (var copiedHandle = device.OpenByName($"{prefix}.ack"))
+            {
+                copied = copiedHandle == null ? null : device.OpenD3D11Fence(copiedHandle);
+            }
             for (var i = 0; i < TextureCount; i++)
             {
                 using var handle = device.OpenByName($"{prefix}.texture{i}");
@@ -124,11 +142,12 @@ sealed class SharedFrames : IDisposable
         catch (SharpGen.Runtime.SharpGenException e) when (e.HResult == E_HANDLE)
         {
         }
-        if (textures.Count == TextureCount)
+        if (textures.Count == TextureCount && copied != null)
         {
-            return new SharedFrames(fence, [.. textures]);
+            return new SharedFrames(fence, copied, [.. textures]);
         }
         textures.ForEach(t => t.Dispose());
+        copied?.Dispose();
         fence.Dispose();
         return null;
     }
@@ -138,12 +157,19 @@ sealed class SharedFrames : IDisposable
 
     public ID3D11Texture2D Texture(ulong frame) => _textures[frame % TextureCount];
 
+    /// <summary>
+    /// Queues, after the copy of a frame on the context, the signal that tells the host the copy is done, so it may draw
+    /// into the frame's texture again: <c>&lt;prefix&gt;.ack</c> reaches the frame's number when the GPU passes it.
+    /// </summary>
+    public void SignalCopied(ID3D11DeviceContext4 context, ulong frame) => context.Signal(_copied, frame);
+
     public void Dispose()
     {
         foreach (var texture in _textures)
         {
             texture.Dispose();
         }
+        _copied.Dispose();
         _fence.Dispose();
     }
 }

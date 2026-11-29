@@ -14,7 +14,7 @@ import "vendor:directx/dxgi"
 
 DEFAULT_NAME :: "cinnabar"
 // Matches SHARED_TEXTURE_COUNT in lib/core/gpu/d3d12/shared.odin.
-TEXTURE_COUNT :: 3
+TEXTURE_COUNT :: 5
 BACK_BUFFER_COUNT :: 2
 
 state: struct {

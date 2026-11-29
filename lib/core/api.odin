@@ -107,6 +107,10 @@ Platform_API :: struct {
 	display_resolutions:             proc(allocator: runtime.Allocator) -> [][2]i32,
 	display_state:                   proc() -> Display_State,
 	set_window_mode:                 proc(mode: Window_Mode, size: [2]i32) -> bool,
+	// The most frames a second from the next frame on, which display_state gives back, or 0 for no limit, which is the
+	// start (see docs/gpu/presentation.md#pacing). Frames start on the display's vblanks, so a limit that a whole number
+	// of vblanks gives, such as 60 or 120 on a 240 Hz display, holds each frame for the same number of them.
+	set_frame_rate_limit:            proc(fps: i32),
 
 	// Frame jobs run on fibers and must finish before the frame ends. Wait from a job or from the game's frame code.
 	// Call these, not the jobs package: the DLL's copy of the scheduler is not running.

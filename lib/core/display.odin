@@ -94,18 +94,23 @@ resolutions_of :: proc(modes: [][2]i32, allocator: runtime.Allocator) -> (sizes:
 	return list[:]
 }
 
+// The highest frame rate limit, in frames a second (see set_frame_rate_limit).
+MAX_FRAME_RATE_LIMIT :: 1000
+
 // Display_State is how the window is shown now.
 Display_State :: struct {
-	mode:          Window_Mode,
+	mode:             Window_Mode,
 	// The client area, which the frame target has. It is zero while minimized.
-	size:          [2]i32,
+	size:             [2]i32,
 	// The client size that the last successful set_window_mode asked for in Windowed or Borderless. It is what Windowed
 	// returns to, as Borderless's size is the monitor's, and Fullscreen's display mode leaves it as it was.
-	requested:     [2]i32,
+	requested:        [2]i32,
 	// The monitor that the window is on.
-	monitor:       [2]i32,
+	monitor:          [2]i32,
 	// The display shows HDR now: the desktop is in HDR mode on it. Zero in shared mode.
-	hdr_available: bool,
+	hdr_available:    bool,
 	// The output that the game asked for last, or CINNABAR_OUTPUT's.
-	output:        gpu.Output_Request,
+	output:           gpu.Output_Request,
+	// The most frames a second, or 0 for no limit.
+	frame_rate_limit: i32,
 }
