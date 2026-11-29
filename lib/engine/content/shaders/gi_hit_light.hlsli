@@ -67,14 +67,61 @@ float3 hit_shadow(Hit_Lights lights, float3 p, float3 direction, float distance)
 	return query.CommittedStatus() == COMMITTED_NOTHING ? through : 0;
 }
 
-float3 hit_direct(Hit_Lights lights, Light_Record l, float3 p, float3 normal) {
+// hit_direct is a light's irradiance at a point, with the cosine and the shadow, and the direction toward it.
+float3 hit_direct(Hit_Lights lights, Light_Record l, float3 p, float3 normal, out float3 direction) {
 	Light light = light_falloff(l, p);
+	direction = light.direction;
 	float cosine = saturate(dot(normal, light.direction));
 	if (cosine <= 0 || all(light.color <= 0)) {
 		return 0;
 	}
 	float distance = l.type == LIGHT_DIRECTIONAL ? HIT_SHADOW_DISTANCE : length(l.position - p);
 	return light.color * cosine * hit_shadow(lights, p, light.direction, distance);
+}
+
+// Hit_Lobe is a hit's GGX specular lobe for its view: the roughness's alpha, n·v, and one over the lobe's directional
+// albedo for a white surface, from Karis's fit of the environment BRDF, with the constants of the Lit model's
+// shade_indirect (lit.hlsli), which gave the hit its specular albedo.
+struct Hit_Lobe {
+	float3 normal;
+	float3 view;
+	float alpha;
+	float n_v;
+	float inverse_albedo;
+};
+
+Hit_Lobe hit_lobe(float3 normal, float3 view, float roughness) {
+	Hit_Lobe lobe;
+	lobe.normal = normal;
+	lobe.view = view;
+	lobe.alpha = max(roughness * roughness, 2e-3);
+	lobe.n_v = max(dot(normal, view), 1e-4);
+	const float4 c0 = float4(-1, -0.0275, -0.572, 0.022);
+	const float4 c1 = float4(1, 0.0425, 1.04, -0.04);
+	float4 r = roughness * c0 + c1;
+	float a004 = min(r.x * r.x, exp2(-9.28 * lobe.n_v)) * r.x + r.y;
+	float2 environment = float2(-1.04, 1.04) * a004 + r.zw;
+	lobe.inverse_albedo = 1 / max(environment.x + environment.y, 1e-3);
+	return lobe;
+}
+
+// hit_lobe_weight is the share of a light's irradiance from a direction that the lobe sends along the view: GGX's D times
+// the Lit model's visibility (shade_direct), over the lobe's albedo. Its integral against the cosine over the hemisphere
+// is within about 25% of 1, as 1 / π's is 1, so an even surrounding gives about the specular albedo times its light either
+// way; a single light gives what the lobe sends along this view, where 1 / π would send it along every view alike.
+float hit_lobe_weight(Hit_Lobe lobe, float3 direction) {
+	float n_l = dot(lobe.normal, direction);
+	if (n_l <= 0) {
+		return 0;
+	}
+	float3 h = normalize(lobe.view + direction);
+	float n_h = saturate(dot(lobe.normal, h));
+	float a2 = lobe.alpha * lobe.alpha;
+	float denominator = n_h * n_h * (a2 - 1) + 1;
+	float distribution = a2 / (PI * denominator * denominator);
+	float k = lobe.alpha * 0.5;
+	float visibility = 0.25 / ((lobe.n_v * (1 - k) + k) * (n_l * (1 - k) + k));
+	return distribution * visibility * lobe.inverse_albedo;
 }
 
 // hit_light is the light that a ray's hit sends back along it, and the ray's distance: the hit's, negative for a back
@@ -99,17 +146,23 @@ float4 hit_light(Hit_Record hit, uint surfaces, uint ray, Hit_Lights lights, Pro
 		float3 world = s.position;
 		float epsilon = 1e-4 * max(1, hit.t) + 2e-6 * max(abs(world.x), max(abs(world.y), abs(world.z)));
 		float3 origin = p + geometric * epsilon * 4;
+		// The direct light, for the diffuse part, and the same weighed by the specular lobe toward each light, for the
+		// specular part.
+		Hit_Lobe lobe = hit_lobe(normal, -direction, hit_roughness(s));
 		float3 direct = 0;
+		float3 direct_specular = 0;
 		for (uint i = 0; i < frame.directional_count; i++) {
-			direct += hit_direct(lights, load_light(i), origin, normal);
+			float3 toward;
+			float3 e = hit_direct(lights, load_light(i), origin, normal, toward);
+			direct += e;
+			direct_specular += e * hit_lobe_weight(lobe, toward);
 		}
 		uint state = lowbias32(lights.seed ^ lowbias32(ray));
 		Hit_Choice choice = pick_hit_light(lights.light_grid, lights.light_grid_offset, lights.candidates, lights.emitters, lights.emitter_count, origin, normal, state);
-		float3 emitted = 0;
 		if (choice.weight > 0) {
-			float3 picked = choice.light * choice.weight * hit_shadow(lights, origin, choice.direction, choice.distance);
-			direct += picked;
-			emitted = choice.emitter ? picked : 0;
+			float3 e = choice.light * choice.weight * hit_shadow(lights, origin, choice.direction, choice.distance);
+			direct += e;
+			direct_specular += e * hit_lobe_weight(lobe, choice.direction);
 		}
 		// The probes' light without the listed emitters', which the hit sampled itself.
 		grid.irradiance = grid.irradiance_hit;
@@ -119,14 +172,15 @@ float4 hit_light(Hit_Record hit, uint surfaces, uint ray, Hit_Lights lights, Pro
 			bounce = ambient_light(frame.ambient, normal);
 		}
 		light += albedo / PI * direct + albedo * bounce;
-		// The specular part, so a metal is not black: where the probes count, the light that they give around the normal,
-		// and elsewhere the sky's cubemap along the reflection, at the hit's roughness. A second probe lookup along the
-		// reflection hung the GPU on an RTX 5090, as the screen light did here (see gi_hit_screen.hlsli).
+		// The specular part, so a metal is not black: the direct light weighed by the lobe toward each light, which holds
+		// the directional lights and the picked light or emitter, none of which the probes' hit irradiance holds; and
+		// where the probes count, the light that they give around the normal, taken as if the lobe were diffuse, and
+		// elsewhere the sky's cubemap along the reflection, at the hit's roughness. The specular albedo is the lobe's
+		// along the ray, with its Fresnel and color, so it scales the lobe's weight as it is. A second probe lookup along
+		// the reflection hung the GPU on an RTX 5090, as the screen light did here (see gi_hit_screen.hlsli).
 		float3 specular = hit_specular(s);
 		if (any(specular > 0)) {
-			light += specular * (probes ? bounce : frame_sky_specular(reflect(direction, normal), hit_roughness(s)));
-			// The emitters' light, which the probes' light leaves out, as a surrounding as bright would give.
-			light += specular * emitted / PI;
+			light += specular * (direct_specular + (probes ? bounce : frame_sky_specular(reflect(direction, normal), hit_roughness(s))));
 		}
 	}
 	return float4(light, hit.t);

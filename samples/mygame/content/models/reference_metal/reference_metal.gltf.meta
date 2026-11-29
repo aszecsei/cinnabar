@@ -1,0 +1,4 @@
+# cinnabar asset metadata. Keep this file next to its asset (see docs/content/identity-and-cooking.md#identity).
+guid = 7f93ad483d2d4562b5fa397ed596cc16
+collision = false
+mesh.Metal_Scene = b89ab50677dc47f090526f8714469326

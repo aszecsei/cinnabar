@@ -1,0 +1,6 @@
+material_instance 1
+# The metal reference scene's mirror, as Blender's Principled BSDF has it (see docs/rendering/reference-scenes.md).
+parent = $88ea45540739212dbccaf95784e26fd6
+base_color = [0.95, 0.95, 0.95, 1]
+roughness = 0.05
+metallic = 1
