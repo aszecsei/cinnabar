@@ -28,8 +28,8 @@ SHARED_FRAME_TIME :: time.Second / 60
 @(private)
 SIDE_TARGETS :: gpu.MAX_PREVIEW_TARGETS + gpu.MAX_VIEWPORT_TARGETS
 // The render target view slots after the bindless textures: the shared textures, then the scratch target, then each
-// side target's textures.
-SHARED_RTV_COUNT :: SHARED_TEXTURE_COUNT + 1 + SIDE_TARGETS * SHARED_TEXTURE_COUNT
+// side target's textures and its scratch target.
+SHARED_RTV_COUNT :: SHARED_TEXTURE_COUNT + 1 + SIDE_TARGETS * (SHARED_TEXTURE_COUNT + 1)
 
 // Side_Kind is what a side target shows, which gives it its name and its largest side.
 @(private)
@@ -47,8 +47,9 @@ Shared_Target :: struct {
 	texture_handles: [SHARED_TEXTURE_COUNT]win.HANDLE,
 	fence:           ^d3d.IFence,
 	fence_handle:    win.HANDLE,
-	// The frame target's: a frame that would draw into a texture that the reader may still read goes here, and nobody
-	// sees it. A side target has none: its frame draws nothing instead.
+	// A frame that would draw into a texture that the reader may still read goes here, and nobody sees it. The frame
+	// target and the viewports' targets have one, so a viewport keeps drawing, and its histories go on, while the
+	// editor is slow to read it. A preview's target has none: its frame draws nothing instead.
 	scratch:         ^d3d.IResource,
 	// The first render target view slot of the textures.
 	rtv_base:        u32,
@@ -337,17 +338,17 @@ end_shared_sides :: proc(list: ^d3d.IGraphicsCommandList7) {
 	}
 }
 
-// end_shared_frame, after the frame's work, signals the frame's number on each fence that it drew for. A frame in the
+// end_shared_frame, after the frame's work, signals the frame's number on each fence that it drew for. A frame in a
 // scratch target signals nothing for it.
 @(private)
 end_shared_frame :: proc() {
 	shared := &dev.shared
 	for &p in shared.sides {
-		if p.used {
-			p.used = false
+		if p.used && !p.to_scratch {
 			p.frame += 1
 			check(dev.queue->Signal(p.fence, p.frame), "ICommandQueue.Signal(side target)")
 		}
+		p.used, p.to_scratch = false, false
 	}
 	if shared.to_scratch {
 		return
@@ -398,7 +399,9 @@ preview_target :: proc(id: int, size: [2]u32) -> (target: gpu.Preview_Target, ok
 	return side_target(.Preview, id, size)
 }
 
-// viewport_target is preview_target for viewport id, whose target can be as large as the frame target.
+// viewport_target is preview_target for viewport id, whose target can be as large as the frame target. While the reader
+// may still read the texture, it gives the target's scratch texture instead, which nothing reads, so the viewport's view
+// draws every frame and its histories go on.
 viewport_target :: proc(id: int, size: [2]u32) -> (target: gpu.Preview_Target, ok: bool) {
 	return side_target(.Viewport, id, size)
 }
@@ -420,7 +423,8 @@ side_target :: proc(
 	want := [2]i32{i32(min(size.x, max_size)), i32(min(size.y, max_size))}
 	if p.texture == {} {
 		p.name = fmt.aprintf("%s.%s%d", dev.shared.name, name, id, allocator = dev.allocator)
-		p.rtv_base = gpu.MAX_TEXTURES + SHARED_TEXTURE_COUNT + 1 + u32(slot) * SHARED_TEXTURE_COUNT
+		p.rtv_base =
+			gpu.MAX_TEXTURES + SHARED_TEXTURE_COUNT + 1 + u32(slot) * (SHARED_TEXTURE_COUNT + 1)
 		p.texture = gpu.pool_add(
 			&dev.textures,
 			Texture_Entry {
@@ -439,7 +443,7 @@ side_target :: proc(
 			release_shared_objects(p)
 			p.generation += 1
 		}
-		if !create_shared_objects(p, want, scratch = false) {
+		if !create_shared_objects(p, want, scratch = kind == .Viewport) {
 			release_shared_objects(p)
 			return
 		}
@@ -456,12 +460,16 @@ side_target :: proc(
 		return target, true
 	}
 	next := p.frame + 1
-	if dev.shared.paced && next > p.acknowledged + 2 {
+	p.to_scratch = dev.shared.paced && next > p.acknowledged + 2
+	if p.to_scratch && p.scratch == nil {
 		return
 	}
 	index := u32(next % SHARED_TEXTURE_COUNT)
 	entry.resource, entry.rtv, entry.desc.size =
 		p.textures[index], rtv_handle(p.rtv_base + index), target.size
+	if p.to_scratch {
+		entry.resource, entry.rtv = p.scratch, rtv_handle(p.rtv_base + SHARED_TEXTURE_COUNT)
+	}
 	frame := &dev.frames[dev.frame_index % FRAMES_IN_FLIGHT]
 	list := acquire_list(frame, .Graphics)
 	texture_barrier(

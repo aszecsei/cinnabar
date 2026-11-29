@@ -154,8 +154,9 @@ Platform_API :: struct {
 	gpu_release_preview_target:      proc(id: int),
 	// The editor's viewports have shared targets of the same kind (see docs/editor/viewport.md#views):
 	// gpu_viewport_target gives viewport id's texture for this frame, at most gpu.MAX_VIEWPORT_SIZE on a side, as
-	// gpu_preview_target gives a preview's, and gpu_release_viewport_target releases its shared objects. id is below
-	// gpu.MAX_VIEWPORT_TARGETS.
+	// gpu_preview_target gives a preview's, but every frame: a frame that the editor may still be reading goes to the
+	// target's scratch texture, which nothing reads. gpu_release_viewport_target releases its shared objects. id is
+	// below gpu.MAX_VIEWPORT_TARGETS.
 	gpu_viewport_target:             proc(id: int, size: [2]u32) -> (gpu.Preview_Target, bool),
 	gpu_release_viewport_target:     proc(id: int),
 	// gpu_capture_texture asks for a copy of a texture at this frame's end, which the host gets with the ticket, as the

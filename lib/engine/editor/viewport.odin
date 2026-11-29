@@ -190,7 +190,9 @@ Frame_Viewport :: struct {
 }
 
 // frame_viewports gives the viewports that this frame draws, in frame memory, with the one that is the frame's own view
-// first: each open viewport whose target the editor is not still reading, and a scene view only once it has a camera.
+// first: each open viewport whose target the backend gives, which it does every frame in shared mode, a frame that the
+// editor is slow to take going to the target's scratch texture, so the viewport's histories go on; and a scene view only
+// once it has a camera.
 // draw_frame draws the first as the frame's own view (render.use_view), and the rest as Frame_Desc.extra_views. The frame's own view is the Game view with the lowest number if one draws, because the view model, the
 // particles' collisions and the render origin are the frame's own view's (see docs/rendering/frame.md#views), and
 // otherwise the viewport with the lowest number. The others are in viewport order. It gives none when no editor is
