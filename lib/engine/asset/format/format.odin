@@ -363,6 +363,8 @@ Asset_Kind :: enum u32 {
 	World,
 	// The bindings and tracks of a cinematic on one time axis, which a cutscene player plays.
 	Cutscene,
+	// A sequence of frames of density in sparse bricks, and how it plays and looks, which a Fume_Renderer places.
+	Fume,
 }
 
 // Slice is a range of a blob, in bytes from the blob's start.

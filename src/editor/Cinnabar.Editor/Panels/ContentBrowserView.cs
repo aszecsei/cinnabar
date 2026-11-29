@@ -448,6 +448,7 @@ public sealed class ContentBrowserView : DockPanel, ICommandScope
         AssetKind.Perception => "perception",
         AssetKind.World => "world",
         AssetKind.Cutscene => "cutscene",
+        AssetKind.Fume => "fume",
         _ => "script",
     };
 

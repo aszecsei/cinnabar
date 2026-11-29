@@ -393,7 +393,7 @@ public sealed class ContentBrowserModel
         AssetKind.Material or AssetKind.MaterialInstance or AssetKind.MaterialFunction => ContentKind.Materials,
         AssetKind.Texture or AssetKind.SpriteSheet => ContentKind.Textures,
         AssetKind.Audio => ContentKind.Audio,
-        AssetKind.Effect => ContentKind.Effects,
+        AssetKind.Effect or AssetKind.Fume => ContentKind.Effects,
         AssetKind.Font or AssetKind.Ui => ContentKind.Interface,
         AssetKind.Animation or AssetKind.AnimationGraph or AssetKind.Skin or AssetKind.Cutscene => ContentKind.Animation,
         AssetKind.Shader or AssetKind.ShadingModel => ContentKind.Shaders,

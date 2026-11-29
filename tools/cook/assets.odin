@@ -44,6 +44,7 @@ IMPORTERS :: [format.Asset_Kind][]string {
 	.Perception        = {format.PERCEPTION_EXTENSION},
 	.World             = {format.WORLD_EXTENSION},
 	.Cutscene          = {format.CUTSCENE_EXTENSION},
+	.Fume              = {format.FUME_EXTENSION},
 }
 
 // Setting_Info is an import setting that an importer knows: the values that it takes, and the value of an asset that
@@ -190,6 +191,7 @@ ALL_KINDS :: Asset_Kinds {
 	.Perception,
 	.World,
 	.Cutscene,
+	.Fume,
 }
 
 // Asset_Source is a source asset with its .meta file. A cook fills in what it learns of the asset, for the daemon's
@@ -562,6 +564,8 @@ link_kind :: proc(kind: format.Asset_Kind) -> cook_link.Asset_Kind {
 		return .World
 	case .Cutscene:
 		return .Cutscene
+	case .Fume:
+		return .Fume
 	}
 	return .Script
 }

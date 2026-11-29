@@ -1,0 +1,1005 @@
+package cook
+
+import "core:fmt"
+import "core:hash"
+import "core:math"
+import "core:mem/virtual"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+import "cinnabar:core/lz4"
+import format "cinnabar:engine/asset/format"
+import "cinnabar:engine/random"
+
+// Fumes are .fume text files: a sequence of frames of density, from OpenVDB files or a puff of noise that the cooker
+// makes, with how they play and look (see docs/content/kinds/fumes.md#fumes). The cooker cuts each frame into sparse
+// bricks of 4-bit density, bakes its occlusion, makes a copy at half the resolution, and writes a Fume blob with an LZ4
+// block for each frame of each mip.
+FUME_COOK_VERSION :: "fumes 1"
+
+// A puff's voxel, when its fume sets none, is its radius over this.
+PUFF_VOXELS_PER_RADIUS :: 32
+// The most lattice points that a frame's grid has on an axis as it cooks: 512³ floats are half a gigabyte.
+FUME_MAX_GRID :: 512
+// The most frames that a sequence names.
+FUME_MAX_FRAMES :: 10000
+// The rays that bake each block's occlusion.
+FUME_OCCLUSION_RAYS :: 64
+// The optical depth past which a ray of the occlusion stops, as its transmittance is below a step of a byte.
+FUME_OCCLUSION_DEPTH :: 8
+
+// Fume_Problem is an error in a fume's text, at a line from 1.
+Fume_Problem :: struct {
+	line:    int,
+	message: string,
+}
+
+// Fume_Up is the up axis of a fume's files.
+Fume_Up :: enum {
+	Y,
+	Z,
+}
+
+// Fume_Puff is `source = puff <radius> <seed>`: a ball of noise from the seed, of the radius in meters, which the
+// cooker makes as one frame.
+Fume_Puff :: struct {
+	radius: f32,
+	seed:   u32,
+}
+
+// Fume_Frames is `frames = <path> [<first> <last>]`: a path beside the .fume file, with a run of # for the digits of the
+// frame's number, and the first and the last number. A path without # is one still frame.
+Fume_Frames :: struct {
+	pattern:     string,
+	first, last: int,
+}
+
+Fume_Source :: union {
+	Fume_Puff,
+	Fume_Frames,
+}
+
+// Fume_Text is a fume's text, parsed.
+Fume_Text :: struct {
+	source:      Fume_Source,
+	// The line that gave the source, which a problem with it names.
+	source_line: int,
+	// The name of the float grid that the frames' files hold.
+	grid:        string,
+	rate:        f32,
+	end:         format.Fume_End,
+	// Meters for each unit of the files, and their up axis.
+	scale:       f32,
+	up:          Fume_Up,
+	// The voxel in meters, or 0 for the source's own.
+	voxel:       f32,
+	// The share of the sequence's largest density below which a sample is empty.
+	threshold:   f32,
+	mips:        int,
+	extinction:  f32,
+	albedo:      [3]f32,
+	anisotropy:  f32,
+}
+
+// A fume's settings when its text does not give them.
+FUME_DEFAULTS :: Fume_Text {
+	grid       = "density",
+	rate       = 30,
+	end        = .Loop,
+	scale      = 1,
+	up         = .Y,
+	threshold  = 0.004,
+	mips       = 2,
+	extinction = 8,
+	albedo     = {0.8, 0.8, 0.8},
+	anisotropy = 0.2,
+}
+
+cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
+	c := fume_text_cook()
+	out_dir := config_dir(options)
+	indices := carry_kind(pass, {.Fume})
+	if len(indices) > 0 && !make_output_dir(pass, out_dir, {.Fume}) {
+		return false
+	}
+	ok := true
+	work := Fume_Work {
+		pass  = pass,
+		cooks = make([dynamic]Fume_Cook, context.temp_allocator),
+	}
+	for i in indices {
+		asset_source(pass, i)
+		a := &pass.assets[i]
+		settings_ok := check_settings(a^, &pass.problems)
+		text, problems := fume_parse(string(source_of(a^)), context.temp_allocator)
+		for p in problems {
+			report_error(&pass.problems, a.path, p.line, 0, "%s", p.message)
+		}
+		voxel, plan_problem := fume_plan(text)
+		if len(problems) == 0 && plan_problem != "" {
+			report_error(&pass.problems, a.path, text.source_line, 0, "%s", plan_problem)
+		}
+		// A fume with a problem keeps its old blob, so the running game keeps the last good version.
+		if len(problems) > 0 || plan_problem != "" || !settings_ok {
+			settle(pass, i, .Failed)
+			ok = false
+			continue
+		}
+		key := text_key(c, a^)
+		output := fmt.tprintf("%s/%s.blob", out_dir, guid_text(a.meta.guid))
+		if cooked_key(output, .Fume, c.layout) == key && !pass.force[a.meta.guid] {
+			settle(pass, i, .Current)
+			continue
+		}
+		append(
+			&work.cooks,
+			Fume_Cook{asset = i, text = text, key = key, output = output, voxel = voxel},
+		)
+	}
+	if len(work.cooks) == 0 {
+		return ok
+	}
+
+	// The jobs measure each fume's largest density first, which the threshold and the ranges are shares of, and then
+	// encode each frame of each mip. Each job is one frame, which counts itself done for the progress.
+	measures := make([dynamic]Fume_Job, context.temp_allocator)
+	encodes := make([dynamic]Fume_Job, context.temp_allocator)
+	for cook, i in work.cooks {
+		frames := fume_frame_count(cook.text)
+		for frame in 0 ..< frames {
+			append(&measures, Fume_Job{cook = i, frame = frame})
+			for mip in 0 ..< cook.text.mips {
+				append(&encodes, Fume_Job{cook = i, frame = frame, mip = mip})
+			}
+		}
+	}
+	defer for &job in encodes {
+		virtual.arena_destroy(&job.arena)
+	}
+	// The costliest first, as parallel_for asks: a mip has an eighth of the voxels of the one before.
+	slice.stable_sort_by(encodes[:], proc(x, y: Fume_Job) -> bool {
+		return x.mip < y.mip
+	})
+	step_begin(pass, .Fume, "", len(measures) + len(encodes))
+	work.jobs = measures[:]
+	parallel_for(len(work.jobs), &work, fume_measure_job)
+	for job in measures {
+		cook := &work.cooks[job.cook]
+		cook.density_max = max(cook.density_max, job.largest)
+	}
+	work.jobs = encodes[:]
+	parallel_for(len(work.jobs), &work, fume_encode_job)
+
+	for &cook, i in work.cooks {
+		frame_count := fume_frame_count(cook.text)
+		entries := make(
+			[]format.Fume_Frame_Entry,
+			frame_count * cook.text.mips,
+			context.temp_allocator,
+		)
+		cooked := true
+		for job in encodes {
+			if job.cook == i {
+				entries[job.mip * frame_count + job.frame] = job.entry
+				cooked &&= job.ok
+			}
+		}
+		a := &pass.assets[cook.asset]
+		if !cooked {
+			report_error(&pass.problems, a.path, 0, 0, "a frame failed to compress")
+			settle(pass, cook.asset, .Failed)
+			ok = false
+			continue
+		}
+		bounds_min, bounds_max := fume_sequence_bounds(entries)
+		t := cook.text
+		blob := format.fume_write(
+			{
+				guid = a.meta.guid,
+				key = cook.key,
+				frame_count = u32(frame_count),
+				mip_count = u32(t.mips),
+				rate = t.rate,
+				end = t.end,
+				voxel = cook.voxel,
+				density_max = cook.density_max,
+				extinction = t.extinction,
+				albedo = t.albedo,
+				anisotropy = t.anisotropy,
+				bounds_min = bounds_min,
+				bounds_max = bounds_max,
+				frames = entries,
+				source_path = a.name,
+			},
+			context.temp_allocator,
+		)
+		result: Asset_Result = .Cooked if write_blob(cook.output, blob) else .Failed
+		settle(pass, cook.asset, result)
+		ok &&= !asset_failed(result)
+	}
+	return ok
+}
+
+fume_text_cook :: proc() -> Text_Cook {
+	return {.Fume, FUME_COOK_VERSION, format.fume_layout()}
+}
+
+// Fume_Cook is a fume that cooks in this pass: its asset's index, its text, its key and blob, its voxel at mip 0, and
+// the largest density of its sequence once the jobs have measured it.
+@(private = "file")
+Fume_Cook :: struct {
+	asset:       int,
+	text:        Fume_Text,
+	key:         u64,
+	output:      string,
+	voxel:       f32,
+	density_max: f32,
+}
+
+// Fume_Job is one frame of one mip of a fume. An encode keeps its block in an arena of its own, as parallel_for frees
+// each call's temp allocator, until the pass writes the fume's blob.
+@(private = "file")
+Fume_Job :: struct {
+	cook:    int,
+	frame:   int,
+	mip:     int,
+	largest: f32,
+	arena:   virtual.Arena,
+	entry:   format.Fume_Frame_Entry,
+	ok:      bool,
+}
+
+// Fume_Work is the jobs of one of parallel_for's calls. They change only their own jobs and the pass's progress.
+@(private = "file")
+Fume_Work :: struct {
+	pass:  ^Pass,
+	cooks: [dynamic]Fume_Cook,
+	jobs:  []Fume_Job,
+}
+
+@(private = "file")
+fume_measure_job :: proc(data: rawptr, index: int) {
+	w := (^Fume_Work)(data)
+	job := &w.jobs[index]
+	defer step_advance(w.pass)
+	cook := w.cooks[job.cook]
+	grid := fume_source_grid(cook.text, cook.voxel, job.frame, 0, context.temp_allocator)
+	for s in grid.samples {
+		job.largest = max(job.largest, s)
+	}
+}
+
+@(private = "file")
+fume_encode_job :: proc(data: rawptr, index: int) {
+	w := (^Fume_Work)(data)
+	job := &w.jobs[index]
+	defer step_advance(w.pass)
+	cook := w.cooks[job.cook]
+	voxel := cook.voxel * f32(u32(1) << u32(job.mip))
+	grid := fume_source_grid(cook.text, voxel, job.frame, job.mip, context.temp_allocator)
+	_ = virtual.arena_init_growing(&job.arena)
+	seed := u64(job.frame) << 8 | u64(job.mip)
+	job.entry, job.ok = fume_encode_frame(
+		grid,
+		cook.density_max,
+		cook.text.threshold,
+		cook.text.extinction,
+		seed,
+		virtual.arena_allocator(&job.arena),
+	)
+}
+
+// fume_frame_count is how many frames a fume's source has.
+fume_frame_count :: proc(text: Fume_Text) -> int {
+	switch s in text.source {
+	case Fume_Puff:
+		return 1
+	case Fume_Frames:
+		return strings.index_byte(s.pattern, '#') < 0 ? 1 : s.last - s.first + 1
+	}
+	return 0
+}
+
+// fume_plan checks what a fume asks of the cook before its jobs start, and gives its voxel at mip 0. Its problem is on
+// the line of the source.
+@(private = "file")
+fume_plan :: proc(text: Fume_Text) -> (voxel: f32, problem: string) {
+	switch s in text.source {
+	case Fume_Puff:
+		voxel = text.voxel > 0 ? text.voxel : s.radius / PUFF_VOXELS_PER_RADIUS
+		if side := 2 * puff_reach(s.radius, voxel) + 1; side > FUME_MAX_GRID {
+			return voxel, fmt.tprintf(
+				"the puff is %d voxels across, more than %d: make voxel larger",
+				side,
+				FUME_MAX_GRID,
+			)
+		}
+		return voxel, ""
+	case Fume_Frames:
+		return 0, "this cooker reads no OpenVDB frames yet: use `source = puff <radius> <seed>`"
+	}
+	return 0, "a fume names its frames or a source"
+}
+
+// fume_source_grid is a frame of a fume's source at a voxel.
+@(private = "file")
+fume_source_grid :: proc(
+	text: Fume_Text,
+	voxel: f32,
+	frame, mip: int,
+	allocator := context.allocator,
+) -> Fume_Grid {
+	puff, is_puff := text.source.(Fume_Puff)
+	assert(is_puff, "fume_plan lets only a puff cook")
+	return puff_grid(puff, voxel, allocator)
+}
+
+// fume_sequence_bounds is the box of every frame of every mip that has density, or a box of zero for none.
+@(private = "file")
+fume_sequence_bounds :: proc(entries: []format.Fume_Frame_Entry) -> (low, high: [3]f32) {
+	any := false
+	for e in entries {
+		if e.record.brick_count == 0 {
+			continue
+		}
+		if !any {
+			low, high = e.record.bounds_min, e.record.bounds_max
+			any = true
+			continue
+		}
+		low = {
+			min(low.x, e.record.bounds_min.x),
+			min(low.y, e.record.bounds_min.y),
+			min(low.z, e.record.bounds_min.z),
+		}
+		high = {
+			max(high.x, e.record.bounds_max.x),
+			max(high.y, e.record.bounds_max.y),
+			max(high.z, e.record.bounds_max.z),
+		}
+	}
+	return
+}
+
+// fume_parse parses a fume's text: the first line `fume 1`, then lines of `<setting> = <value>`. A # starts a comment
+// at the start of a line or after a space or a tab, so a frames pattern keeps its #s. It gives every problem that it
+// finds, and the fume is good only without any.
+fume_parse :: proc(
+	text: string,
+	allocator := context.allocator,
+) -> (
+	fume: Fume_Text,
+	problems: []Fume_Problem,
+) {
+	context.allocator = allocator
+	found := make([dynamic]Fume_Problem)
+	problem :: proc(found: ^[dynamic]Fume_Problem, line: int, f: string, args: ..any) {
+		append(found, Fume_Problem{line, fmt.aprintf(f, ..args)})
+	}
+	fume = FUME_DEFAULTS
+	header := false
+	// Whether a line gave frames or a source, good or not, so that a bad one is not also a missing one.
+	named := false
+	// The line of each setting that has been given.
+	given := make(map[string]int)
+	lines := strings.split_lines(text)
+	for raw, index in lines {
+		line := index + 1
+		trimmed := strings.trim_space(fume_uncomment(raw))
+		if trimmed == "" {
+			continue
+		}
+		if !header {
+			fields := strings.fields(trimmed)
+			if len(fields) != 2 || fields[0] != "fume" || fields[1] != "1" {
+				problem(&found, line, "a fume starts with `fume 1`")
+				return fume, found[:]
+			}
+			header = true
+			continue
+		}
+		equals := strings.index_byte(trimmed, '=')
+		if equals < 0 {
+			problem(&found, line, "expected `<setting> = <value>`")
+			continue
+		}
+		key := strings.trim_space(trimmed[:equals])
+		named ||= key == "frames" || key == "source"
+		if earlier, twice := given[key]; twice {
+			problem(&found, line, "%s is set on line %d already", key, earlier)
+			continue
+		}
+		if message := fume_setting(&fume, key, strings.fields(trimmed[equals + 1:]));
+		   message != "" {
+			problem(&found, line, "%s", message)
+			continue
+		}
+		given[key] = line
+		if key == "frames" || key == "source" {
+			other := key == "frames" ? "source" : "frames"
+			if earlier, both := given[other]; both {
+				problem(
+					&found,
+					line,
+					"a fume has frames or a source, not both: %s is on line %d",
+					other,
+					earlier,
+				)
+			}
+			fume.source_line = line
+		}
+	}
+	if !header {
+		problem(&found, 1, "a fume starts with `fume 1`")
+	} else if !named {
+		problem(&found, 1, "a fume names its frames or a source")
+	}
+	return fume, found[:]
+}
+
+// fume_uncomment is a line without its comment.
+@(private = "file")
+fume_uncomment :: proc(line: string) -> string {
+	for i in 0 ..< len(line) {
+		if line[i] == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// fume_number parses one value as a finite number.
+@(private = "file")
+fume_number :: proc(values: []string) -> (n: f32, ok: bool) {
+	if len(values) != 1 {
+		return
+	}
+	n, ok = strconv.parse_f32(values[0])
+	return n, ok && !math.is_nan(n) && !math.is_inf(n)
+}
+
+@(private = "file")
+fume_setting :: proc(fume: ^Fume_Text, key: string, values: []string) -> string {
+	switch key {
+	case "frames":
+		if len(values) != 1 && len(values) != 3 {
+			return(
+				"frames is a path, and with #s for the frame's number the first and the last number" \
+			)
+		}
+		frames := Fume_Frames {
+			pattern = values[0],
+		}
+		if len(values) == 3 {
+			first, first_ok := strconv.parse_int(values[1], 10)
+			last, last_ok := strconv.parse_int(values[2], 10)
+			if !first_ok || !last_ok {
+				return "frames: the first and the last number are whole numbers"
+			}
+			frames.first, frames.last = first, last
+		}
+		if message := fume_frames_check(frames, len(values) == 3); message != "" {
+			return message
+		}
+		fume.source = frames
+	case "source":
+		if len(values) != 3 || values[0] != "puff" {
+			return "source is `puff <radius> <seed>`"
+		}
+		radius, radius_ok := fume_number(values[1:2])
+		seed, seed_ok := strconv.parse_u64(values[2], 10)
+		if !radius_ok || radius <= 0 {
+			return "source: a puff's radius is meters above 0"
+		}
+		if !seed_ok || seed > u64(max(u32)) {
+			return fmt.tprintf("source: a puff's seed is a whole number from 0 to %d", max(u32))
+		}
+		fume.source = Fume_Puff{radius, u32(seed)}
+	case "grid":
+		if len(values) != 1 {
+			return "grid is the name of the frames' float grid"
+		}
+		fume.grid = values[0]
+	case "rate":
+		n, ok := fume_number(values)
+		if !ok || n <= 0 {
+			return "rate is frames a second, above 0"
+		}
+		fume.rate = n
+	case "end":
+		switch len(values) == 1 ? values[0] : "" {
+		case "loop":
+			fume.end = .Loop
+		case "hold":
+			fume.end = .Hold
+		case "clear":
+			fume.end = .Clear
+		case:
+			return "end is loop, hold or clear"
+		}
+	case "scale":
+		n, ok := fume_number(values)
+		if !ok || n <= 0 {
+			return "scale is meters for each unit of the files, above 0"
+		}
+		fume.scale = n
+	case "up":
+		switch len(values) == 1 ? values[0] : "" {
+		case "y":
+			fume.up = .Y
+		case "z":
+			fume.up = .Z
+		case:
+			return "up is y or z"
+		}
+	case "voxel":
+		n, ok := fume_number(values)
+		if !ok || n < 0 {
+			return "voxel is meters, or 0 to keep the source's"
+		}
+		fume.voxel = n
+	case "threshold":
+		n, ok := fume_number(values)
+		if !ok || n < 0 || n >= 1 {
+			return "threshold is a share of the largest density, from 0 to below 1"
+		}
+		fume.threshold = n
+	case "mips":
+		switch len(values) == 1 ? values[0] : "" {
+		case "1":
+			fume.mips = 1
+		case "2":
+			fume.mips = 2
+		case:
+			return "mips is 1, or 2 for a copy at half the resolution as well"
+		}
+	case "extinction":
+		n, ok := fume_number(values)
+		if !ok || n < 0 {
+			return "extinction is the optical depth of a meter at a density of 1, 0 or more"
+		}
+		fume.extinction = n
+	case "albedo":
+		if len(values) != 1 && len(values) != 3 {
+			return "albedo is one share for every channel, or one for each of red, green and blue"
+		}
+		for v, i in values {
+			n, ok := fume_number([]string{v})
+			if !ok || n < 0 || n > 1 {
+				return "albedo: each share is from 0 to 1"
+			}
+			fume.albedo[i] = n
+		}
+		if len(values) == 1 {
+			fume.albedo = fume.albedo[0]
+		}
+	case "anisotropy":
+		n, ok := fume_number(values)
+		if !ok || n < -0.95 || n > 0.95 {
+			return "anisotropy is Henyey-Greenstein's g, from -0.95 to 0.95"
+		}
+		fume.anisotropy = n
+	case:
+		return fmt.tprintf("unknown setting %q", key)
+	}
+	return ""
+}
+
+// fume_frames_check checks a frames setting: one run of #s with the first and the last number, from 0 and in order,
+// whose digits the run holds, or a path without #s and without numbers.
+@(private = "file")
+fume_frames_check :: proc(frames: Fume_Frames, numbered: bool) -> string {
+	start := strings.index_byte(frames.pattern, '#')
+	if start < 0 {
+		return numbered ? "frames: a path without #s is one still frame, with no numbers" : ""
+	}
+	end := start
+	for end < len(frames.pattern) && frames.pattern[end] == '#' {
+		end += 1
+	}
+	if strings.index_byte(frames.pattern[end:], '#') >= 0 {
+		return "frames: a path has one run of #s, for the digits of the frame's number"
+	}
+	if !numbered {
+		return "frames: a path with #s takes the first and the last number"
+	}
+	if frames.first < 0 || frames.last < frames.first {
+		return "frames: the first number is 0 or more, and the last is not below it"
+	}
+	if frames.last - frames.first + 1 > FUME_MAX_FRAMES {
+		return fmt.tprintf("frames: a fume has at most %d frames", FUME_MAX_FRAMES)
+	}
+	if digits := len(fmt.tprintf("%d", frames.last)); digits > end - start {
+		return fmt.tprintf(
+			"frames: %d has more digits than the path's %d #s",
+			frames.last,
+			end - start,
+		)
+	}
+	return ""
+}
+
+// fume_frame_paths is the path of each frame that a good frames setting names, beside the .fume file: each number from
+// the first to the last in place of the #s, with zeros in front to their width. A path without #s is one still frame.
+fume_frame_paths :: proc(frames: Fume_Frames, allocator := context.allocator) -> []string {
+	start := strings.index_byte(frames.pattern, '#')
+	if start < 0 {
+		paths := make([]string, 1, allocator)
+		paths[0] = strings.clone(frames.pattern, allocator)
+		return paths
+	}
+	end := start
+	for end < len(frames.pattern) && frames.pattern[end] == '#' {
+		end += 1
+	}
+	paths := make([]string, frames.last - frames.first + 1, allocator)
+	for &path, i in paths {
+		number := fmt.tprintf("%d", frames.first + i)
+		path = strings.concatenate(
+			{
+				frames.pattern[:start],
+				strings.repeat("0", end - start - len(number), context.temp_allocator),
+				number,
+				frames.pattern[end:],
+			},
+			allocator,
+		)
+	}
+	return paths
+}
+
+// Fume_Grid is a frame's density on a lattice as the cooker builds it: the samples of size points from the lattice
+// point origin, x fastest. Lattice point n is at n × voxel in the fume's space, in meters.
+Fume_Grid :: struct {
+	origin:  [3]i32,
+	size:    [3]int,
+	voxel:   f32,
+	samples: []f32,
+}
+
+// fume_grid_at is a grid's sample at a point counted from its origin, or 0 outside it.
+fume_grid_at :: proc(g: Fume_Grid, p: [3]int) -> f32 {
+	if p.x < 0 || p.y < 0 || p.z < 0 || p.x >= g.size.x || p.y >= g.size.y || p.z >= g.size.z {
+		return 0
+	}
+	return g.samples[p.x + g.size.x * (p.y + g.size.y * p.z)]
+}
+
+// fume_grid_lookup is a grid's density at a place counted in voxels from its origin, between its samples.
+@(private = "file")
+fume_grid_lookup :: proc(g: Fume_Grid, p: [3]f32) -> f32 {
+	cell := [3]f32{math.floor(p.x), math.floor(p.y), math.floor(p.z)}
+	t := p - cell
+	i := [3]int{int(cell.x), int(cell.y), int(cell.z)}
+	result: f32
+	for corner in 0 ..< 8 {
+		o := [3]int{corner & 1, corner >> 1 & 1, corner >> 2}
+		w := (o.x == 1 ? t.x : 1 - t.x) * (o.y == 1 ? t.y : 1 - t.y) * (o.z == 1 ? t.z : 1 - t.z)
+		if w > 0 {
+			result += w * fume_grid_at(g, i + o)
+		}
+	}
+	return result
+}
+
+// puff_reach is how many voxels a puff reaches from its center on each axis.
+puff_reach :: proc(radius, voxel: f32) -> int {
+	return int(math.ceil(radius / voxel))
+}
+
+// puff_grid fills a ball of the puff's radius with noise from its seed, falling off toward its edge, at the lattice
+// points of a voxel. The noise is a function of the place in meters, so a puff at twice the voxel has the samples of
+// every other lattice point of the first.
+puff_grid :: proc(puff: Fume_Puff, voxel: f32, allocator := context.allocator) -> Fume_Grid {
+	reach := puff_reach(puff.radius, voxel)
+	side := 2 * reach + 1
+	g := Fume_Grid {
+		origin  = -i32(reach),
+		size    = side,
+		voxel   = voxel,
+		samples = make([]f32, side * side * side, allocator),
+	}
+	// About two features across the radius at the first octave.
+	frequency := 2 / puff.radius
+	for z in 0 ..< side {
+		for y in 0 ..< side {
+			for x in 0 ..< side {
+				n := [3]int{x, y, z} - reach
+				p := [3]f32{f32(n.x) * voxel, f32(n.y) * voxel, f32(n.z) * voxel}
+				r := math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z) / puff.radius
+				if r >= 1 {
+					continue
+				}
+				falloff := 1 - math.smoothstep(f32(0.2), 1, r)
+				noise := puff_fbm(p * frequency, puff.seed)
+				g.samples[x + side * (y + side * z)] = clamp(
+					falloff * (0.25 + 0.75 * noise) * 1.2 - 0.1,
+					0,
+					1,
+				)
+			}
+		}
+	}
+	return g
+}
+
+// puff_fbm is four octaves of value noise, from 0 to 1.
+@(private = "file")
+puff_fbm :: proc(p: [3]f32, seed: u32) -> f32 {
+	sum, weight, amplitude, frequency: f32 = 0, 0, 0.5, 1
+	for octave in u32(0) ..< 4 {
+		sum += amplitude * puff_value_noise(p * frequency, seed + octave * 0x9e3779b9)
+		weight += amplitude
+		amplitude *= 0.5
+		frequency *= 2.03
+	}
+	return sum / weight
+}
+
+// puff_value_noise is smooth noise from 0 to 1, between random values at the whole points.
+@(private = "file")
+puff_value_noise :: proc(p: [3]f32, seed: u32) -> f32 {
+	cell := [3]f32{math.floor(p.x), math.floor(p.y), math.floor(p.z)}
+	f := p - cell
+	u := f * f * (3 - 2 * f)
+	i := [3]i64{i64(cell.x), i64(cell.y), i64(cell.z)}
+	result: f32
+	for corner in 0 ..< 8 {
+		o := [3]i64{i64(corner & 1), i64(corner >> 1 & 1), i64(corner >> 2)}
+		w := (o.x == 1 ? u.x : 1 - u.x) * (o.y == 1 ? u.y : 1 - u.y) * (o.z == 1 ? u.z : 1 - u.z)
+		q := i + o
+		state :=
+			u64(seed) ~
+			u64(q.x) * 0x9e3779b97f4a7c15 ~
+			u64(q.y) * 0xc2b2ae3d27d4eb4f ~
+			u64(q.z) * 0x165667b19e3779f9
+		result += w * f32(random.splitmix64(&state) >> 40) / (1 << 24)
+	}
+	return result
+}
+
+// fume_cut_brick is the samples of the brick at a place in bricks of the lattice: each of its FUME_BRICK_SAMPLES on
+// each axis, from its corner, so its last on each positive axis is the next brick's first. Outside the grid they are 0.
+fume_cut_brick :: proc(g: Fume_Grid, brick: [3]i32) -> (samples: [format.FUME_BRICK_CODES]f32) {
+	corner := brick * format.FUME_BRICK_VOXELS - g.origin
+	for z in 0 ..< format.FUME_BRICK_SAMPLES {
+		for y in 0 ..< format.FUME_BRICK_SAMPLES {
+			for x in 0 ..< format.FUME_BRICK_SAMPLES {
+				p := [3]int{int(corner.x) + x, int(corner.y) + y, int(corner.z) + z}
+				samples[x + format.FUME_BRICK_SAMPLES * (y + format.FUME_BRICK_SAMPLES * z)] =
+					fume_grid_at(g, p)
+			}
+		}
+	}
+	return
+}
+
+// fume_encode_brick encodes a brick's samples, each from 0 to density_max. Its range is a byte each on the square-root
+// scale, the minimum rounded down and the maximum rounded up, so it holds every sample, and each sample is its nearest
+// code in the range. A sample of 0 in a brick is 0 again.
+fume_encode_brick :: proc(
+	samples: [format.FUME_BRICK_CODES]f32,
+	density_max: f32,
+) -> (
+	brick: format.Fume_Brick,
+	range: format.Fume_Range,
+) {
+	scale := density_max > 0 ? 1 / density_max : 0
+	low, high: f32 = 1, 0
+	for s in samples {
+		share := clamp(s * scale, 0, 1)
+		low, high = min(low, share), max(high, share)
+	}
+	range[0] = u8(clamp(math.floor(math.sqrt(low) * 255), 0, 255))
+	range[1] = u8(clamp(math.ceil(math.sqrt(high) * 255), 0, 255))
+	// The square of a rounded root can land a hair on the wrong side of the share.
+	for range[0] > 0 && format.fume_range_value(range[0]) > low {
+		range[0] -= 1
+	}
+	for range[1] < 255 && format.fume_range_value(range[1]) < high {
+		range[1] += 1
+	}
+	base := format.fume_range_value(range[0])
+	span := format.fume_range_value(range[1]) - base
+	for s, i in samples {
+		share := clamp(s * scale, 0, 1)
+		code :=
+			span > 0 ? u8(clamp(math.round((share - base) / span * format.FUME_CODE_MAX), 0, format.FUME_CODE_MAX)) : 0
+		brick[i >> 1] |= code << (u8(i & 1) * 4)
+	}
+	return
+}
+
+// floor_div is a / b rounded down, for each axis.
+@(private = "file")
+floor_div :: proc(a: [3]i32, b: [3]i32) -> (q: [3]i32) {
+	for i in 0 ..< 3 {
+		q[i] = a[i] / b[i]
+		if a[i] % b[i] != 0 && (a[i] < 0) != (b[i] < 0) {
+			q[i] -= 1
+		}
+	}
+	return
+}
+
+// fume_encode_frame packs a frame's grid into its record and its LZ4 block, in allocator:
+//   1. Every sample under threshold × density_max is 0, and the others are clamped to density_max. This changes g's
+//      samples, which the steps after it read.
+//   2. The grid covers the groups of the bricks that hold a sample above 0. A sample on a brick's face is in both of
+//      the bricks that share it.
+//   3. Each group's bricks that hold a sample above 0 are kept, in the order of their bits, with their ranges and codes.
+//      An empty brick's border is then 0 in the kept brick beside it as well.
+//   4. Each block's occlusion is the mean transmittance of FUME_OCCLUSION_RAYS rays from random points in it, in random
+//      directions, to the edge of the grid, at the fume's extinction. The rays' randomness comes from seed, so a cook
+//      gives the same blob.
+// A frame without a sample above 0 has no bricks and no block. It is false only when LZ4 fails.
+fume_encode_frame :: proc(
+	g: Fume_Grid,
+	density_max, threshold, extinction: f32,
+	seed: u64,
+	allocator := context.allocator,
+) -> (
+	entry: format.Fume_Frame_Entry,
+	ok: bool,
+) {
+	cutoff := threshold * density_max
+	low := [3]int{max(int), max(int), max(int)}
+	high := [3]int{min(int), min(int), min(int)}
+	for &s, i in g.samples {
+		s = s < cutoff || !(s > 0) ? 0 : min(s, density_max)
+		if s > 0 {
+			p := [3]int{i % g.size.x, i / g.size.x % g.size.y, i / (g.size.x * g.size.y)}
+			low = {min(low.x, p.x), min(low.y, p.y), min(low.z, p.z)}
+			high = {max(high.x, p.x), max(high.y, p.y), max(high.z, p.z)}
+		}
+	}
+	if low.x > high.x {
+		return {}, true
+	}
+	origin := g.origin
+	low_point := [3]i32{i32(low.x), i32(low.y), i32(low.z)} + origin
+	high_point := [3]i32{i32(high.x), i32(high.y), i32(high.z)} + origin
+	brick_voxels := [3]i32 {
+		format.FUME_BRICK_VOXELS,
+		format.FUME_BRICK_VOXELS,
+		format.FUME_BRICK_VOXELS,
+	}
+	group_bricks := [3]i32 {
+		i32(format.FUME_GROUP_BRICKS.x),
+		i32(format.FUME_GROUP_BRICKS.y),
+		i32(format.FUME_GROUP_BRICKS.z),
+	}
+	first_group := floor_div(floor_div(low_point - 1, brick_voxels), group_bricks)
+	last_group := floor_div(floor_div(high_point, brick_voxels), group_bricks)
+	extent_i := last_group - first_group + 1
+	extent := [3]u32{u32(extent_i.x), u32(extent_i.y), u32(extent_i.z)}
+	first_brick := first_group * group_bricks
+
+	groups := make([]format.Fume_Group, format.fume_group_count(extent), context.temp_allocator)
+	bricks := make([dynamic]format.Fume_Brick, context.temp_allocator)
+	ranges := make([dynamic]format.Fume_Range, context.temp_allocator)
+	for gz in 0 ..< extent_i.z {
+		for gy in 0 ..< extent_i.y {
+			for gx in 0 ..< extent_i.x {
+				group := &groups[gx + extent_i.x * (gy + extent_i.y * gz)]
+				group.first = u32(len(bricks))
+				for bit in u32(0) ..< 32 {
+					local := [3]i32{i32(bit & 3), i32(bit >> 2 & 3), i32(bit >> 4)}
+					brick := first_brick + [3]i32{gx, gy, gz} * group_bricks + local
+					samples := fume_cut_brick(g, brick)
+					if !slice.any_of_proc(samples[:], proc(s: f32) -> bool {return s > 0}) {
+						continue
+					}
+					encoded, range := fume_encode_brick(samples, density_max)
+					append(&bricks, encoded)
+					append(&ranges, range)
+					group.mask |= u32(1) << bit
+				}
+			}
+		}
+	}
+
+	// The grid's box and the samples in it, counted in voxels from g's origin.
+	group_voxels := [3]f32 {
+		f32(format.FUME_GROUP_VOXELS.x),
+		f32(format.FUME_GROUP_VOXELS.y),
+		f32(format.FUME_GROUP_VOXELS.z),
+	}
+	corner := first_group * group_bricks * brick_voxels - origin
+	box_low := [3]f32{f32(corner.x), f32(corner.y), f32(corner.z)}
+	box_high := box_low + [3]f32{f32(extent.x), f32(extent.y), f32(extent.z)} * group_voxels
+	block_extent := format.fume_block_extent(extent)
+	occlusion := make([]u8, format.fume_group_count(block_extent), context.temp_allocator)
+	block_voxels :=
+		[3]f32 {
+			f32(format.FUME_BLOCK_GROUPS.x),
+			f32(format.FUME_BLOCK_GROUPS.y),
+			f32(format.FUME_BLOCK_GROUPS.z),
+		} *
+		group_voxels
+	for &o, i in occlusion {
+		b := [3]u32 {
+			u32(i) % block_extent.x,
+			u32(i) / block_extent.x % block_extent.y,
+			u32(i) / (block_extent.x * block_extent.y),
+		}
+		start := box_low + [3]f32{f32(b.x), f32(b.y), f32(b.z)} * block_voxels
+		end := [3]f32 {
+			min(start.x + block_voxels.x, box_high.x),
+			min(start.y + block_voxels.y, box_high.y),
+			min(start.z + block_voxels.z, box_high.z),
+		}
+		state: random.State
+		random.seed(&state, seed * 0x9e3779b97f4a7c15 ~ u64(i))
+		o = fume_block_occlusion(g, &state, start, end, box_low, box_high, extinction)
+	}
+
+	l := format.fume_frame_layout(extent, u32(len(bricks)))
+	block := make([]byte, l.size, context.temp_allocator)
+	copy(block[l.groups:], slice.to_bytes(groups))
+	copy(block[l.bricks:], slice.to_bytes(bricks[:]))
+	copy(block[l.ranges:], slice.to_bytes(ranges[:]))
+	copy(block[l.occlusion:], occlusion)
+	scratch := make([]byte, lz4.bound(len(block)), context.temp_allocator)
+	compressed := lz4.compress(block, scratch)
+	if len(compressed) == 0 {
+		return {}, false
+	}
+	density_low :=
+		[3]f32{f32(low_point.x - 1), f32(low_point.y - 1), f32(low_point.z - 1)} * g.voxel
+	density_high :=
+		[3]f32{f32(high_point.x + 1), f32(high_point.y + 1), f32(high_point.z + 1)} * g.voxel
+	entry = {
+		record = {
+			size = u32(l.size),
+			checksum = hash.fnv32a(compressed),
+			brick_count = u32(len(bricks)),
+			origin = first_group * group_bricks * brick_voxels,
+			extent = extent,
+			bounds_min = density_low,
+			bounds_max = density_high,
+			groups = u32(l.groups),
+			bricks = u32(l.bricks),
+			ranges = u32(l.ranges),
+			occlusion = u32(l.occlusion),
+		},
+		compressed = slice.clone(compressed, allocator),
+	}
+	return entry, true
+}
+
+// fume_block_occlusion is a block's mean transmittance to the edge of the grid's box, as a byte: FUME_OCCLUSION_RAYS
+// rays from uniform points in [start, end) in uniform directions, a voxel a step. Places are in voxels from g's origin.
+@(private = "file")
+fume_block_occlusion :: proc(
+	g: Fume_Grid,
+	state: ^random.State,
+	start, end, box_low, box_high: [3]f32,
+	extinction: f32,
+) -> u8 {
+	sum: f32
+	for _ in 0 ..< FUME_OCCLUSION_RAYS {
+		u := [3]f32{random.float32(state), random.float32(state), random.float32(state)}
+		from := start + (end - start) * u
+		z := 2 * random.float32(state) - 1
+		phi := 2 * math.PI * random.float32(state)
+		r := math.sqrt(max(0, 1 - z * z))
+		direction := [3]f32{r * math.cos(phi), r * math.sin(phi), z}
+		// Where the ray leaves the box.
+		leave: f32 = math.F32_MAX
+		for axis in 0 ..< 3 {
+			if direction[axis] > 0 {
+				leave = min(leave, (box_high[axis] - from[axis]) / direction[axis])
+			} else if direction[axis] < 0 {
+				leave = min(leave, (box_low[axis] - from[axis]) / direction[axis])
+			}
+		}
+		depth: f32
+		for t: f32 = 0.5; t < leave && depth < FUME_OCCLUSION_DEPTH; t += 1 {
+			depth += fume_grid_lookup(g, from + direction * t) * extinction * g.voxel
+		}
+		sum += math.exp(-depth)
+	}
+	return u8(math.round(clamp(sum / FUME_OCCLUSION_RAYS, 0, 1) * 255))
+}
