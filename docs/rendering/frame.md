@@ -169,6 +169,7 @@ A split screen draws several views into one target, each into its own rect of it
 | FSR | Temporal AA. FSR has no orthographic mode. |
 | Virtual shadow map | The cascades' shadow maps. |
 | Screen-space and ray-traced reflections | The reflection probes and the sky's cubemap. |
+| A vendor's denoiser of the GI | ReSTIR GI's own filter. The denoiser was measured in perspective only (see [Global illumination](global-illumination.md#denoising)). |
 | Clouds, and their shadows | Off. |
 | Sky | No sky draws behind the world: every pixel looks the same way. The background is the Environment's color. The ambient light, the sun's tint and the sky's cubemap stay. |
 | View model's own projection | The view model draws with the view's projection. |

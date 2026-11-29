@@ -267,6 +267,39 @@ quality_keeps_to_what_the_device_can_do :: proc(t: ^testing.T) {
 	q.aa = .Fsr
 	testing.expect_value(t, clamp_quality(q, {}).aa, Aa_Technique.Taa)
 	testing.expect_value(t, clamp_quality(q, {upscalers = {.Fsr}}).aa, Aa_Technique.Fsr)
+
+	// A denoiser that the device does not run gives the technique's own filter, as does a number past the enum.
+	q.denoiser = .Relax
+	testing.expect_value(t, clamp_quality(q, {}).denoiser, Denoiser_Technique.Engine)
+	testing.expect_value(
+		t,
+		clamp_quality(q, {denoisers = {.Relax}}).denoiser,
+		Denoiser_Technique.Relax,
+	)
+	q.denoiser = Denoiser_Technique(200)
+	testing.expect_value(
+		t,
+		clamp_quality(q, {denoisers = {.Relax}}).denoiser,
+		Denoiser_Technique.Engine,
+	)
+}
+
+// No preset takes a vendor's denoiser, even where the device runs one: the frame's own filter is the default until the
+// denoiser is measured against it (see docs/rendering/quality.md#quality).
+@(test)
+no_preset_takes_a_vendors_denoiser :: proc(t: ^testing.T) {
+	caps := Caps {
+		ray_query = true,
+		denoisers = {.Relax},
+	}
+	for preset in Quality_Preset {
+		testing.expect_value(t, preset_quality(preset, caps).denoiser, Denoiser_Technique.Engine)
+	}
+	q := preset_quality(.Ultra, caps)
+	q.denoiser = .Relax
+	settings: Frame_Settings
+	apply_quality(&settings, q)
+	testing.expect_value(t, settings.gi.denoiser, Denoiser_Technique.Relax)
 }
 
 @(test)

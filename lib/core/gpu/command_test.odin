@@ -138,6 +138,12 @@ UPSCALER :: Upscaler {
 	generation = 1,
 }
 
+DENOISER :: Denoiser {
+	index      = 0,
+	generation = 1,
+}
+
+
 @(private = "file")
 RESOURCES :: Resources {
 	texture = proc(texture: Texture) -> (Texture_Desc, bool) {
@@ -228,6 +234,12 @@ RESOURCES :: Resources {
 	upscaler = proc(upscaler: Upscaler) -> (Upscaler_Desc, bool) {
 		if upscaler == UPSCALER {
 			return {max_render_size = {32, 32}, output_size = {64, 64}}, true
+		}
+		return {}, false
+	},
+	denoiser = proc(denoiser: Denoiser) -> (Denoiser_Desc, bool) {
+		if denoiser == DENOISER {
+			return {kind = .Relax, signals = {.Diffuse}, size = {64, 64}}, true
 		}
 		return {}, false
 	},
@@ -1657,6 +1669,102 @@ validate_upscales :: proc(t: ^testing.T) {
 		Desc_Error.Bad_Size,
 	)
 	testing.expect_value(t, validate_upscaler_desc({output_size = {64, 64}}), Desc_Error.Bad_Size)
+}
+
+@(test)
+a_denoise_takes_its_denoisers_signals_outside_a_pass_on_either_queue :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	allocator := virtual.arena_allocator(&arena)
+
+	DENOISE :: Denoise {
+		denoiser         = DENOISER,
+		view_z           = SAMPLED,
+		normal_roughness = SAMPLED,
+		motion           = SAMPLED,
+		diffuse          = SAMPLED,
+		diffuse_output   = STORAGE,
+	}
+	with_specular := DENOISE
+	with_specular.specular, with_specular.specular_output = SAMPLED, STORAGE
+	stale := DENOISE
+	stale.denoiser = {
+		index      = 9,
+		generation = 1,
+	}
+	no_output := DENOISE
+	no_output.diffuse_output = {}
+	sampled_output := DENOISE
+	sampled_output.diffuse_output = SAMPLED
+	depth_guide := DENOISE
+	depth_guide.view_z = DEPTH
+	Case :: struct {
+		denoise: Denoise,
+		in_pass: bool,
+		queue:   Queue,
+		err:     Validation_Error,
+	}
+	cases := []Case {
+		{DENOISE, false, .Graphics, .None},
+		{DENOISE, false, .Compute, .None},
+		{DENOISE, true, .Graphics, .Dispatch_Inside_Pass},
+		{stale, false, .Graphics, .Invalid_Denoiser},
+		// The denoiser does not denoise specular light.
+		{with_specular, false, .Graphics, .Bad_Denoise},
+		{no_output, false, .Graphics, .Invalid_Texture},
+		{sampled_output, false, .Graphics, .Bad_Denoise},
+		{depth_guide, false, .Graphics, .Bad_Denoise},
+	}
+	for c, i in cases {
+		cb := command_buffer(allocator)
+		if c.in_pass {
+			cmd_begin_pass(&cb, {{texture = TARGET}})
+		}
+		cmd_denoise(&cb, c.denoise)
+		if c.in_pass {
+			cmd_end_pass(&cb)
+		}
+		err, _ := validate(cb, RESOURCES, nil, c.queue)
+		testing.expectf(t, err == c.err, "case %d: got %v, want %v", i, err, c.err)
+	}
+
+	// The denoise leaves the denoiser's pipelines bound, so a dispatch after it binds its own.
+	cb := command_buffer(allocator)
+	cmd_set_pipeline(&cb, COMPUTE_PIPELINE)
+	cmd_denoise(&cb, DENOISE)
+	cmd_dispatch(&cb, {1, 1, 1})
+	err, _ := validate(cb, RESOURCES)
+	testing.expect_value(t, err, Validation_Error.No_Pipeline)
+
+	// With layouts, the guides and the signal are sampled and the output is written.
+	layouts: Layout_Tracker
+	layout_tracker_init(&layouts)
+	defer layout_tracker_destroy(&layouts)
+	track_layout(&layouts, SAMPLED, .Shader_Resource)
+	track_layout(&layouts, STORAGE, .Shader_Resource)
+	cb = command_buffer(allocator)
+	cmd_denoise(&cb, DENOISE)
+	err, _ = validate(cb, RESOURCES, &layouts)
+	testing.expect_value(t, err, Validation_Error.Layout_Mismatch)
+	track_layout(&layouts, STORAGE, .Unordered_Access)
+	err, _ = validate(cb, RESOURCES, &layouts)
+	testing.expect_value(t, err, Validation_Error.None)
+}
+
+@(test)
+a_denoiser_denoises_some_signals_at_a_size_of_at_least_a_pixel :: proc(t: ^testing.T) {
+	testing.expect_value(
+		t,
+		validate_denoiser_desc({signals = {.Diffuse}, size = {64, 64}}),
+		Desc_Error.None,
+	)
+	testing.expect_value(
+		t,
+		validate_denoiser_desc({signals = {.Diffuse}, size = {0, 64}}),
+		Desc_Error.Bad_Size,
+	)
+	testing.expect_value(t, validate_denoiser_desc({size = {64, 64}}), Desc_Error.No_Signals)
 }
 
 @(test)

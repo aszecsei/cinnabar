@@ -49,6 +49,7 @@ Release_Pool :: enum u8 {
 	Pipeline,
 	Accel,
 	Upscaler,
+	Denoiser,
 }
 
 // A destroyed object waits here until the GPU passes fence_value. Then the object is released
@@ -62,6 +63,8 @@ Release :: struct {
 	memory:      rawptr,
 	// An upscaler's FidelityFX context, which the GPU work may still use.
 	ffx_context: Ffx_Context,
+	// A denoiser's NRD integration, which the GPU work may still use.
+	nrd:         Cn_Nrd,
 	pool:        Release_Pool,
 	index:       u32,
 	// 0 until end_frame stamps it with the fence value of the frame that destroyed it.
@@ -712,6 +715,13 @@ destroy_scope :: proc(scope: gpu.Scope) -> (count: int) {
 			count += 1
 		}
 	}
+	for i in 0 ..< dev.denoiser_pool.count {
+		if denoiser, ok := gpu.pool_handle(&dev.denoiser_pool, i);
+		   ok && dev.denoiser_pool.items[i].desc.scope == scope {
+			destroy_denoiser(denoiser)
+			count += 1
+		}
+	}
 	for i in 0 ..< dev.pipeline_pool.count {
 		if pipeline, ok := gpu.pool_handle(&dev.pipeline_pool, i);
 		   ok && dev.pipeline_pool.items[i].scope == scope {
@@ -770,6 +780,22 @@ defer_release_upscaler :: proc(ctx: Ffx_Context, index: u32) {
 	)
 }
 
+// defer_release_denoiser destroys a denoiser's NRD integration and frees its pool slot after the GPU finishes the
+// current frame.
+@(private)
+defer_release_denoiser :: proc(nrd: Cn_Nrd, index: u32) {
+	sync.guard(&dev.releases_mutex)
+	append(
+		&dev.releases,
+		Release {
+			nrd = nrd,
+			pool = .Denoiser,
+			index = index,
+			copy_value = sync.atomic_load(&dev.copy_horizon),
+		},
+	)
+}
+
 // stamp_releases assigns the fence value that the frame's work signals to the releases queued during the frame.
 @(private)
 stamp_releases :: proc(fence_value: u64) {
@@ -809,6 +835,8 @@ collect_releases :: proc() {
 			gpu.pool_free(&dev.accels, r.index)
 		case .Upscaler:
 			gpu.pool_free(&dev.upscaler_pool, r.index)
+		case .Denoiser:
+			gpu.pool_free(&dev.denoiser_pool, r.index)
 		}
 		unordered_remove(&dev.releases, i)
 	}
@@ -823,6 +851,9 @@ release_now :: proc(r: ^Release) {
 	free_placement(&r.placement)
 	if r.ffx_context != nil {
 		destroy_ffx_context(r.ffx_context)
+	}
+	if r.nrd != nil {
+		destroy_nrd(r.nrd)
 	}
 	free(r.memory, dev.allocator)
 }
@@ -897,6 +928,10 @@ VALIDATION_RESOURCES :: gpu.Resources {
 	},
 	upscaler = proc(upscaler: gpu.Upscaler) -> (gpu.Upscaler_Desc, bool) {
 		entry, ok := gpu.pool_lookup(&dev.upscaler_pool, upscaler)
+		return entry.desc, ok
+	},
+	denoiser = proc(denoiser: gpu.Denoiser) -> (gpu.Denoiser_Desc, bool) {
+		entry, ok := gpu.pool_lookup(&dev.denoiser_pool, denoiser)
 		return entry.desc, ok
 	},
 }

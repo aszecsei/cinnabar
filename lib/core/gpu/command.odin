@@ -47,6 +47,7 @@ Packet_Kind :: enum u16 {
 	Write_Accel_Size,
 	Compact_Accel,
 	Copy_Buffer_To_Texture,
+	Denoise,
 }
 
 // size includes the header and the padding after the payload.
@@ -306,6 +307,44 @@ Upscale :: struct {
 	reset:        b32,
 }
 
+// Denoise runs a denoiser on this frame's signals at its size, outside a render pass on the graphics or the compute
+// queue (see docs/gpu/denoisers.md#denoising). It is compute work: the guides and each signal's input are Sampled
+// textures in the Shader_Resource layout, and each signal's output a Storage texture in the Unordered_Access layout,
+// all at least the denoiser's size. A signal that the denoiser does not denoise has nil textures. It leaves no
+// pipeline, push constants or pass constants bound.
+Denoise :: struct {
+	denoiser:               Denoiser,
+	// The guides. view_z is the view-space depth of each pixel's surface, positive, in R32_Float; a pixel past
+	// denoising_range, such as the sky, has no surface to denoise. normal_roughness is the surface's world-space
+	// normal in its red, green and blue channels, of any length but 0, and its perceptual roughness in alpha, in
+	// RGBA16_Float. Motion's texels times motion_scale are the way, in UV, from where a pixel's surface is to where it
+	// was in the previous frame.
+	view_z:                 Texture,
+	normal_roughness:       Texture,
+	motion:                 Texture,
+	// Each signal's radiance in its red, green and blue channels and the distance to its hit, in world units, in
+	// alpha, linear.
+	diffuse:                Texture,
+	diffuse_output:         Texture,
+	specular:               Texture,
+	specular_output:        Texture,
+	// The camera, column-major (m[c] is column c), in the space that the positions are relative to: from world to
+	// view, and from view to clip, unjittered, for this frame and the previous one. The view looks down +z.
+	world_to_view:          [4][4]f32,
+	view_to_clip:           [4][4]f32,
+	previous_world_to_view: [4][4]f32,
+	previous_view_to_clip:  [4][4]f32,
+	// The camera's jitter in the render's pixels, y down, this frame's and the previous one's.
+	jitter:                 [2]f32,
+	previous_jitter:        [2]f32,
+	motion_scale:           [2]f32,
+	// The view depth past which a pixel has nothing to denoise.
+	denoising_range:        f32,
+	frame_index:            u32,
+	// The history is not this frame's: a cut, the first frame, or a frame whose signals came from elsewhere.
+	reset:                  b32,
+}
+
 Buffer_Barrier :: struct {
 	buffer:        Buffer,
 	sync_before:   Syncs,
@@ -376,6 +415,7 @@ Packet_Format :: struct {
 	copy_buffer:        Copy_Buffer,
 	copy_to_texture:    Copy_Buffer_To_Texture,
 	upscale:            Upscale,
+	denoise:            Denoise,
 	write_accel_size:   Write_Accel_Size,
 	compact_accel:      Compact_Accel,
 	accel_barrier:      Accel_Barrier,
@@ -682,6 +722,11 @@ cmd_compact_accel :: proc(cb: ^Command_Buffer, dest, source: Accel_Struct) {
 // cmd_upscale runs an upscaler. See Upscale.
 cmd_upscale :: proc(cb: ^Command_Buffer, upscale: Upscale) {
 	push(cb, .Upscale, upscale)
+}
+
+// cmd_denoise runs a denoiser. See Denoise.
+cmd_denoise :: proc(cb: ^Command_Buffer, denoise: Denoise) {
+	push(cb, .Denoise, denoise)
 }
 
 @(private)

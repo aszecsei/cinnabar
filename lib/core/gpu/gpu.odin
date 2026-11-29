@@ -16,6 +16,8 @@ Pipeline :: distinct Handle
 Accel_Struct :: distinct Handle
 // A vendor's temporal upscaler (see docs/gpu/upscalers.md#upscalers).
 Upscaler :: distinct Handle
+// A vendor's denoiser of traced light (see docs/gpu/denoisers.md#denoisers).
+Denoiser :: distinct Handle
 
 // Capabilities above the hardware floor. The backend reports them at device creation.
 Feature :: enum u8 {
@@ -81,6 +83,7 @@ MAX_SAMPLERS :: 1024
 MAX_PIPELINES :: 4096
 MAX_ACCEL_STRUCTS :: 4096
 MAX_UPSCALERS :: 16
+MAX_DENOISERS :: 16
 // The geometries of one bottom-level acceleration structure.
 MAX_ACCEL_GEOMETRIES :: 16
 
@@ -943,6 +946,34 @@ Upscaler_Desc :: struct {
 	output_size:     [2]u32,
 	scope:           Scope,
 	label:           string,
+}
+
+// Denoiser_Kind is a vendor's denoiser of traced light, which a backend runs through the vendor's library when it
+// finds it (see docs/gpu/denoisers.md#denoisers). Each one denoises signals: the light of one kind at a render's
+// pixels, before the frame composes them.
+Denoiser_Kind :: enum u8 {
+	// NVIDIA's ReLAX, from the NVIDIA Real-Time Denoisers (NRD).
+	Relax,
+}
+
+Denoiser_Kinds :: bit_set[Denoiser_Kind;u8]
+
+// Denoiser_Signal is one kind of light that a denoiser denoises: its radiance, with the distance to the hit that it
+// came from.
+Denoiser_Signal :: enum u8 {
+	Diffuse,
+	Specular,
+}
+
+Denoiser_Signals :: bit_set[Denoiser_Signal;u8]
+
+// Denoiser_Desc is a denoiser of some signals at one render size. The denoiser keeps its own history.
+Denoiser_Desc :: struct {
+	kind:    Denoiser_Kind,
+	signals: Denoiser_Signals,
+	size:    [2]u32,
+	scope:   Scope,
+	label:   string,
 }
 
 // Stats is what a backend holds, for the editor's resource monitor (see docs/editor/shell-and-panels.md#resource-monitor). The live

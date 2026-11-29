@@ -101,6 +101,7 @@ state: struct {
 	pipelines:        gpu.Pool(gpu.Pipeline, Pipeline_Entry),
 	accels:           gpu.Pool(gpu.Accel_Struct, Accel_Entry),
 	upscalers:        gpu.Pool(gpu.Upscaler, gpu.Upscaler_Desc),
+	denoisers:        gpu.Pool(gpu.Denoiser, gpu.Denoiser_Desc),
 	upload_buffer:    gpu.Buffer,
 	upload_memory:    []byte,
 	upload_offset:    int,
@@ -147,6 +148,7 @@ init :: proc(window: rawptr, size: [2]i32, shared_name := "", adapter: u64 = 0) 
 	gpu.pool_init(&state.pipelines, gpu.MAX_PIPELINES)
 	gpu.pool_init(&state.accels, gpu.MAX_ACCEL_STRUCTS)
 	gpu.pool_init(&state.upscalers, gpu.MAX_UPSCALERS)
+	gpu.pool_init(&state.denoisers, gpu.MAX_DENOISERS)
 	gpu.layout_tracker_init(&state.layouts)
 	state.frame_target = gpu.pool_add(&state.textures, frame_target_desc(size))
 	gpu.track_layout(&state.layouts, state.frame_target, .Render_Target)
@@ -179,6 +181,7 @@ shutdown :: proc() {
 	gpu.pool_destroy(&state.pipelines)
 	gpu.pool_destroy(&state.accels)
 	gpu.pool_destroy(&state.upscalers)
+	gpu.pool_destroy(&state.denoisers)
 }
 
 // The null backend validates every optional feature's commands, so it reports all of them.
@@ -193,6 +196,13 @@ UPSCALERS :: gpu.Upscaler_Kinds{.Fsr}
 
 upscalers :: proc() -> gpu.Upscaler_Kinds {
 	return UPSCALERS
+}
+
+// The null backend validates every denoiser's commands, so it reports all of them.
+DENOISERS :: gpu.Denoiser_Kinds{.Relax}
+
+denoisers :: proc() -> gpu.Denoiser_Kinds {
+	return DENOISERS
 }
 
 // adapter is a fixed adapter with no video memory of its own.
@@ -793,6 +803,22 @@ destroy_upscaler :: proc(upscaler: gpu.Upscaler) {
 	}
 }
 
+create_denoiser :: proc(desc: gpu.Denoiser_Desc) -> gpu.Denoiser {
+	if err := gpu.validate_denoiser_desc(desc); err != .None {
+		log.errorf("gpu: denoiser %q: %v", desc.label, err)
+		return {}
+	}
+	stored := desc
+	stored.label = ""
+	return gpu.pool_add(&state.denoisers, stored)
+}
+
+destroy_denoiser :: proc(denoiser: gpu.Denoiser) {
+	if _, ok := gpu.pool_remove(&state.denoisers, denoiser); ok {
+		gpu.pool_free(&state.denoisers, denoiser.index)
+	}
+}
+
 destroy_pipeline :: proc(pipeline: gpu.Pipeline) {
 	if _, ok := gpu.pool_remove(&state.pipelines, pipeline); ok {
 		gpu.pool_free(&state.pipelines, pipeline.index)
@@ -833,6 +859,13 @@ destroy_scope :: proc(scope: gpu.Scope) -> (count: int) {
 		if upscaler, ok := gpu.pool_handle(&state.upscalers, i);
 		   ok && state.upscalers.items[i].scope == scope {
 			destroy_upscaler(upscaler)
+			count += 1
+		}
+	}
+	for i in 0 ..< state.denoisers.count {
+		if denoiser, ok := gpu.pool_handle(&state.denoisers, i);
+		   ok && state.denoisers.items[i].scope == scope {
+			destroy_denoiser(denoiser)
 			count += 1
 		}
 	}
@@ -939,5 +972,8 @@ RESOURCES :: gpu.Resources {
 	},
 	upscaler = proc(upscaler: gpu.Upscaler) -> (gpu.Upscaler_Desc, bool) {
 		return gpu.pool_lookup(&state.upscalers, upscaler)
+	},
+	denoiser = proc(denoiser: gpu.Denoiser) -> (gpu.Denoiser_Desc, bool) {
+		return gpu.pool_lookup(&state.denoisers, denoiser)
 	},
 }

@@ -780,6 +780,15 @@ Viewport_Reflections :: enum u8 {
 	Ray_Traced,
 }
 
+// The viewport's denoiser of the traced light, in place of the quality's. Game keeps the quality's; the others match
+// render.Denoiser_Technique. Relax needs the device and the library that run it; without them, the viewport takes the
+// technique's own filter.
+Viewport_Denoiser :: enum u8 {
+	Game,
+	Engine,
+	Relax,
+}
+
 // A level of the viewport's quality, in place of the quality's. Game keeps the quality's, or the viewport's preset's;
 // the others match render.Quality_Level.
 Viewport_Level :: enum u8 {
@@ -813,13 +822,14 @@ Viewport_Settings :: struct {
 	show_icons:           bool,
 	helpers:              Helper_Mode,
 	// The quality that the viewport draws at, from the game's: a preset, the anti-aliasing, the global illumination's
-	// technique, the render scale, 0 keeping the game's, and the reflections' technique and level.
+	// technique, the render scale, 0 keeping the game's, the reflections' technique and level, and the denoiser.
 	quality_preset:       Viewport_Preset,
 	anti_aliasing:        Viewport_Aa,
 	global_illumination:  Viewport_Gi,
 	render_scale:         f32,
 	reflections:          Viewport_Reflections,
 	reflections_level:    Viewport_Level,
+	denoiser:             Viewport_Denoiser,
 	// Turns every directional light about the world's up axis, in radians, so a measurement can change the light at
 	// once (see docs/editor/capture.md#automation).
 	sun_yaw:              f32,

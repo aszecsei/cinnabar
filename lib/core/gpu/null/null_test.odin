@@ -1027,3 +1027,34 @@ video_memory_is_unknown :: proc(t: ^testing.T) {
 	testing.expect_value(t, used, 0)
 	testing.expect_value(t, budget, 0)
 }
+
+// A denoiser is a resource as the others are: validation finds it until it is destroyed, alone or with its scope, and
+// its description must denoise something.
+@(test)
+a_denoiser_is_valid_until_it_or_its_scope_is_destroyed :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	testing.expect(t, init(nil, {1280, 720}))
+	defer shutdown()
+
+	desc := gpu.Denoiser_Desc {
+		kind    = .Relax,
+		signals = {.Diffuse},
+		size    = {64, 32},
+		scope   = .Level,
+	}
+	denoiser := create_denoiser(desc)
+	stored, ok := RESOURCES.denoiser(denoiser)
+	testing.expect(t, ok)
+	testing.expect_value(t, stored.size, desc.size)
+	destroy_denoiser(denoiser)
+	_, ok = RESOURCES.denoiser(denoiser)
+	testing.expect(t, !ok, "a destroyed denoiser is still valid")
+
+	scoped := create_denoiser(desc)
+	testing.expect_value(t, destroy_scope(.Level), 1)
+	_, ok = RESOURCES.denoiser(scoped)
+	testing.expect(t, !ok, "a denoiser outlived its scope")
+
+	context.logger = testlog.expected_errors()
+	testing.expect_value(t, create_denoiser({kind = .Relax, size = {64, 32}}), gpu.Denoiser{})
+}

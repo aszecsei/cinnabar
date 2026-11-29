@@ -851,3 +851,30 @@ the_cutscene_overlay_and_subtitles_parse_and_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, chosen.subtitles.size.? or_else 0, 1.25)
 	testing.expect_value(t, chosen.subtitles.background.? or_else 0, 0.75)
 }
+
+@(test)
+the_denoiser_key_reads_writes_and_falls_back_to_the_filter :: proc(t: ^testing.T) {
+	caps := render.Caps {
+		denoisers = {.Relax},
+	}
+	// A file from before the key keeps the preset's: the technique's own filter.
+	s: Settings
+	problems := make([dynamic]string, context.temp_allocator)
+	parse("quality.preset = Ultra\n", &s, &problems)
+	testing.expect(t, .Denoiser not_in s.quality_given)
+	testing.expect_value(t, quality(s, caps).denoiser, render.Denoiser_Technique.Engine)
+
+	s = {}
+	parse(
+		"quality.preset = Ultra\nquality.denoiser = Relax\nquality.denoiser = Oidn\n",
+		&s,
+		&problems,
+	)
+	testing.expect_value(t, len(problems), 1)
+	testing.expect_value(t, problems[0], `3: quality.denoiser takes Engine, Relax, not "Oidn"`)
+	q := quality(s, caps)
+	testing.expect_value(t, q.denoiser, render.Denoiser_Technique.Relax)
+	testing.expect_value(t, quality_values(q, caps)[.Denoiser], "Relax")
+	// A device without ReLAX takes the filter.
+	testing.expect_value(t, quality(s, {}).denoiser, render.Denoiser_Technique.Engine)
+}

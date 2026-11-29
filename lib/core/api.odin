@@ -154,8 +154,9 @@ Platform_API :: struct {
 	gpu_release_preview_target:      proc(id: int),
 	// The editor's viewports have shared targets of the same kind (see docs/editor/viewport.md#views):
 	// gpu_viewport_target gives viewport id's texture for this frame, at most gpu.MAX_VIEWPORT_SIZE on a side, as
-	// gpu_preview_target gives a preview's, and gpu_release_viewport_target releases its shared objects. id is below
-	// gpu.MAX_VIEWPORT_TARGETS.
+	// gpu_preview_target gives a preview's, but every frame: a frame that the editor may still be reading goes to the
+	// target's scratch texture, which nothing reads. gpu_release_viewport_target releases its shared objects. id is
+	// below gpu.MAX_VIEWPORT_TARGETS.
 	gpu_viewport_target:             proc(id: int, size: [2]u32) -> (gpu.Preview_Target, bool),
 	gpu_release_viewport_target:     proc(id: int),
 	// gpu_capture_texture asks for a copy of a texture at this frame's end, which the host gets with the ticket, as the
@@ -221,6 +222,10 @@ Platform_API :: struct {
 	// Creation compiles the upscaler's pipelines before it returns, which can take a moment.
 	gpu_upscalers:                   proc() -> gpu.Upscaler_Kinds,
 	gpu_create_upscaler:             proc(desc: gpu.Upscaler_Desc) -> gpu.Upscaler,
+	// The vendors' denoisers that the device runs, whose libraries the backend found (see docs/gpu/denoisers.md#denoisers).
+	// Creation compiles the denoiser's pipelines before it returns, which can take a moment.
+	gpu_denoisers:                   proc() -> gpu.Denoiser_Kinds,
+	gpu_create_denoiser:             proc(desc: gpu.Denoiser_Desc) -> gpu.Denoiser,
 	// Destruction invalidates the handle at once and releases the resource when the GPU no longer uses it.
 	gpu_destroy_buffer:              proc(buffer: gpu.Buffer),
 	gpu_destroy_texture:             proc(texture: gpu.Texture),
@@ -228,6 +233,7 @@ Platform_API :: struct {
 	gpu_destroy_pipeline:            proc(pipeline: gpu.Pipeline),
 	gpu_destroy_accel:               proc(accel: gpu.Accel_Struct),
 	gpu_destroy_upscaler:            proc(upscaler: gpu.Upscaler),
+	gpu_destroy_denoiser:            proc(denoiser: gpu.Denoiser),
 	// Destroys every resource in the scope and returns how many there were. See gpu.Scope.
 	gpu_destroy_scope:               proc(scope: gpu.Scope) -> int,
 

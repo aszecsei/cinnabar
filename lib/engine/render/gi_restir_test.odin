@@ -121,6 +121,8 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		gpu_destroy_pipeline        = null.destroy_pipeline,
 		gpu_create_sampler          = null.create_sampler,
 		gpu_destroy_sampler         = null.destroy_sampler,
+		gpu_create_denoiser         = null.create_denoiser,
+		gpu_destroy_denoiser        = null.destroy_denoiser,
 	}
 	r := new(Renderer)
 	defer free(r)
@@ -178,12 +180,15 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 	defer cache_destroy(&cache, &platform)
 
 	Run :: struct {
-		passes:  map[string]int,
-		batches: int,
+		passes:   map[string]int,
+		batches:  int,
 		// Whether hit shading had room left after the global illumination, for the traced reflections.
-		room:    bool,
-		ran:     bool,
-		valid:   bool,
+		room:     bool,
+		ran:      bool,
+		valid:    bool,
+		// Whether a vendor's denoiser took the filter's place, and whether its history started again.
+		denoised: bool,
+		reset:    bool,
 	}
 	run_frame :: proc(
 		t: ^testing.T,
@@ -195,6 +200,7 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		run: Run,
 	) {
 		platform := r.platform
+		r.view.frames += 1
 		g := begin(platform, cache)
 		f := new(Frame, platform.frame_allocator)
 		f^ = {
@@ -250,6 +256,9 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		run.room = hit_shading_ready(f)
 		if f.gi.restir != nil {
 			run.ran, run.valid = true, f.gi.restir.grid.history_valid != 0
+			if d := f.gi.restir.denoise; d != nil {
+				run.denoised, run.reset = true, d.reset
+			}
 		}
 		testing.expect(t, execute(&g), "the frame did not execute")
 		return
@@ -308,6 +317,28 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		int(GI_RESTIR_PARAMS[.Ultra].filter_passes),
 	)
 	free_all(platform.frame_allocator)
+
+	// A vendor's denoiser takes the filter's place, and its history goes on from each frame into the next.
+	r.caps.denoisers = {.Relax}
+	settings.denoiser = .Relax
+	for frame in 0 ..< 3 {
+		run = run_frame(t, r, &cache, instances, exposure, settings)
+		testing.expectf(t, run.ran && run.denoised, "frame %d was not denoised", frame)
+		testing.expect_value(t, run.passes["gi denoise"], 1)
+		testing.expect_value(t, run.passes["gi restir filter"], 0)
+		testing.expect_value(t, run.reset, frame == 0)
+		free_all(platform.frame_allocator)
+	}
+	// A frame with the filter between starts the denoiser's history again.
+	settings.denoiser = .Engine
+	run = run_frame(t, r, &cache, instances, exposure, settings)
+	testing.expect(t, run.ran && !run.denoised)
+	free_all(platform.frame_allocator)
+	settings.denoiser = .Relax
+	run = run_frame(t, r, &cache, instances, exposure, settings)
+	testing.expect(t, run.denoised && run.reset)
+	free_all(platform.frame_allocator)
+	settings.denoiser = .Engine
 
 	// Without its pipelines, the frame takes the screen cascades, and makes none of the split cascades' storage.
 	destroy_shader_pipeline(&restir.resolve, &platform)
@@ -518,4 +549,28 @@ the_spatial_plain_shares_are_dark_by_the_pdf :: proc(t: ^testing.T) {
 	plain_guided := expectation(light, merges, uniform, guided, false)
 	testing.expect(t, plain_uniform < 0.8 * exact)
 	testing.expect(t, abs(plain_guided - plain_uniform) > 0.1 * exact)
+}
+
+// A denoise goes on with its history only from the frame just before it, with the same denoiser and the GI's own
+// history valid.
+@(test)
+a_denoise_continues_its_history_only_from_the_frame_before :: proc(t: ^testing.T) {
+	a := gpu.Denoiser {
+		index      = 1,
+		generation = 1,
+	}
+	b := gpu.Denoiser {
+		index      = 2,
+		generation = 1,
+	}
+	last := Denoised_Frame{a, 10, {}}
+	testing.expect(t, !denoise_reset(last, a, 11, true))
+	testing.expect(t, denoise_reset(nil, a, 11, true), "the first denoise continued a history")
+	testing.expect(t, denoise_reset(last, a, 12, true), "a skipped frame continued the history")
+	testing.expect(
+		t,
+		denoise_reset(last, b, 11, true),
+		"a new denoiser continued the old one's history",
+	)
+	testing.expect(t, denoise_reset(last, a, 11, false), "a cut continued the history")
 }
