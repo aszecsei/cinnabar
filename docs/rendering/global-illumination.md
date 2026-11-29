@@ -91,8 +91,8 @@ Measured on an RTX 5090, at the High preset with `Ray_Traced` reflections at Hig
 | ReSTIR GI | −0.31, −0.33 | +1.97, +1.95 | −0.35, −0.34 | −0.35, −0.34 |
 
 - **Which hits.** Two other tests gave the same wall within 0.03 stops: a cutoff where the specular albedo is a quarter of the two albedos' sum, and a blend of the two lights by that share. With no screen light at all, the wall was within 0.09 stops of each. The simplest test stayed.
-- **The traced reflections** of the cube in the mirror did not change: their rays reach the floor and the cube off the screen.
-- **The reference room**, whose walls are metallic 0.1, has a specular albedo near its diffuse albedo for grazing rays. Its mean against Cycles was +0.144 and +0.159 stops with the split cascades before the change, at the run's start and end, and is +0.180 now. With ReSTIR GI it was +0.143 and +0.149, and is +0.160.
+- **The traced reflections** take the same pass. From the near camera, their rays reach the floor and the cube off the screen, and the mirror did not change. From the far camera, the floor and the cube are on the screen: the mirror went from 1.8 stops brighter than Cycles to 1.5 darker, and the cube in it from 0.5 brighter to 1.9 darker. The near camera's mirror is 1.3 to 1.9 stops dark too, for the light of more than one bounce between the copper surfaces (see [A metal's direct light](#a-metals-direct-light)), so the two cameras now agree.
+- **The reference room**, whose walls are metallic 0.1, moved more than the runs' drift. Its mean against Cycles was +0.144 to +0.159 stops with the split cascades before the change, in two runs, each measured at its start and end, and is +0.179 to +0.180 now. With ReSTIR GI it was +0.143 to +0.149, and is +0.160. With no screen light at all it was +0.202 to +0.208 and +0.158, so the room takes part of its light from the screen through hits that the test now leaves out. Which surfaces those hits are was not checked: the quarter cutoff and the blend moved it as much.
 - **The Cornell box** in mygame's `main` scene, from its own camera in the Game view, with a `Manual` exposure of 1 added for the measurement, 2 stops brighter, `noTemporalAa` and `noClouds`. Each number is the mean in linear light of 8 screenshots, two runs of each:
 
   | View | Before | Now |
@@ -101,6 +101,8 @@ Measured on an RTX 5090, at the High preset with `Ray_Traced` reflections at Hig
   | Lit, ReSTIR GI | 0.1322, 0.1317 | 0.1317, 0.1318 |
   | `Gi_Diffuse`, split cascades | 0.1152, 0.1151 | 0.1157, 0.1156 |
   | `Gi_Diffuse`, ReSTIR GI | 0.1183, 0.1183 | 0.1182, 0.1180 |
+
+  The lit view does not move. The split cascades' `Gi_Diffuse` view is 0.4% brighter, more than its 0.05% between runs. It was measured at one pose, the scene's own camera.
 
 - **Intel's Sponza** at the poses of [the clamp's effect](#world-probes), measured as in [A metal's direct light](#a-metals-direct-light): the lit view's mean, two runs of each.
 
