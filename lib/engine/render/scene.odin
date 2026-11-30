@@ -242,7 +242,15 @@ Frame_Constants :: struct {
 	virtual_ray_length:           f32,
 	virtual_rays:                 u32,
 	virtual_steps:                u32,
-	smrt_padding:                 [2]u32,
+	// The fumes' shadow atlas (see fume_shadow_constants in fume_shadows.odin): the read indices of its zeroth moment and
+	// of its four moments, 0 without views, its clamping bilinear sampler, and the view's records of the light views,
+	// relative to its camera. The previews and a reflection probe's faces have none.
+	fume_shadow_zeroth:           u32,
+	fume_shadow_moments:          u32,
+	fume_shadow_sampler:          u32,
+	fume_shadow_views:            u32,
+	fume_shadow_views_offset:     u32,
+	fume_shadow_padding:          u32,
 }
 
 // Material_Push matches Material_Push in material_common.hlsli: the forward pass's textures that exist only once the
@@ -626,7 +634,9 @@ Cell_Range :: struct {
 	size_of(Mesh_Record) == 80,
 )
 #assert(
-	size_of(Cull_View) == 128 && size_of(Frame_Constants) == 992 && size_of(Cull_Constants) == 144,
+	size_of(Cull_View) == 128 &&
+	size_of(Frame_Constants) == 1008 &&
+	size_of(Cull_Constants) == 144,
 )
 #assert(size_of(Instance_Set_Record) == 112 && size_of(Instance_Cull_Constants) == 112)
 
@@ -1729,6 +1739,7 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 	constants.sky_cube_sampler = gpu.sampler_index(r.post.sampler)
 	reflection_probe_constants(&constants, f)
 	cloud_shadow_constants(&constants, f)
+	fume_shadow_constants(&constants, f)
 	if shadows.virtual.count > 0 {
 		virtual_constants(&constants, f)
 	}

@@ -65,9 +65,10 @@ float2 record_hit(Fume_Record r, Fume_Ray ray) {
 	return float2(max(hit.x, ray.t_near), min(hit.y, ray.t_far));
 }
 
-// fume_shadow is how lit a sample is by a light, from the world's shadow maps. A light with a channel of the shadow mask
-// has none, so it does not shadow the volumes, as it does not shadow the sprites.
-float fume_shadow(Light_Record light, Light reaching, float3 p, float depth) {
+// fume_world_shadow is how lit a sample is by a light, from the world's shadow maps. A light with a channel of the shadow
+// mask has none, so it does not shadow the volumes, as it does not shadow the sprites. The volumes' own shadows are in
+// light_falloff (see fume_shadow.hlsli).
+float fume_world_shadow(Light_Record light, Light reaching, float3 p, float depth) {
 	if (light.mask >= 0) {
 		return 1;
 	}
@@ -86,7 +87,7 @@ float3 fume_sample_light(Fume_Record r, float3 p, float depth, float3 toward, fl
 		Light reaching = light_falloff(l, p);
 		if (any(reaching.color > 0)) {
 			float phase = henyey_greenstein(r.anisotropy, dot(-reaching.direction, toward));
-			direct += reaching.color * phase * fume_shadow(l, reaching, p, depth);
+			direct += reaching.color * phase * fume_world_shadow(l, reaching, p, depth);
 		}
 	}
 	if (frame.clustered != 0) {
@@ -97,7 +98,7 @@ float3 fume_sample_light(Fume_Record r, float3 p, float depth, float3 toward, fl
 			Light reaching = light_falloff(l, p);
 			if (any(reaching.color > 0)) {
 				float phase = henyey_greenstein(r.anisotropy, dot(-reaching.direction, toward));
-				direct += reaching.color * phase * fume_shadow(l, reaching, p, depth);
+				direct += reaching.color * phase * fume_world_shadow(l, reaching, p, depth);
 			}
 		}
 	}

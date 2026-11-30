@@ -236,6 +236,7 @@ add_fog_passes :: proc(f: ^Frame) {
 	}
 	declare_virtual_shadows(f, p)
 	declare_cloud_shadow(f, p)
+	declare_fume_shadow(f, p)
 	if ff.traced && f.shadows.mask_count > 0 {
 		ff.accel = ray_scene_accel(f)
 		read_accel(g, p, ff.accel)

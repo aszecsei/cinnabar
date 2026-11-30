@@ -628,6 +628,12 @@ poll :: proc(
 			fumes := render.fume_stats(e.renderer)
 			stats.fume_frames, stats.fume_pool_bytes, stats.fume_pool_capacity =
 				fumes.frames, fumes.bytes, fumes.capacity
+			shadows := render.fume_shadow_stats(e.renderer)
+			stats.fume_shadow_views, stats.fume_shadow_ready =
+				u32(shadows.views), u32(shadows.ready)
+			stats.fume_shadow_pending, stats.fume_shadow_marched =
+				u32(shadows.pending), u32(shadows.marched)
+			stats.fume_shadow_wait = u32(min(shadows.wait, u64(max(u32))))
 		}
 		link.write_message(out, stats)
 	}

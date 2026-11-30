@@ -41,14 +41,13 @@ float4 depth_moments(float z, float depth) {
 	return float4(z, z2, z2 * z, z2 * z2) * depth;
 }
 
-// transmittance_at is the share of light that gets through the surfaces in front of warped depth z, from the
-// moments: the Hamburger moment problem's bound for four power moments, with a share of the surface's own optical
-// depth (the paper's computeTransmittanceAtDepthFrom4PowerMoments).
-float transmittance_at(float b0, float4 moments, float z) {
-	if (b0 < MOMENT_MIN_DEPTH) {
-		return 1;
-	}
-	float4 b = lerp(moments / b0, MOMENT_BIAS_VECTOR, MOMENT_BIAS);
+// transmittance_from is the share of light that gets through the optical depth b0 in front of depth z in [-1, 1],
+// from its four power moments: the Hamburger moment problem's bound, with the moments pulled toward bias_vector by
+// bias, and overestimation of the weight at z itself (the paper's computeTransmittanceAtDepthFrom4PowerMoments). The
+// screen's moments take it through transmittance_at, and the fumes' shadow maps with constants of their own (see
+// fume_shadow.hlsli). b0 must be above 0.
+float transmittance_from(float b0, float4 moments, float z, float bias, float4 bias_vector, float overestimation) {
+	float4 b = lerp(moments / b0, bias_vector, bias);
 	// A Cholesky factorization of the Hankel matrix of (1, b1, b2), with only its nontrivial entries.
 	float l21_d11 = mad(-b.x, b.y, b.z);
 	float d11 = mad(-b.x, b.x, b.y);
@@ -70,7 +69,7 @@ float transmittance_at(float b0, float4 moments, float z) {
 	float r = sqrt(max(p * p * 0.25 - q, 0));
 	float3 roots = float3(z, -p * 0.5 - r, -p * 0.5 + r);
 	// The weights of the roots in front of z sum to the absorbance there, by divided differences.
-	float3 weight = float3(MOMENT_OVERESTIMATION, roots.y < z ? 1 : 0, roots.z < z ? 1 : 0);
+	float3 weight = float3(overestimation, roots.y < z ? 1 : 0, roots.z < z ? 1 : 0);
 	float f01 = (weight.y - weight.x) / (roots.y - roots.x);
 	float f12 = (weight.z - weight.y) / (roots.z - roots.y);
 	float f012 = (f12 - f01) / (roots.z - roots.x);
@@ -79,6 +78,15 @@ float transmittance_at(float b0, float4 moments, float z) {
 	float3 polynomial = float3(weight.x - newton * roots.x, newton - f012 * roots.x, f012);
 	float absorbance = polynomial.x + dot(b.xy, polynomial.yz);
 	return saturate(exp(-b0 * absorbance));
+}
+
+// transmittance_at is the share of light that gets through the transparent surfaces in front of warped depth z, from
+// the screen's moments, with the paper's constants.
+float transmittance_at(float b0, float4 moments, float z) {
+	if (b0 < MOMENT_MIN_DEPTH) {
+		return 1;
+	}
+	return transmittance_from(b0, moments, z, MOMENT_BIAS, MOMENT_BIAS_VECTOR, MOMENT_OVERESTIMATION);
 }
 
 #endif

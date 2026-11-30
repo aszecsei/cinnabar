@@ -216,7 +216,14 @@ struct Frame_Constants {
 	float virtual_ray_length;
 	uint virtual_rays;
 	uint virtual_steps;
-	uint2 smrt_padding;
+	// The fumes' shadow atlas (see fume_shadow.hlsli): its zeroth moment's and its four moments' read indices, 0
+	// without views, its clamping bilinear sampler, and the views' records relative to the camera in the upload ring.
+	uint fume_shadow_zeroth;
+	uint fume_shadow_moments;
+	uint fume_shadow_sampler;
+	uint fume_shadow_views;
+	uint fume_shadow_views_offset;
+	uint fume_shadow_padding;
 };
 CN_PASS_CONSTANTS(Frame_Constants, frame);
 

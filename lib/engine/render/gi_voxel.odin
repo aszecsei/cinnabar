@@ -578,6 +578,7 @@ add_gi_voxel_passes :: proc(f: ^Frame) -> bool {
 			queue = .Compute,
 		)
 		declare_cloud_shadow(f, p)
+		declare_fume_shadow(f, p)
 		for k in 0 ..< int(params.levels) {
 			read(g, p, vf.textures[k][.Mask])
 			if k == l {

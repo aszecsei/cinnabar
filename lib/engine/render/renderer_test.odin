@@ -1447,6 +1447,11 @@ View_Record :: struct {
 	fumes:                                               int,
 	fumes_lit:                                           bool,
 	marks_volume:                                        bool,
+	// The lights that the debug hook's frame flagged with a shadow view of the fumes, whether its "fume shadows" pass was
+	// on the compute queue, and whether its world pass read the views' atlas.
+	fume_lights:                                         int,
+	fume_shadows_compute:                                bool,
+	world_reads_fume_shadows:                            bool,
 }
 
 // RECORD_HOOKS record into the View_Record that is their data.
@@ -1488,8 +1493,24 @@ RECORD_HOOKS :: Frame_Hooks {
 		clear(&rec.passes)
 		rec.fumes_lit = false
 		rec.marks_volume = virtual_marks_volume(f)
+		rec.fume_lights = 0
+		if f.lights != nil {
+			for record in f.lights.records {
+				rec.fume_lights += int(fume_shadow_view_of(record) >= 0)
+			}
+		}
+		rec.fume_shadows_compute, rec.world_reads_fume_shadows = false, false
 		for pass in f.graph.passes {
 			rec.passes[pass.name] += 1
+			if pass.name == "fume shadows" {
+				rec.fume_shadows_compute = pass.queue == .Compute
+			}
+			if pass.name == "world" && f.fume_shadows != nil && f.fume_shadows.zeroth != 0 {
+				for use in pass.uses {
+					rec.world_reads_fume_shadows ||=
+						!use.buffer && use.reads && Texture(use.index + 1) == f.fume_shadows.zeroth
+				}
+			}
 			if pass.name != "fume march" {
 				continue
 			}
@@ -3128,6 +3149,118 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 			record_a.passes[name],
 		)
 	}
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// A point light beside a fume and the sun get shadow views of it. The own view marches them on the compute queue, and
+// flags both lights, whose views its world pass reads. An extra view flags them as the own view's commit left them, and
+// marches nothing. A frame that fails leaves every view as it was, and the next marches the light that moved. A
+// renderer that does not cast leaves no views.
+@(test)
+a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.fumes.shadows.march, &r.transparency_composite}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x07,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {0, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, DEFAULT_FUME_RENDERER)
+	ecs.get(rig.w, e, Fume_Renderer).fume = guid
+	sun := ecs.spawn(rig.w)
+	ecs.add(rig.w, sun, ecs.TRANSFORM_IDENTITY)
+	ecs.add(rig.w, sun, Directional_Light{color = 1, intensity = 1})
+	lamp := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		lamp,
+		ecs.Transform{position = ecs.position_offset({}, {0, 2, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, lamp, Point_Light{color = 1, intensity = 1, range = 5})
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	extras := [1]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	ready :: proc(r: ^Renderer) -> (n: int) {
+		for slot in r.fumes.shadows.slots {
+			_, ok := slot.(Fume_View_Ready)
+			n += int(ok)
+		}
+		return
+	}
+
+	// The first frame copies the fume, which the views march from the next.
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume shadows"], 0)
+	testing.expect_value(t, record_a.fume_lights, 0)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect(t, record_a.fume_shadows_compute, "the views march on the compute queue")
+	testing.expect_value(t, record_a.fume_lights, 2)
+	testing.expect(t, record_a.world_reads_fume_shadows, "the world pass reads the views")
+	testing.expect_value(t, record_b.passes["fume shadows"], 0)
+	testing.expect_value(t, record_b.fume_lights, 2)
+	testing.expect(t, record_b.world_reads_fume_shadows)
+	testing.expect_value(t, ready(r), 2)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume shadows"], 0)
+	testing.expect_value(t, record_a.fume_lights, 2)
+
+	slots := r.fumes.shadows.slots
+	ecs.get(rig.w, lamp, ecs.Transform).position = ecs.position_offset({}, {0, 2, 6})
+	platform.gpu_submit = fail_submit
+	testing.expect(t, !draw_frame(r, rig.w, desc), "the frame executed with a submit that fails")
+	platform.gpu_submit = null.submit
+	testing.expect_value(t, r.fumes.shadows.slots, slots)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect_value(t, r.fumes.shadows.stats.marched, 1)
+
+	ecs.get(rig.w, e, Fume_Renderer).cast_shadows = false
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.fume_lights, 0)
+	testing.expect_value(t, record_a.passes["fume shadows"], 0)
+	testing.expect_value(t, r.fumes.shadows.slots, [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot{})
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 

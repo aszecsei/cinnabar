@@ -131,7 +131,8 @@ public sealed class ResourceMonitorView : Grid
                 .. g.GiCascades.Select((c, k) => ($"GI cascade {k} probes", c.Dropped > 0 ? $"{c.Active:N0} / {c.Slots:N0}, {c.Dropped:N0} dropped" : $"{c.Active:N0} / {c.Slots:N0}")),
                 // The reflections: while the quality has the probes, the probes, the slots whose probe has a cube and the faces captured, and their memory.
                 .. ReflectionProbeRows(g),
-                // The pool of fume frames, once a fume renderer asks for a sequence: the frames in it, and the bytes that they take of it.
+                // The pool of fume frames, once a fume renderer asks for a sequence: the frames in it, and the bytes that they take of it;
+                // and the lights' shadow views of the fumes, while there are some.
                 .. FumeRows(g),
                 ("Behaviours", $"{g.Behaviours:N0}"),
                 ("Script memory", ResourceStats.Bytes(g.ScriptBytes)),
@@ -276,6 +277,13 @@ public sealed class ResourceMonitorView : Grid
         {
             yield return ("Fume frames resident", $"{g.FumeFrames:N0}");
             yield return ("Fume pool", $"{ResourceStats.Bytes(g.FumePoolBytes)} / {ResourceStats.Bytes(g.FumePoolCapacity)} ({g.FumePoolBytes * 100.0 / g.FumePoolCapacity:0}% full)");
+        }
+        // The shadow views (see docs/rendering/fumes.md#shadows): those whose light reads them and those that wait for their first
+        // march, those that marched in the last frame, and how many frames old the oldest's texels are.
+        if (g.FumeShadowViews > 0)
+        {
+            yield return ("Fume shadow views", $"{g.FumeShadowViews:N0} ({g.FumeShadowReady:N0} ready, {g.FumeShadowPending:N0} pending)");
+            yield return ("Fume shadow marches", $"{g.FumeShadowMarched:N0} a frame, the oldest {g.FumeShadowWait:N0} frames old");
         }
     }
 

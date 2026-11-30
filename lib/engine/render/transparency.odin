@@ -208,6 +208,7 @@ declare_lighting :: proc(f: ^Frame, p: Pass, opaque: bool) {
 	}
 	declare_virtual_shadows(f, p)
 	declare_cloud_shadow(f, p)
+	declare_fume_shadow(f, p)
 	if f.fog_volume != 0 {
 		read(g, p, f.fog_volume)
 	}

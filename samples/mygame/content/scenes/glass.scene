@@ -2,8 +2,9 @@
 # an opaque pillar, with moment-based transparency on the left and sorted draws on the right, nested glass spheres
 # around a gold one, an additive hologram behind them, a Particle_System whose smoke rises beside the glass and drifts
 # through it while its sparks bounce on the floor, a fume's puff of smoke between the two sides, under the spinner's
-# lamp, whose edge the green glass passes through and which a spinning fan between it and the sun shadows at Low and
-# Medium (see docs/rendering/fumes.md#the-light), and a spinner that draws a ribbon trail and carries a lamp (see
+# lamp and a spot light, whose edge the green glass passes through, which a spinning fan between it and the sun shadows
+# at Low and Medium (see docs/rendering/fumes.md#the-light), and which shadows itself and the floor for each light (see
+# docs/rendering/fumes.md#shadows), and a spinner that draws a ribbon trail and carries a lamp (see
 # docs/rendering/particles.md#particles), under an atmosphere's sky whose sun is the Sun's light (see
 # docs/rendering/sky.md#sky). At the Low quality, two reflection probes overlap over the glass, the sorted side's
 # Realtime, so it follows the spinning lamp (see docs/rendering/lighting-and-shadows.md#reflection-probes). The editor writes this file; see docs/editor.md#scenes.
@@ -253,6 +254,19 @@ component 33 Mesh_Renderer
 	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
 	materials.0 = $a120bc6f08344b128690c05eac5a2125
 	cast_shadows = true
+
+entity 7a1b2c3d4e5f6090
+name = "Spot"
+component 1 Transform
+	position = [2516582400050331648, 33554432, 6710886]
+	rotation = [0.418883, -0.569681, 0, 0.707107]
+	scale = [1, 1, 1]
+component 36 Spot_Light
+	color = [1, 0.95, 0.9]
+	intensity = 12
+	range = 6
+	inner_angle = 0.3
+	outer_angle = 0.5
 
 entity 8d116ece1738f7d9
 name = "Sorted Pillar"
