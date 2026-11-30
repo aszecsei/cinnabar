@@ -2,9 +2,9 @@
 
 Local volumes of smoke, steam and dust: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
 
-Nothing draws a volume yet. This phase has the component, its clock, a pool for the sequences' frames, and each view's records and tiles, which the march will read. A selected renderer shows its box.
+A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. In this phase, a wave marches one volume, and a sample's light is its albedo, flat: nothing lights it yet. A selected renderer shows its box.
 
-**In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool](#the-pool) · [Records and tiles](#records-and-tiles) · [Views](#views) · [Limits](#limits)
+**In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool](#the-pool) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Views](#views) · [Limits](#limits)
 
 ## Fumes
 
@@ -15,7 +15,7 @@ Nothing draws a volume yet. This phase has the component, its clock, a pool for 
 3. It copies the frames that are not in the pool yet.
 4. It writes the view's records and tiles.
 
-It runs in `draw_view` after `begin_clouds` and before the lights are uploaded, so the lights that cast the volumes' shadows can be flagged before the upload.
+It runs in `draw_view` after `begin_clouds` and before the lights are uploaded, so the lights that cast the volumes' shadows can be flagged before the upload. Later in the frame, `add_transparency_passes` adds the [march](#the-march), which reads the records, the tiles and the pool.
 
 - **Slots.** Each renderer that has a fume has a slot, keyed by its entity, as a particle system has. There are at most `MAX_FUMES` (256) slots. A renderer without a fume has none, so one that gets a fume again starts from its `time`. A slot holds what its clock started from and the time that it has played. A renderer that is despawned, that loses its component or that goes inactive frees its slot. A renderer that the editor hides keeps its slot and stands still. When every slot is in use, a new renderer does not play, which is logged once.
 - **Sequences.** The renderers of one fume share one sequence. Each sequence holds the fume's asset loaded, and its frames' places in the pool. At most `MAX_FUMES` sequences are asked for at once. A sequence leaves in the first frame that no renderer asks for it. Its ranges go back to the pool, and its asset is unloaded.
@@ -76,7 +76,7 @@ One buffer, `FUME_POOL_BYTES` (256 MiB), holds the frames of the sequences that 
   - Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`).
   - A frame that fails the checks refuses its sequence, which is logged once.
 - **Commits.** A frame is resident only once the frame that copies it executes (`on_executed`). A frame that does not execute leaves its frames to copy again. A renderer draws the frame that its clock is at from the frame after its copy, in every view.
-- **Ranges are used again at once.** A range that a sequence gives back can take another frame in the next frame's copy. That is safe while the copy and every pass that reads the pool run on the graphics queue, in order. A pass that reads the pool on the compute queue would need the ranges to wait out the frames in flight first, as the mesh pages' table ranges do.
+- **Ranges are used again at once.** A range that a sequence gives back can take another frame in the next frame's copy. That is safe while the copy and every pass that reads the pool run on the graphics queue, in order, as the march does. A pass that reads the pool on the compute queue would need the ranges to wait out the frames in flight first, as the mesh pages' table ranges do.
 - **Hot reload.** A new version of a fume's blob gives back the old version's ranges and places the new one. Its frames copy again, and its renderers start again.
 - **Stats.** The Resource Monitor shows the frames that are resident, and the bytes that the sequences' ranges take of the pool, once the pool is made (`fume_stats`).
 
@@ -99,13 +99,107 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
   - the asset's albedo times `tint`, and its anisotropy.
 - **Tiles** are `FUME_TILE` (32) pixels square, as the sprites' tiles are. Each tile has `FUME_TILE_WORDS` (2) words of bits, a bit for each record, x fastest. A record sets its bit in each tile under the rect of its frame's box on the screen, with a pixel more on each side for the jitter. A box that crosses a perspective view's near plane sets every tile. An orthographic view projects such a box as any other.
 
+## The march
+
+`fume_march.hlsl` is a compute pass, `fume march`. `add_transparency_passes` adds it after the sprites' moments pass, so it runs between the moments pass and the transparent pass (see [Transparency](transparency.md#transparency)).
+
+- **What it reads and writes.** It reads the depth, the pool, the view's records and tiles, the blue noise, and the moments that the moments pass and the sprites wrote. It adds to the moments, and writes `fume light`. It declares each of them, so the graph orders the passes and their barriers.
+- **When it runs.** A frame marches fumes when its view draws some and the march's pipeline is compiled (`has_fumes`). The moments pass and the transparent pass then run also in a frame without transparent surfaces or sprites. They have no draws, and clear their targets.
+  - Without the march's pipeline, or the composite's, a frame draws no volumes.
+  - A frame with fumes keeps the depth after the world pass, and writes the camera's constants with no draws, as a frame with fog does.
+- **The queue.** The march runs on the graphics queue after the copy, so the pool's ranges can be used again at once (see [The pool](#the-pool)).
+- **Threads.** There is a group for each 8×8 pixels, and a thread for each pixel. Every thread of a group is in one tile.
+  - A group whose tile has no bits writes zeros to `fume light` and returns.
+  - A thread past the screen's edge marches its edge pixel and writes nothing, so every lane of a wave stays in the wave.
+
+### The ray
+
+- **From the near plane to the opaque surface.**
+  - A thread's ray goes through its pixel's center as the scene drew it, with temporal AA's jitter.
+  - A perspective view's ray starts at the camera. An [orthographic view](frame.md#orthographic-views)'s rays are parallel, each from its pixel on the near plane.
+  - The ray ends at the pixel's depth as the camera's projection reads it, as a sprite's test does.
+- **The volume.**
+  - For each bit of the tile, a lane cuts its ray with that volume's box, in the grid of its shown frame (`to_grid`), and clips the result to the near plane and the opaque depth.
+  - The wave keeps the volume whose entry is the nearest of its lanes' (`WaveActiveMin`), and leaves out the others.
+- **The step** is the volume's voxel in meters of the world, times `FUME_PARAMS.step` (1). When the wave's span, from its nearest entry to its farthest exit, would take more than `FUME_PARAMS.steps` (128), every step grows by the same ratio, as the clouds' march does. These two are High's numbers from #720, and they are the only level until the quality chooses one.
+- **The jitter.** Each pixel starts a share of a step in. The share comes from the blue noise (`stbn_vec2.png`), at the frame's slice with temporal AA or an upscaler, and at the first slice without them. Until the noise is resident, the share is a half.
+- **One count for the wave.** Every lane of a wave takes the same steps.
+  - A lane does nothing in a step that is before its own entry or past its own exit.
+  - A lane does nothing more once 99% of the volume is in front of it (`FUME_MIN_TRANSMITTANCE`).
+  - The loop ends when no lane does anything (`WaveActiveAnyTrue`). The shared light (#718) needs the lanes to stay together.
+
+### The density
+
+`fume_density` (`fume_common.hlsli`) reads a frame's density at a point of its grid, in voxels from its corner lattice point, as `fume_brick_at` and `fume_sample` do (see [Content: A frame's data](../content/kinds/fumes.md#a-frames-data)):
+
+1. One `Load2` of the group's mask and first brick. A bit of 0 is a density of 0.
+2. The brick's index: the group's first brick, plus the bits below the brick's own bit.
+3. Four `Load2`s of the brick's codes, one for each pair of samples along x. Two neighbors are 8 bits, which can cross a word.
+4. One load of the brick's range, with each byte squared.
+
+The lookup is trilinear inside one brick, and the density is `lerp(min, max, code / 15)` times the sequence's largest density. It is 0 outside the frame's grid. A sample's extinction is the density times the record's `extinction`.
+
+### A step
+
+```hlsl
+// One step of one lane (fume_march_step in fume_march.hlsli). tau is the extinction at the sample times the step.
+float through = exp(-tau);
+float others = transmittance_at(b0_before, moments_before, z);  // z = warp_depth(view depth)
+float weight = (1 - through) * own * others;
+light += weight * albedo;
+coverage += weight;
+b0 += tau;
+moments += depth_moments(z, tau);
+own *= through;
+```
+
+- **The volume's own transmittance is exact.** The march has its samples in order, so `own` needs no estimate. The moments' estimate is for surfaces whose order is not known.
+- **Each sample's light is whole.** A step's light is its light for each unit of opacity times its opacity, `1 − e^−tau`, so the result does not depend on the step's length (Hillaire 2015).
+- **The other surfaces.** `b0_before` and `moments_before` are what the moments pass and the sprites wrote at the pixel. A thread reads them before it marches. Most pixels have none, and `transmittance_at` gives 1 for those at once.
+- **The light.** In this phase a sample's light is the asset's albedo times the renderer's tint, as if a light of 1 came in, already pre-exposed. So a volume shows its albedo at any exposure. #714 lights it, and multiplies it by the exposure.
+
+At the end, the thread adds its `b0` and its moments to the pixel's, as `sprite_moments.hlsl` does, and writes `fume light = (light, coverage)`.
+
+## The composite
+
+`fume light` is a transient in `ACCUMULATED_FORMAT`, which the march writes at every pixel. It cannot share the transparent pass's sum, `transparent light`, because that pass clears its sum after the march has run. `Composite_Push` takes its index in its padding word, and 0 without fumes.
+
+The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − e^−b0) · sum.rgb / sum.a`. Here, `sum` is the transparent pass's sum plus `fume light`, and `b0` holds the volumes with the surfaces and the sprites. Each case is exact, or as exact as the moments are:
+
+| Case | What happens | Result |
+|---|---|---|
+| A volume alone | A step's weight is the volume's transmittance before the step less its transmittance after it. So the weights add up to `1 − e^−b0`, which the composite divides by and multiplies by. | `scene · e^−b0 + light`, with no error from the moments. |
+| Glass in front of smoke | Every sample of the smoke takes the glass's transmittance, `1 − a`, from the moments. The glass adds `(color · a, a)`. The weights add up to the whole coverage again. | The glass over the smoke over the scene. |
+| Smoke in front of glass | The transparent pass runs after the march, so the glass reads moments that hold the smoke. | The glass is dimmed by the smoke in front of it, as it is by a sprite. |
+| Glass inside smoke | Both at once. | As exact as the moments are. |
+
+- **Sorted and additive surfaces** draw after the composite, so they are in front of every volume.
+- **The test.** `the_marchs_weights_add_up_to_one_minus_its_transmittance` runs an Odin port of the step (`fume_march_step` in `fumes.odin`). It checks the first two cases, also for a ray that stops behind 99% of the volume.
+
+### Other views and modes
+
+- **The overdraw view.** In `Transparent_Overdraw`, the march adds 1 for the volume when the pixel's ray finds density in it, in place of its optical depth, and writes no light. A wave marches one volume in this phase, so a pixel counts at most one.
+- **FSR.** `upscale_motion.hlsl` writes `1 − e^−b0` as FSR's reactive mask and its transparency mask (see [FSR](anti-aliasing.md#fsr)). `b0` holds the volumes, so they are in the mask with no change.
+- **An orthographic view** draws volumes, with parallel rays. Its warped depth is even from the near plane to the far plane, as it is for the sprites.
+- **A reflection probe's capture and the asset previews** draw no volumes. A capture's faces add no transparency passes, and a preview's frame has no fumes.
+- **The view model** writes its depth with its own projection, `view_model_near / z` (see [View model](layers-and-output.md#view-model)). The march reads every pixel's depth with the camera's projection, as a sprite's test does. So on the view model's pixels, it reads `z × near / view_model_near`:
+  - **Without a `view_model_near` of the camera's own,** that is the view model's own depth. A volume in front of the view model draws over it, and a volume behind it does not.
+  - **With a nearer `view_model_near`,** the march reads the view model as farther than it is, by `near / view_model_near`. So a volume up to that far behind it draws over it as well.
+  - **The check.** In the glass scene, a temporary `View_Model` cube 1 m from the camera stood in front of the puff, which starts 1.25 m away. With the camera's near plane of 0.05, the overdraw view counted no volume on the cube's pixels. With a `view_model_near` of 0.01, the march read the cube 5 m away, and counted the puff there.
+  - **Glass differs.** The transparent surfaces test the view model's stencil bit, so they never draw over it. The march and the sprites do not test it.
+
 ## Views
 
-Every [view](frame.md#views) of a frame draws the fumes, and the slots step once. The frame's own view steps them in `begin_fumes`, asks for their sequences, copies the frames into the pool, and finds the renderers that the frame shows. The other views run `begin_fumes_draw` instead: they cull, order and bin those renderers for their own camera. They step no clock, ask for no sequence and copy nothing.
+Every [view](frame.md#views) of a frame draws the fumes, and the slots step once. The frame's own view steps them in `begin_fumes`, asks for their sequences, copies the frames into the pool, and finds the renderers that the frame shows. The other views run `begin_fumes_draw` instead: they cull, order and bin those renderers for their own camera. They step no clock, ask for no sequence and copy nothing. Each view marches its own records with its own camera.
 
 ## Limits
 
-- **Nothing draws** a volume yet. The march reads the records, the tiles and the pool.
+- **A flat light.** A sample's light is its albedo, so nothing lights or shadows a volume yet, and the fog does not dim it (#714).
+- **One volume a wave.** Where volumes overlap, a wave marches the one that its lanes enter first, and draws nothing of the others (#717). The choice is the wave's, so where it changes from one wave to the next, it can show the blocks of the waves.
+- **No velocities.** A moving volume leaves what temporal AA's clip lets through. Without temporal AA, the march's grain is a fixed pattern.
+- **Always behind some surfaces.** Sorted and additive surfaces are always in front of a volume.
+- **Over the view model.** A volume in front of a view model draws over it, unlike glass. With a nearer `view_model_near`, so does a volume a little behind it (see [Other views and modes](#other-views-and-modes)).
+- **No IDs.** The editor cannot pick a volume in the viewport (#721).
 - **The first mip only.** The copy at half the resolution stays in the blob.
 - **Whole sequences.** A sequence takes a place for each of its frames, so the pool holds every frame of every sequence that is asked for.
 - **Frames of at most 8 MiB**, decompressed. A frame of a 256³ grid with 15% of its bricks occupied is about 2.5 MiB.

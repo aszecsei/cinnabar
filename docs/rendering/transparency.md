@@ -9,16 +9,19 @@ Transparent and additive surfaces draw after the world pass, the background's fo
 | Moment-based | Moments, then transparent, then a composite | Correct at each pixel, also where surfaces pass through each other |
 | Sorted | One draw for each item, over the scene | By each item's middle, so surfaces that pass through each other show one in front |
 | [Sprites](#sprites) | Compute passes that add to the moments and to the transparent pass's sum | As the moment-based surfaces, among which they draw |
+| [Fumes](fumes.md#the-march) | A compute pass after the sprites' moments, which adds to the moments and gives the composite its light | As the moment-based surfaces, with each volume's own transmittance exact |
 
 **Moment-based transparency** (Münstermann, Krumpen, Klein and Peters, *Moment-Based Order-Independent Transparency*, 2018) uses four power moments:
 
 1. **The moments pass** draws the moment-based items, with additive blending. At each pixel, it adds up the optical depth of every surface, b0 = Σ −ln(1 − α), into an `R32_Float` target (`MOMENTS_ZEROTH_FORMAT`). It also adds up b0 · (z, z², z³, z⁴) into an `RGBA32_Float` target (`MOMENTS_FORMAT`). z is the view depth on a log scale from the near plane to `MOMENTS_FAR` (500 m), mapped to [−1, 1] (`moments.hlsli`).
    In an [orthographic view](frame.md#orthographic-views), the warped depth is even from the near plane to the far plane, and the sorted items sort by their depth along the view.
 2. **The transparent pass** draws the same items again. Each surface shades with the forward template, then reconstructs the transmittance T in front of it from the moments (`transmittance_at`). The moments are biased toward an even spread by `MOMENT_BIAS` (5·10⁻⁷), and a surface takes `MOMENT_OVERESTIMATION` (0.25) of its own optical depth. The pass adds `(color · α · T, α · T)` into an `RGBA16_Float` target (`ACCUMULATED_FORMAT`).
-3. **The composite** (`transparency_composite.hlsl`) is a compute pass. It writes `scene · e^−b0 + (1 − e^−b0) · accumulated.rgb / accumulated.a` into the scene, where b0 is not about 0.
+3. **The composite** (`transparency_composite.hlsl`) is a compute pass. It writes `scene · e^−b0 + (1 − e^−b0) · sum.rgb / sum.a` into the scene, where b0 is not about 0. `sum` is `accumulated`, plus the fumes' `fume light` in a frame with fumes (see [Fumes: The composite](fumes.md#the-composite)).
+
+Between the moments pass and the transparent pass, the sprites add their optical depth to the moments (see [Sprites](#sprites)), and then the fumes' march adds its volumes' (see [Fumes: The march](fumes.md#the-march)). A frame with sprites or fumes and no moment-based surfaces runs the moments pass and the transparent pass with no draws, to clear their targets.
 
 - **The moments are 32-bit.** With 16 bits, four power moments need the paper's quantization to stay stable.
-- **Without the composite's pipeline**, the moment-based items draw nothing.
+- **Without the composite's pipeline**, the moment-based items, the sprites and the fumes draw nothing.
 
 **Sorted draws:**
 - Each sorted item is a bin of its own, after the opaque bins and moment-based transparency's (`Bin_Group`, `sort_bins`). The bins are ordered back to front by the squared distance of each item's bounding sphere's middle from the camera. Each bin is one indirect draw, so the draws keep that order.
@@ -39,7 +42,7 @@ Transparent and additive surfaces draw after the world pass, the background's fo
 - So the editor picks glass, and its tools and tested debug lines see it. Temporal AA and the exposure have already run, so the scene looks as the game's does.
 - In a game without an editor, tested debug lines draw over transparent surfaces.
 
-**The overdraw view.** The `Transparent_Overdraw` debug view counts the transparent layers at each pixel, sorted ones and sprites included: the moments pass, and the sprites' moments pass, add 1 for each layer in place of its optical depth. It shows them as heat colors from 1 to 8. Additive surfaces have no moments, so the view leaves them out.
+**The overdraw view.** The `Transparent_Overdraw` debug view counts the transparent layers at each pixel, sorted ones, sprites and fumes included: the moments pass, the sprites' moments pass and the fumes' march add 1 for each layer in place of its optical depth. A fume counts where the pixel's ray finds density in it. The view shows the layers as heat colors from 1 to 8. Additive surfaces have no moments, so the view leaves them out.
 
 **Limits:**
 - Transparent surfaces have no velocities, so temporal AA moves their pixels with the camera, and a moving transparent surface leaves a short trail. FSR takes the moments' coverage as its masks, so moment-based surfaces and sprites do not trail under it, but sorted and additive ones do (see [FSR](anti-aliasing.md#fsr)).
@@ -78,4 +81,4 @@ The composite then draws the sprites with the moment-based surfaces. The moments
 - **Sprites draw only in the camera's view**, not the view model's. They cast no shadows and have no velocities or IDs, as other transparent surfaces have none. A light with a channel of the shadow mask has no shadow maps, so it does not shadow them.
 - **Only squares that face the camera** are sprites. Shapes that turn away from it draw as meshes, with billboard materials (see [Billboards](gpu-scene.md#billboards)) and moment-based transparency.
 
-The glass scene, which F7 cycles to, has a `Particle_System` beside the moment-based glass, whose smoke drifts through the glass (see [Particles](particles.md#particles)).
+The glass scene, which F7 cycles to, has a `Particle_System` beside the moment-based glass, whose smoke drifts through the glass (see [Particles](particles.md#particles)), and a `Fume_Renderer` whose puff of smoke the glass and the particles' smoke pass through (see [Fumes](fumes.md#the-march)). So one view holds glass, sprites and a volume.

@@ -6,7 +6,8 @@ import "cinnabar:core/gpu"
 // test their depth and write none. A Transparent material draws with moment-based order-independent transparency by
 // default: a pass adds up each pixel's optical depth and its moments, a second shades each surface dimmed by the
 // transmittance in front of it that the moments give and adds them up, and a compute pass composites the sum over the
-// scene. Compute sprites add to both sums at each pixel (see sprites.odin), so they draw among those surfaces. A sorted
+// scene. Compute sprites add to both sums at each pixel (see sprites.odin), so they draw among those surfaces, and so
+// does the fumes' march, which adds to the moments and gives the composite its light (see fumes.odin). A sorted
 // material, and an additive one, draws back to front over the scene, an item at a time. The editor gets the IDs and the
 // depth of the surfaces wherever they show, after post-processing.
 
@@ -45,15 +46,16 @@ Composite_Push :: struct {
 	moments_zeroth: u32,
 	accumulated:    u32,
 	scene:          u32,
-	padding:        u32,
+	fume_light:     u32,
 	size:           [2]u32,
 }
 
-// Composite_Frame is the composite pass's textures, in frame memory.
+// Composite_Frame is the composite pass's textures, in frame memory: fume_light is the march's, 0 without fumes.
 @(private = "file")
 Composite_Frame :: struct {
 	frame:       ^Frame,
 	accumulated: Texture,
+	fume_light:  Texture,
 	scene:       Texture,
 }
 
@@ -72,22 +74,26 @@ has_transparency :: proc(f: ^Frame) -> bool {
 }
 
 // add_transparency_passes adds the transparent surfaces' passes after the world pass: moment-based transparency's
-// moments, its transparent pass and its composite, with the sprites' passes after the first two, then the sorted draws
-// over the result. Without the composite's pipeline, moment-based transparency and the sprites draw nothing. In the
-// overdraw debug view, the moments pass counts every transparent layer, the sorted ones and the sprites too, and nothing
-// else draws.
+// moments, its transparent pass and its composite, with the sprites' passes after the first two and the fumes' march
+// after the sprites' moments, then the sorted draws over the result. A frame with sprites or fumes and no moment-based
+// surfaces runs the moments pass and the transparent pass with no draws, to clear their targets. Without the
+// composite's pipeline, moment-based transparency, the sprites and the fumes draw nothing. In the overdraw debug view,
+// the moments pass counts every transparent layer, the sorted ones, the sprites and the fumes too, and nothing else
+// draws.
 @(private)
 add_transparency_passes :: proc(f: ^Frame) {
 	r := f.renderer
 	g := f.graph
 	overdraw := f.debug_view == .Transparent_Overdraw
 	sprites := has_sprites(f)
+	fumes := has_fumes(f)
 	moments :=
-		(has_group(f, .Moments) || sprites) &&
+		(has_group(f, .Moments) || sprites || fumes) &&
 		pipeline_ready(r.platform, &r.transparency_composite)
 	if overdraw {
-		moments = has_transparency(f) || sprites
+		moments = has_transparency(f) || sprites || fumes
 	}
+	fume_light: Texture
 	if moments {
 		f.moments_zeroth = create_texture(
 			g,
@@ -111,6 +117,9 @@ add_transparency_passes :: proc(f: ^Frame) {
 			add_sprite_bin_passes(f)
 			add_sprite_moments_pass(f)
 		}
+		if fumes {
+			fume_light = add_fume_march_pass(f, overdraw)
+		}
 	}
 	if overdraw {
 		return
@@ -123,6 +132,7 @@ add_transparency_passes :: proc(f: ^Frame) {
 				g,
 				{size = f.size, format = ACCUMULATED_FORMAT, label = "transparent light"},
 			),
+			fume_light  = fume_light,
 			scene       = f.scene,
 		}
 		p := add_render_pass(g, "transparent", proc(ctx: ^Pass_Context) {
@@ -143,6 +153,9 @@ add_transparency_passes :: proc(f: ^Frame) {
 		p = add_compute_pass(g, "transparency composite", run_composite, cf)
 		read(g, p, f.moments_zeroth)
 		read(g, p, cf.accumulated)
+		if cf.fume_light != 0 {
+			read(g, p, cf.fume_light)
+		}
 		write(g, p, f.scene)
 	}
 	if has_group(f, .Sorted) {
@@ -234,6 +247,9 @@ run_composite :: proc(ctx: ^Pass_Context) {
 		accumulated    = gpu.read_index(gpu_texture(g, cf.accumulated)),
 		scene          = gpu.write_index(gpu_texture(g, cf.scene)),
 		size           = f.size,
+	}
+	if cf.fume_light != 0 {
+		push.fume_light = gpu.read_index(gpu_texture(g, cf.fume_light))
 	}
 	gpu.cmd_set_pipeline(ctx.cb, f.renderer.transparency_composite.pipeline)
 	gpu.cmd_push_constants(ctx.cb, &push)

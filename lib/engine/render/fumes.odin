@@ -20,7 +20,11 @@ import "cinnabar:engine/ecs"
 // sparse bricks, at its entity's Transform. Each renderer has a slot, keyed by its entity, whose clock chooses the frame
 // that it shows. The frames of the sequences that the renderers ask for take ranges of one pool, which a pass copies
 // them into from their blobs. Each view writes a record for each renderer that it draws, relative to its camera, and
-// sets the record's bit in the screen tiles that the shown frame's box covers, for the march to read.
+// sets the record's bit in the screen tiles that the shown frame's box covers. Between the moments pass and the
+// transparent pass, a compute pass marches each pixel's ray through a volume of its tile, adds the volume's optical depth
+// and moments to the moments, and gives its light to the transparency composite (see docs/rendering/fumes.md#the-march).
+
+FUME_MARCH_SHADER :: #load("../content/shaders/fume_march.hlsl.meta", string)
 
 // The most renderers that play at once, which is also the most sequences that they ask for.
 MAX_FUMES :: 256
@@ -43,9 +47,23 @@ MAX_FUME_DELTA :: 0.1
 @(private = "file")
 MAX_FUME_SECONDS :: 1e12
 
+// Fume_Params are the march's: its step, in voxels of the volume, and the most steps that a ray takes, which the step
+// grows past for a longer ray.
+Fume_Params :: struct {
+	step:  f32,
+	steps: u32,
+}
+
+// The one level of the march until the quality chooses it.
+FUME_PARAMS :: Fume_Params {
+	step  = 1,
+	steps = 128,
+}
+
 // Fumes is the fume renderers' state between frames, in the Renderer: their slots, the sequences that they ask for,
-// and the pool that holds the sequences' frames.
+// the pool that holds the sequences' frames, and the march's pipeline.
 Fumes :: struct {
+	march:       Shader_Pipeline,
 	// A registration, made again in renderer_reload.
 	renderers:   Extractor,
 	// The pool, made when a sequence first takes a place in it, and its free ranges, in FUME_POOL_ALIGN units.
@@ -269,6 +287,7 @@ Fume_Copy :: struct {
 }
 
 fumes_init :: proc(fs: ^Fumes, platform: ^core.Platform_API, w: ^ecs.World) {
+	fs.march = shader_pipeline(FUME_MARCH_SHADER)
 	fs.free = make([dynamic]Pool_Range, platform.heap_allocator)
 	fumes_register(fs, w)
 }
@@ -288,8 +307,20 @@ fumes_destroy :: proc(fs: ^Fumes, platform: ^core.Platform_API, assets: ^asset.A
 	if fs.pool != {} {
 		platform.gpu_destroy_buffer(fs.pool)
 	}
+	destroy_shader_pipeline(&fs.march, platform)
 	delete(fs.free)
 	fs^ = {}
+}
+
+@(private)
+sync_fume_pipelines :: proc(r: ^Renderer, force: bool) {
+	sync_compute_pipeline(
+		&r.fumes.march,
+		r.platform,
+		r.residency.assets,
+		{label = "fume march"},
+		force,
+	)
 }
 
 // begin_fumes steps the renderers' clocks and asks for their sequences, in the frame's own view, after begin_clouds and
@@ -1269,4 +1300,140 @@ fume_box_corners :: proc(center, half: [3]f32, rotation: quaternion128) -> (corn
 fume_box_distance :: proc(center, half: [3]f32, rotation: quaternion128) -> f32 {
 	local := linalg.quaternion128_mul_vector3(conj(rotation), -center)
 	return linalg.length(local - linalg.clamp(local, -half, half))
+}
+
+// Fume_March_Push matches Fume_March_Push in fume_march.hlsli.
+@(private = "file")
+Fume_March_Push :: struct {
+	depth:          u32,
+	pool:           u32,
+	records:        u32,
+	records_offset: u32,
+	tiles:          u32,
+	tiles_offset:   u32,
+	tile_columns:   u32,
+	noise:          u32,
+	noise_slice:    u32,
+	moments_zeroth: u32,
+	moments:        u32,
+	light:          u32,
+	size:           [2]u32,
+	step:           f32,
+	steps:          u32,
+}
+
+#assert(size_of(Fume_March_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
+
+// Fume_March_Frame is the march's data, in frame memory: the frame, the light that it writes, 0 in the overdraw view,
+// and the blue noise, 0 until it is resident.
+@(private = "file")
+Fume_March_Frame :: struct {
+	frame: ^Frame,
+	light: Texture,
+	noise: gpu.Texture,
+}
+
+// has_fumes is whether the frame marches fumes: its view draws some, and the march's pipeline is compiled.
+@(private)
+has_fumes :: proc(f: ^Frame) -> bool {
+	r := f.renderer
+	return(
+		f.fumes != nil &&
+		f.scene_frame != nil &&
+		len(f.scene_frame.view_constants) > 0 &&
+		pipeline_ready(r.platform, &r.fumes.march) \
+	)
+}
+
+// add_fume_march_pass adds the march of the view's fumes, after the moments pass and the sprites' moments, which it
+// adds the volumes' optical depth and moments to. It gives the texture of their light and coverage, which the composite
+// adds to the transparent pass's, or 0 in the overdraw view, where the march counts the volumes instead. It runs on the
+// graphics queue, which the pool's ranges need, as they are used again at once (see change_fume_sequence).
+@(private)
+add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
+	r := f.renderer
+	g := f.graph
+	m := new(Fume_March_Frame, r.platform.frame_allocator)
+	m^ = {
+		frame = f,
+		noise = blue_noise(r),
+	}
+	if !overdraw {
+		m.light = create_texture(
+			g,
+			{size = f.size, format = ACCUMULATED_FORMAT, label = "fume light"},
+		)
+	}
+	p := add_compute_pass(g, "fume march", run_fume_march, m)
+	read(g, p, f.depth)
+	read(g, p, f.fumes.pool)
+	write(g, p, f.moments_zeroth)
+	write(g, p, f.moments)
+	if m.light != 0 {
+		write(g, p, m.light)
+	}
+	return m.light
+}
+
+@(private = "file")
+run_fume_march :: proc(ctx: ^Pass_Context) {
+	m := (^Fume_March_Frame)(ctx.data)
+	f := m.frame
+	g := ctx.graph
+	draws := f.fumes
+	temporal := f.post != nil && (f.post.temporal || f.post.upscaler != {})
+	push := Fume_March_Push {
+		depth          = gpu.read_index(gpu_texture(g, f.depth)),
+		pool           = gpu.read_index(gpu_buffer(g, draws.pool)),
+		records        = gpu.read_index(draws.records.buffer),
+		records_offset = draws.records.offset,
+		tiles          = gpu.read_index(draws.tiles.buffer),
+		tiles_offset   = draws.tiles.offset,
+		tile_columns   = draws.tile_count.x,
+		moments_zeroth = gpu.write_index(gpu_texture(g, f.moments_zeroth)),
+		moments        = gpu.write_index(gpu_texture(g, f.moments)),
+		size           = f.size,
+		step           = FUME_PARAMS.step,
+		steps          = FUME_PARAMS.steps,
+	}
+	if m.noise != {} {
+		push.noise = gpu.read_index(m.noise)
+		push.noise_slice = temporal ? u32(f.state.frames % BLUE_NOISE_SLICES) : 0
+	}
+	if m.light != 0 {
+		push.light = gpu.write_index(gpu_texture(g, m.light))
+	}
+	gpu.cmd_set_pipeline(ctx.cb, f.renderer.fumes.march.pipeline)
+	gpu.cmd_set_pass_constants(ctx.cb, f.scene_frame.view_constants[VIEW_CAMERA])
+	gpu.cmd_push_constants(ctx.cb, &push)
+	gpu.cmd_dispatch(ctx.cb, groups(f.size, 8))
+}
+
+// Fume_March is what a ray's march has added up: the volumes' own transmittance up to here, their light and coverage,
+// each premultiplied by the transmittance in front of it, and their optical depth and its moments. Matches Fume_March in
+// fume_march.hlsli.
+Fume_March :: struct {
+	own:      f32,
+	light:    [3]f32,
+	coverage: f32,
+	b0:       f32,
+	moments:  [4]f32,
+}
+
+FUME_MARCH_START :: Fume_March {
+	own = 1,
+}
+
+// fume_march_step adds one step of optical depth tau at warped depth z, where others is the transmittance of the other
+// surfaces in front of it and light its light for each unit of its opacity, as fume_march_step in fume_march.hlsli has
+// it. Its weight is the transmittance before it less the transmittance after it, times others.
+fume_march_step :: proc(m: ^Fume_March, tau, z, others: f32, light: [3]f32) {
+	through := math.exp(-tau)
+	weight := (1 - through) * m.own * others
+	m.light += weight * light
+	m.coverage += weight
+	m.b0 += tau
+	z2 := z * z
+	m.moments += [4]f32{z, z2, z2 * z, z2 * z2} * tau
+	m.own *= through
 }

@@ -210,3 +210,79 @@ a_fume_record_maps_the_world_to_its_frames_grid :: proc(t: ^testing.T) {
 	// The march steps by the voxel along the smallest scale, in meters of the world.
 	testing.expect_value(t, record.voxel, 0.125)
 }
+
+// The march's weights add up to its coverage, one minus the volume's own transmittance for the optical depth that it adds
+// to b0, also when it stops behind most of the volume. So the composite gives the scene through the volume plus the
+// volume's light, and with a glass in front, the glass over the volume over the scene, with no error from the moments.
+@(test)
+the_marchs_weights_add_up_to_one_minus_its_transmittance :: proc(t: ^testing.T) {
+	// The composite, as transparency_composite.hlsl has it: the scene dimmed by b0, and the sum's light over its coverage
+	// in the rest.
+	composite :: proc(scene: [3]f32, b0: f32, sum: [4]f32) -> [3]f32 {
+		through := math.exp(-b0)
+		return scene * through + sum.rgb / sum.a * (1 - through)
+	}
+	// A ray's steps, which stop as fume_march.hlsl's do behind FUME_MIN_TRANSMITTANCE of the volume, with the other
+	// surfaces' transmittance in front of every step at others.
+	march :: proc(taus: []f32, others: f32) -> Fume_March {
+		m := FUME_MARCH_START
+		for tau, i in taus {
+			if m.own <= 0.01 {
+				break
+			}
+			fume_march_step(&m, tau, -0.5 + 0.1 * f32(i), others, {0.8, 0.6, 0.4})
+		}
+		return m
+	}
+	near :: proc(a, b: [3]f32) -> bool {
+		return linalg.length(a - b) < 1e-5
+	}
+	scene := [3]f32{0.2, 0.5, 0.9}
+	runs := [][]f32 {
+		// Thin smoke, then dense smoke with a step in a gap, then smoke that the march stops in after two steps.
+		{0.01, 0.02, 0.005},
+		{0.5, 1.5, 0, 2, 0.25},
+		{3, 3, 3, 3},
+	}
+	for taus in runs {
+		alone := march(taus, 1)
+		testing.expectf(
+			t,
+			abs(alone.coverage - (1 - math.exp(-alone.b0))) < 1e-5 &&
+			abs(alone.coverage - (1 - alone.own)) < 1e-5,
+			"%v: a coverage of %v for b0 %v",
+			taus,
+			alone.coverage,
+			alone.b0,
+		)
+		behind := scene * math.exp(-alone.b0) + alone.light
+		testing.expect(
+			t,
+			near(
+				composite(
+					scene,
+					alone.b0,
+					{alone.light.r, alone.light.g, alone.light.b, alone.coverage},
+				),
+				behind,
+			),
+		)
+
+		// A glass of opacity a and color c in front: every step takes its transmittance from the moments, and the glass
+		// adds its light and opacity to the sum, and its optical depth to b0.
+		a, c := f32(0.4), [3]f32{1, 0.1, 0}
+		glass := march(taus, 1 - a)
+		sum := [4]f32 {
+			c.r * a + glass.light.r,
+			c.g * a + glass.light.g,
+			c.b * a + glass.light.b,
+			a + glass.coverage,
+		}
+		testing.expectf(
+			t,
+			near(composite(scene, -math.ln(1 - a) + glass.b0, sum), c * a + (1 - a) * behind),
+			"%v: the glass over the smoke",
+			taus,
+		)
+	}
+}
