@@ -65,6 +65,7 @@ Each layer's README also has an **Overview** of its packages and data flow, and 
 | Add a shading model or material | [Rendering: Materials](rendering/materials.md) and [Content: Materials](content/kinds/materials.md) |
 | Add a renderer setting | [World: Volumes](world/volumes.md) and [Rendering: Frame](rendering/frame.md#settings) |
 | Add water or terrain | [Rendering: Surfaces](rendering/surfaces.md) and [Materials: Vertex displacement](rendering/materials.md#vertex-displacement) |
+| Place smoke, steam or dust from a simulation | [Content: Fumes](content/kinds/fumes.md) for the asset, then [Rendering: Fumes](rendering/fumes.md) for the `Fume_Renderer` |
 | Write a behaviour | [Scripting: Behaviours](scripting/behaviours.md) and [Unity mapping](scripting/api.md#unity-mapping) |
 | Expose a native type or function to scripts | [Scripting: API](scripting/api.md#the-entity-and-component-view) |
 | Add an asset kind | [Content: Identity and cooking](content/identity-and-cooking.md) and [Blobs and loading](content/blobs-and-loading.md) |

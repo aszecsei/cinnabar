@@ -1485,6 +1485,11 @@ Game_Stats :: struct {
 	// The bytes that the reflections keep between frames: the probes' cubes and the screen-space or traced
 	// reflections' histories (see render.reflection_memory).
 	reflection_memory:          u64,
+	// The pool of fume frames: the frames that are resident, the bytes that the sequences' frames take of it, and its
+	// bytes, 0 before a fume renderer asks for a sequence (see docs/rendering/fumes.md#the-pool).
+	fume_frames:                u32,
+	fume_pool_bytes:            u64,
+	fume_pool_capacity:         u64,
 	// The input contexts' pushes, the top first, none while every stack is the default alone.
 	input_contexts:             []Input_Context_Stats,
 	// The pushes and claims that the camera stacks hold (see docs/world/cameras.md#stacks).

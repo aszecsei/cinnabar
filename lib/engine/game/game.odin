@@ -320,6 +320,8 @@ register_scripts :: proc(r: ^script.Runtime) {
 	ai.register_scripts(r, &g.ai)
 	sprite.register_scripts(r, &g.sprites)
 	script.expose(r, render.Tint, render.DEFAULT_TINT)
+	// A fume's asset is hidden, as every asset field is: a script spawns a prefab that has one.
+	script.expose(r, render.Fume_Renderer, render.DEFAULT_FUME_RENDERER)
 	ui.register_scripts(r, &g.ui)
 	camera.register_scripts(r, &g.views, &g.renderer)
 	define_scene_bindings(r)

@@ -25,6 +25,7 @@ public static class EntityIcons
         ("Agent", "decision"),
         ("Character", "character"),
         ("Particle_System", "effect"),
+        ("Fume_Renderer", "fume"),
         ("Audio_Source", "audio"),
         ("Sprite_Renderer", "sprite-sheet"),
         ("Mesh_Renderer", "mesh"),

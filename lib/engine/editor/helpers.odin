@@ -32,6 +32,9 @@ VOLUME_COLOR :: [4]f32{0.3, 0.8, 1, 1}
 // A mesh cutter's volume, red as what it removes.
 @(private = "file")
 CUTTER_COLOR :: [4]f32{1, 0.35, 0.3, 1}
+// A fume renderer's box, the pale grey of smoke.
+@(private = "file")
+FUME_COLOR :: [4]f32{0.85, 0.85, 0.8, 1}
 // A cutter's mesh with more triangles than this draws its bounds: its edges would be too many lines.
 @(private = "file")
 CUTTER_MESH_TRIANGLES :: 1024
@@ -386,6 +389,15 @@ draw_entity_helpers :: proc(
 	}
 	if c := ecs.get(w, entity, cut.Mesh_Cutter); c != nil {
 		draw_cutter(e, d, c^, pose, selected ? CUTTER_COLOR : UNSELECTED)
+	}
+	// The box of every frame of its sequence, once the renderer has loaded the fume.
+	if fume := ecs.get(w, entity, render.Fume_Renderer); fume != nil && e.assets != nil {
+		if h, loaded := asset.find(e.assets, fume.fume); loaded {
+			data, _ := asset.data(e.assets, h)
+			if center, half, ok := render.fume_box(data, pose); ok {
+				debug.box(d, center, half, pose.rotation, selected ? FUME_COLOR : UNSELECTED)
+			}
+		}
 	}
 	if p := ecs.get(w, entity, render.Reflection_Probe); p != nil {
 		// As the renderer takes them (see render.reflection_probe_records): the fade is inside the influence box.

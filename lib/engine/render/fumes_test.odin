@@ -1,0 +1,147 @@
+package render
+
+import "core:math"
+import "core:testing"
+
+import format "cinnabar:engine/asset/format"
+
+// A sequence of 4 frames at 2 frames a second, so each frame shows for half a second and the sequence lasts 2.
+@(test)
+a_sequence_shows_the_frame_of_its_time_by_its_end_rule :: proc(t: ^testing.T) {
+	Case :: struct {
+		end:     format.Fume_End,
+		seconds: f64,
+		frame:   u32,
+		shown:   bool,
+	}
+	cases := []Case {
+		{.Loop, 0, 0, true},
+		{.Loop, 0.49, 0, true},
+		{.Loop, 0.5, 1, true},
+		{.Loop, 1.99, 3, true},
+		{.Loop, 2, 0, true},
+		{.Loop, 5.25, 2, true},
+		{.Hold, 1.5, 3, true},
+		{.Hold, 100, 3, true},
+		{.Clear, 1.99, 3, true},
+		{.Clear, 2, 0, false},
+		// A time before the start, or that is not a number, is the start.
+		{.Loop, -3, 0, true},
+		{.Clear, math.nan_f64(), 0, true},
+	}
+	for c in cases {
+		frame, shown := fume_frame_at(c.seconds, 2, 4, c.end)
+		testing.expectf(
+			t,
+			frame == c.frame && shown == c.shown,
+			"%v at %v s: frame %d (%v), not %d (%v)",
+			c.end,
+			c.seconds,
+			frame,
+			shown,
+			c.frame,
+			c.shown,
+		)
+	}
+}
+
+@(test)
+a_fumes_clock_steps_in_play_and_for_a_selected_renderer_in_edit :: proc(t: ^testing.T) {
+	// In Edit the world's time is 0: only the renderer that the editor plays steps, by the host's time. In Play every
+	// renderer steps by the world's.
+	testing.expect_value(t, fume_step_delta(0, 0.016, false), 0)
+	testing.expect_value(t, fume_step_delta(0, 0.016, true), 0.016)
+	testing.expect_value(t, fume_step_delta(0.02, 0.016, false), 0.02)
+	testing.expect_value(t, fume_step_delta(0.02, 0.016, true), 0.02)
+
+	guid := format.Guid {
+		0 = 7,
+	}
+	renderer := Fume_Renderer {
+		fume       = guid,
+		time       = 0.25,
+		rate_scale = 2,
+	}
+	slot: Fume_Slot
+	// A sequence of 2 seconds that loops: it shows its time plus what it played, at twice the rate.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 1, 2, .Loop, 0), 0.25)
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 1, 2, .Loop, 0.5), 1.25)
+	// It keeps its time within a turn.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 1, 2, .Loop, 0.5), 0.25)
+	testing.expect_value(t, slot.played, 0)
+	step_fume_slot(&slot, renderer, 1, 2, .Loop, 0.25)
+	// A new version of the blob, or a new time, starts it again.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0), 0.25)
+	step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25)
+	renderer.time = 1
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0), 1)
+	// Paused, it shows its time, and plays from it again.
+	step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25)
+	renderer.paused = true
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25), 1)
+	renderer.paused = false
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25), 1.5)
+	// A sequence that ends stops counting at its end, and a rate scale of 0 is 1.
+	renderer.rate_scale = 0
+	renderer.time = 0
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Clear, 5), 2)
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Clear, 5), 2)
+}
+
+@(test)
+a_box_sets_the_tiles_that_it_covers :: proc(t: ^testing.T) {
+	// A view of 256 x 128 pixels, 8 x 4 tiles, along +z with a field of view of 90 degrees.
+	view := View {
+		rotation   = 1,
+		projection = Perspective{math.PI / 2, 0.05},
+	}
+	size := [2]u32{256, 128}
+	view_projection := view_projection(view, 2)
+	projection := projection_constants(view, 2)
+	box :: proc(center: [3]f32) -> (corners: [8][3]f32) {
+		for &c, i in corners {
+			c = center + {(i & 1) != 0 ? 1 : -1, (i & 2) != 0 ? 1 : -1, (i & 4) != 0 ? 1 : -1}
+		}
+		return
+	}
+	tiles :: proc(
+		view_projection: matrix[4, 4]f32,
+		projection: View_Projection,
+		size: [2]u32,
+		center: [3]f32,
+	) -> Fume_Tiles {
+		return fume_box_tiles(view_projection, 1, projection, size, box(center))
+	}
+	// A box of 2 m at 10 m covers the pixels from about 121 to 135 across and 57 to 71 down, and a pixel more.
+	testing.expect_value(
+		t,
+		tiles(view_projection, projection, size, {0, 0, 10}),
+		Fume_Tiles(Fume_Tile_Rect{{3, 1}, {4, 2}}),
+	)
+	// Across the near plane, every tile; behind it, or to a side of the view, none.
+	testing.expect_value(
+		t,
+		tiles(view_projection, projection, size, {0, 0, 0.5}),
+		Fume_Tiles(Fume_Every_Tile{}),
+	)
+	testing.expect(t, tiles(view_projection, projection, size, {0, 0, -5}) == nil)
+	testing.expect(t, tiles(view_projection, projection, size, {100, 0, 10}) == nil)
+
+	// Record 33's bit is the second of its tiles' second words.
+	bits := make([]u32, 8 * 4 * FUME_TILE_WORDS, context.temp_allocator)
+	set_fume_tile_bits(bits, {8, 4}, Fume_Tile_Rect{{3, 1}, {4, 2}}, 33)
+	set := 0
+	for word, i in bits {
+		if word != 0 {
+			set += 1
+			tile := u32(i / FUME_TILE_WORDS)
+			testing.expect(t, i % FUME_TILE_WORDS == 1 && word == 2)
+			testing.expect(t, tile % 8 >= 3 && tile % 8 <= 4 && tile / 8 >= 1 && tile / 8 <= 2)
+		}
+	}
+	testing.expect_value(t, set, 4)
+	set_fume_tile_bits(bits, {8, 4}, Fume_Every_Tile{}, 0)
+	for i := 0; i < len(bits); i += FUME_TILE_WORDS {
+		testing.expect(t, bits[i] & 1 == 1)
+	}
+}

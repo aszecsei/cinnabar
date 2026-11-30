@@ -1,12 +1,15 @@
 package editor
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
+import "core:os"
 import "core:testing"
 
 import "cinnabar:core"
 import "cinnabar:engine/ai"
+import "cinnabar:engine/asset"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/cut"
 import "cinnabar:engine/debug"
@@ -191,6 +194,55 @@ a_reflection_probe_draws_its_boxes :: proc(t: ^testing.T) {
 	testing.expect_value(t, line_count(f), 0)
 	append(&f.editor.session.view.selection, probe)
 	testing.expect_value(t, line_count(f), 36)
+}
+
+// A fume renderer draws the box of its sequence's every frame, once the renderer has loaded its fume.
+@(test)
+a_fume_renderer_draws_its_sequences_box :: proc(t: ^testing.T) {
+	when !debug.DEBUG_DRAW {
+		return
+	}
+	f := helper_setup(t)
+	defer helper_teardown(f)
+	dir, err := os.make_directory_temp("", "helpers_test_*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	f.platform.asset_allocator = runtime.heap_allocator()
+	f.platform.file_read, f.platform.file_modified = core.file_read, core.file_modified
+	assets: asset.Assets
+	asset.init(&assets, &f.platform, asset.loose_cache(dir))
+	defer asset.destroy(&assets)
+	f.editor.assets = &assets
+	defer f.editor.assets = nil
+
+	guid := format.Guid {
+		0 = 0x46,
+	}
+	blob := format.fume_write(
+		{
+			guid = guid,
+			key = 1,
+			frame_count = 1,
+			mip_count = 1,
+			rate = 30,
+			voxel = 0.1,
+			bounds_min = {-1, 0, -1},
+			bounds_max = {1, 2, 1},
+			frames = {{}},
+			source_path = "game/fumes/test.fume",
+		},
+		context.temp_allocator,
+	)
+	buffer: [32]u8
+	path := fmt.tprintf("%s/%s.blob", dir, format.guid_format(guid, &buffer))
+	testing.expect(t, os.write_entire_file(path, blob) == nil)
+	spawn_with(f, render.Fume_Renderer{fume = guid})
+	f.editor.session.view.viewports[0].settings.helpers = .All
+	testing.expect_value(t, line_count(f), 0)
+	h, loaded := asset.load(&assets, guid)
+	testing.expect(t, loaded)
+	defer asset.unload(&assets, h)
+	testing.expect_value(t, line_count(f), 12)
 }
 
 @(test)

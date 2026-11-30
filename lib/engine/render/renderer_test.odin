@@ -2,10 +2,12 @@ package render
 
 import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:log"
 import "core:math"
 import "core:math/bits"
 import "core:math/linalg"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -18,6 +20,7 @@ import "cinnabar:core"
 import "cinnabar:core/gpu"
 import null "cinnabar:core/gpu/null"
 import "cinnabar:core/jobs"
+import "cinnabar:core/lz4"
 import "cinnabar:engine/asset"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/debug"
@@ -1439,6 +1442,8 @@ View_Record :: struct {
 	draw_only:                                           bool,
 	// The frame had particles to step and a valid history of last frame's depth for their collisions.
 	collides:                                            bool,
+	// The fume renderers that the view drew.
+	fumes:                                               int,
 }
 
 // RECORD_HOOKS record into the View_Record that is their data.
@@ -1451,6 +1456,7 @@ RECORD_HOOKS :: Frame_Hooks {
 			f.view.position, f.size, f.output_size, f.extra
 		rec.origin, rec.target_size = f.origin, f.target_size
 		rec.collides = f.particles != nil && !f.particles.draw_only && f.particles.history.valid
+		rec.fumes = f.fumes != nil ? f.fumes.count : 0
 	},
 	after_prepass = proc(f: ^Frame) {
 		(^View_Record)(f.data).after_prepass += 1
@@ -2571,6 +2577,217 @@ particles_step_once_a_frame_and_every_view_draws_them :: proc(t: ^testing.T) {
 		record_a.passes["particle history"] == 1 && record_b.passes["particle history"] == 0,
 	)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// write_test_fume writes a fume of one frame to the rig's cache: a group whose bricks 0 and 2 have density, a meter
+// across and half a meter deep. A broken fume's checksum is not its block's. It gives the frame's decompressed size.
+@(private = "file")
+write_test_fume :: proc(t: ^testing.T, rig: ^Rig, guid: format.Guid, broken: bool) -> u32 {
+	record := format.Fume_Frame {
+		brick_count = 2,
+		extent      = {1, 1, 1},
+		bounds_max  = {1, 1, 0.5},
+	}
+	l := format.fume_frame_layout(record.extent, record.brick_count)
+	record.size = u32(l.size)
+	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
+	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
+	block := make([]byte, l.size, context.temp_allocator)
+	group := format.Fume_Group{0b101, 0}
+	mem.copy(&block[l.groups], &group, size_of(group))
+	block[l.bricks + format.FUME_BRICK_BYTES] = 0xf0
+	ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
+	mem.copy(&block[l.ranges], &ranges, size_of(ranges))
+	compressed := lz4.compress(block, make([]byte, lz4.bound(len(block)), context.temp_allocator))
+	testing.expect(t, compressed != nil)
+	record.checksum = hash.fnv32a(compressed) + (broken ? 1 : 0)
+	blob := format.fume_write(
+		{
+			guid = guid,
+			key = 1,
+			frame_count = 1,
+			mip_count = 1,
+			rate = 30,
+			voxel = 0.0625,
+			density_max = 1,
+			extinction = 8,
+			albedo = 0.8,
+			bounds_min = record.bounds_min,
+			bounds_max = record.bounds_max,
+			frames = {{record, compressed}},
+			source_path = "game/fumes/test.fume",
+		},
+		context.temp_allocator,
+	)
+	buffer: [32]u8
+	testing.expect(
+		t,
+		os.write_entire_file(
+			fmt.tprintf("%s/%s.blob", rig.dir, format.guid_format(guid, &buffer)),
+			blob,
+		) ==
+		nil,
+	)
+	return record.size
+}
+
+// fume_sequence_count is how many sequences the renderers ask for.
+@(private = "file")
+fume_sequence_count :: proc(r: ^Renderer) -> (count: int) {
+	for entry in r.fumes.sequences {
+		count += int(entry != nil)
+	}
+	return
+}
+
+// Two renderers of one fume share one sequence, whose frame the first frame copies into the pool and every view of the
+// next frame draws. When the last renderer goes, so do the sequence's ranges and its asset. A frame whose block is not
+// the one that its table names refuses its sequence, which is logged once.
+@(test)
+a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: proc(
+	t: ^testing.T,
+) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x01,
+	}
+	size := write_test_fume(t, rig, guid, false)
+	renderers: [2]ecs.Entity
+	for &e, i in renderers {
+		e = ecs.spawn(rig.w)
+		ecs.add(
+			rig.w,
+			e,
+			ecs.Transform {
+				position = ecs.position_offset({}, {f32(i) - 0.5, 0, 5}),
+				rotation = 1,
+				scale = 1,
+			},
+		)
+		ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	}
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	extras := [1]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	platform.gpu_submit = logging_submit
+	defer platform.gpu_submit = null.submit
+	defer {
+		delete(draw_log.drawn)
+		draw_log = {}
+	}
+
+	// A frame that does not execute leaves the frame to copy again; one that does makes it resident, and it draws from
+	// the next.
+	draw_log.fail_next = true
+	testing.expect(t, !draw_frame(r, rig.w, desc))
+	testing.expect_value(
+		t,
+		fume_stats(r),
+		Fume_Stats{frames = 0, bytes = u64(size + 15) / 16 * 16, capacity = FUME_POOL_BYTES},
+	)
+	forget_problems(rig)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_sequence_count(r), 1)
+	testing.expect_value(
+		t,
+		fume_stats(r),
+		Fume_Stats{frames = 1, bytes = u64(size + 15) / 16 * 16, capacity = FUME_POOL_BYTES},
+	)
+	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.passes["fume copy"] == 0 && record_b.passes["fume copy"] == 0)
+	testing.expect_value(t, record_a.fumes, 2)
+	testing.expect_value(t, record_b.fumes, 2)
+
+	// With one renderer gone, the other keeps the sequence; with both, it goes.
+	ecs.despawn(rig.w, renderers[0])
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_sequence_count(r), 1)
+	testing.expect_value(t, record_a.fumes, 1)
+	ecs.despawn(rig.w, renderers[1])
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_sequence_count(r), 0)
+	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = FUME_POOL_BYTES})
+	_, loaded := asset.find(&rig.assets, guid)
+	testing.expect(t, !loaded, "the sequence kept its asset")
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+
+	// A broken frame refuses its sequence once, and draws nothing. Only a new version of its blob tries it again, not
+	// another sequence that gives back its ranges.
+	broken := format.Guid {
+		0  = 0x46,
+		15 = 0x02,
+	}
+	write_test_fume(t, rig, broken, true)
+	pose := ecs.Transform {
+		position = ecs.position_offset({}, {0, 0, 5}),
+		rotation = 1,
+		scale    = 1,
+	}
+	e := ecs.spawn(rig.w)
+	ecs.add(rig.w, e, pose)
+	ecs.add(rig.w, e, Fume_Renderer{fume = broken})
+	for _ in 0 ..< 3 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+		testing.expect_value(t, record_a.fumes, 0)
+	}
+	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = FUME_POOL_BYTES})
+	other := ecs.spawn(rig.w)
+	ecs.add(rig.w, other, pose)
+	ecs.add(rig.w, other, Fume_Renderer{fume = guid})
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect_value(t, record_a.fumes, 1)
+	ecs.despawn(rig.w, other)
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expectf(
+		t,
+		len(rig.record.problems) == 1 &&
+		strings.contains(
+			rig.record.problems[0],
+			"game/fumes/test.fume has a frame, 0, that is not",
+		),
+		"problems: %v",
+		rig.record.problems,
+	)
+	forget_problems(rig)
 }
 
 // With more probes than slots and two cameras far apart, the probes rank by the nearest of the views: each camera keeps

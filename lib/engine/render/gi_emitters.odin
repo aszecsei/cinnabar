@@ -162,7 +162,7 @@ Emitter_Scan :: struct {
 	count:  int,
 }
 
-// Pool_Range is a free range of the radiance pool's cells.
+// Pool_Range is a range of a pool's units: the radiance pool's cells, or the fume pool's 16 bytes (see fumes.odin).
 Pool_Range :: struct {
 	first: u32,
 	count: u32,
@@ -297,7 +297,7 @@ ensure_emitter_storage :: proc(e: ^Gi_Emitters, platform: ^core.Platform_API) ->
 	return true
 }
 
-// pool_allocate takes a range of count cells, the first that fits, or false.
+// pool_allocate takes a range of count units from a pool's free ranges, the first that fits, or false.
 pool_allocate :: proc(free: ^[dynamic]Pool_Range, count: u32) -> (first: u32, ok: bool) {
 	for &r, i in free {
 		if r.count >= count {

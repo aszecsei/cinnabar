@@ -128,6 +128,8 @@ Renderer :: struct {
 	stats_view:             ^View_State,
 	// The particle systems' pool and state (see docs/rendering/particles.md#particles).
 	particles:              Particles,
+	// The fume renderers' slots, their sequences and the pool of their frames (see docs/rendering/fumes.md#fumes).
+	fumes:                  Fumes,
 	// The reflection probes' cubes, slots and capture (see reflection_probes.odin).
 	reflection_probes:      Reflection_Probes,
 	// What the device can do, and the quality that the frames have unless Frame_Desc.quality replaces it (see
@@ -218,7 +220,8 @@ Frame_Desc :: struct {
 	// The time that the particles step this frame, in seconds: the game's simulation time, which is 0 while the editor
 	// is in Edit or paused (see docs/rendering/particles.md#time).
 	delta:           f32,
-	// The Particle_Systems that step by the host's time while delta is 0: those that the editor plays, its selection.
+	// The Particle_Systems, Sprite_Renderers and Fume_Renderers that step by the host's time while delta is 0: those that
+	// the editor plays, its selection.
 	playing:         []ecs.Entity,
 	// The pose of each skinned entity this frame, by entity (see Skin_Pose and docs/rendering/gpu-scene.md#skinned-meshes).
 	// A Mesh_Renderer with no pose here, or whose mesh has no skin stream, draws at rest.
@@ -411,6 +414,8 @@ Frame :: struct {
 	wants_sheet_sprites:      bool,
 	// nil without particles to step.
 	particles:                ^Particle_Frame,
+	// nil without fumes that the view draws (see docs/rendering/fumes.md#records-and-tiles).
+	fumes:                    ^Fume_Draws,
 	// Zero without a UI hook, and without debug lines or a debug hook.
 	ui:                       Texture,
 	debug:                    Texture,
@@ -511,11 +516,13 @@ Output_Push :: struct {
 }
 
 // World_Frame is what the views of a frame share while it is drawn, in the memory of draw_frame: where each view looks
-// from, which the reflection probes rank by, and the particles that the frame's own view stepped, which the others draw.
+// from, which the reflection probes rank by, and the particles that the frame's own view stepped and the fumes that it
+// shows, which the others draw.
 @(private)
 World_Frame :: struct {
 	cameras:   []ecs.World_Position,
 	particles: Particle_Share,
+	fumes:     []Fume_Shown,
 }
 
 #assert(size_of(Debug_Push) <= 128 && size_of(Output_Push) <= 128)
@@ -563,6 +570,7 @@ renderer_init :: proc(
 	sprites_init(&r.sprites)
 	sheet_sprites_init(&r.sheet_sprites, platform, w)
 	particles_init(&r.particles, w)
+	fumes_init(&r.fumes, platform, w)
 	reflection_probes_init(&r.reflection_probes, r, w)
 	post_init(&r.post, platform)
 	view_state_init(&r.view, r)
@@ -596,6 +604,7 @@ renderer_reload :: proc(r: ^Renderer, platform: ^core.Platform_API, w: ^ecs.Worl
 	volume.register(&r.volumes, w)
 	lights_register(&r.lights, w)
 	particles_register(&r.particles, w)
+	fumes_register(&r.fumes, w)
 	sheet_sprites_register(&r.sheet_sprites, w)
 	reflection_probes_register(&r.reflection_probes, w)
 	// The effects' procedures were in the old code, so the game registers them again.
@@ -627,6 +636,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	sheet_sprites_destroy(&r.sheet_sprites, r.platform, r.residency.assets)
 	view_state_destroy(&r.view, r)
 	particles_destroy(&r.particles, r.platform)
+	fumes_destroy(&r.fumes, r.platform, r.residency.assets)
 	reflection_probes_destroy(&r.reflection_probes, r)
 	post_destroy(&r.post, r.platform)
 	for &p in r.output_pipelines {
@@ -894,6 +904,12 @@ draw_view :: proc(
 	// casts their shadow.
 	ambient := begin_sky(f, settings.sky)
 	begin_clouds(f, settings.clouds, settings.sky, ambient)
+	// The fumes' records come before the lights are uploaded, so the lights that cast their shadows can be flagged.
+	if extra {
+		begin_fumes_draw(f)
+	} else {
+		begin_fumes(f, w, desc.delta, desc.hidden, desc.playing)
+	}
 	begin_sky_cube(f, settings.sky, settings.reflections.level, ambient)
 	begin_reflection_probes(f, w, desc.hidden, settings.reflections, ambient)
 	assign_shadows(f)

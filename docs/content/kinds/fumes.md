@@ -1,6 +1,6 @@
 # Fumes
 
-Fumes are `.fume` text files in the content roots. A fume is a sequence of frames of density, such as smoke, steam or dust simulated in EmberGen or Houdini, with how it plays and how it looks. The cooker packs each frame into sparse bricks of 4-bit density. A `Fume_Renderer` will place a fume in the world; until it comes, nothing draws one. The design follows IO Interactive's Smolder (SIGGRAPH 2026), with the differences in [Where it differs from Smolder](#where-it-differs-from-smolder).
+Fumes are `.fume` text files in the content roots. A fume is a sequence of frames of density, such as smoke, steam or dust simulated in EmberGen or Houdini, with how it plays and how it looks. The cooker packs each frame into sparse bricks of 4-bit density. A `Fume_Renderer` places a fume in the world and plays it (see [Rendering: Fumes](../../rendering/fumes.md#fumes)). Until the march comes, nothing draws one. The design follows IO Interactive's Smolder (SIGGRAPH 2026), with the differences in [Where it differs from Smolder](#where-it-differs-from-smolder).
 
 `just fumes` runs `cook fumes --cache build/<target>/content --config dev|release --root game=<content root> --root engine=lib/engine/content`. The daemon cooks fumes like any other kind (`tools/cook/fumes.odin`).
 
