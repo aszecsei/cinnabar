@@ -240,8 +240,8 @@ The talk measured about 20% more for each sample when it read the other surfaces
 
 **The setup.** These are `editorctl timing` medians of 9 profile summaries.
 - The scene is the glass scene, at 1280×720 on an RTX 5090, in the editor.
-- The camera looks along +z at the puff, which is half a meter of the sample's `puff.fume` at a scale of 0.5, inside the red glass. The vertical field of view is 60°.
-- The puff covers about 1% of the screen from 9 m, 6% from 3.5 m, and 29% from 1.6 m.
+- The camera looks along +z at the puff inside the red glass: the sample's `puff.fume`, a ball of radius 1.5 m, at a scale of 0.5, so 1.5 m across. The vertical field of view is 60°.
+- The camera is 9 m, 3.5 m or 1.6 m from the puff's middle. The coverage is the share of the screen that the ball's projection takes from there, about 1%, 6% and 29%, which was worked out, not measured.
 
 | Coverage | Render scale | Low | Medium | High | Ultra |
 |---|--:|--:|--:|--:|--:|
@@ -308,7 +308,7 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **No shadows of the volumes.** A volume shadows neither itself nor the world. Only the baked occlusion dims the inside of a volume, and only its ambient light (#715).
 - **The traced lights are not shadowed.** At High and up with `Ray_Query`, the sun and the first lights have a channel of the traced mask and no shadow map, so the world does not shadow them at a sample (#719).
 - **The world probes' light is the pixel's.** With the world probes, a volume takes the GI's light at the opaque surface behind it, not its own (#719).
-- **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, a dense puff in front of the horizon showed a step of about 10% in its ambient light there.
+- **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, with its ambient light alone, a dense puff in front of the horizon showed a step of about 10% there, in 8-bit values on the screen.
 - **Each sample lights itself.** Each sample loops over every directional light and its own cluster's lights, with their shadow maps. One list for each wave is #717, and a light shared where the smoke is dense is #718.
 - **No emission** (#725).
 - **The occlusion does not follow the entity's scale.** A volume at a scale of 2 is twice as dense across, and its occlusion is still the one at a scale of 1.
