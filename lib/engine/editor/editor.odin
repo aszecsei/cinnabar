@@ -625,6 +625,9 @@ poll :: proc(
 			stats.reflection_probes, stats.reflection_probe_slots = rp.probes, rp.slots
 			stats.reflection_probe_capacity, stats.reflection_probe_faces = rp.capacity, rp.faces
 			stats.reflection_memory = render.reflection_memory(e.renderer)
+			fumes := render.fume_stats(e.renderer)
+			stats.fume_frames, stats.fume_pool_bytes, stats.fume_pool_capacity =
+				fumes.frames, fumes.bytes, fumes.capacity
 		}
 		link.write_message(out, stats)
 	}

@@ -1,0 +1,212 @@
+package render
+
+import "core:math"
+import "core:math/linalg"
+import "core:testing"
+
+import format "cinnabar:engine/asset/format"
+import "cinnabar:engine/ecs"
+
+// A sequence of 4 frames at 2 frames a second, so each frame shows for half a second and the sequence lasts 2.
+@(test)
+a_sequence_shows_the_frame_of_its_time_by_its_end_rule :: proc(t: ^testing.T) {
+	Case :: struct {
+		end:     format.Fume_End,
+		seconds: f64,
+		frame:   u32,
+		shown:   bool,
+	}
+	cases := []Case {
+		{.Loop, 0, 0, true},
+		{.Loop, 0.49, 0, true},
+		{.Loop, 0.5, 1, true},
+		{.Loop, 1.99, 3, true},
+		{.Loop, 2, 0, true},
+		{.Loop, 5.25, 2, true},
+		{.Hold, 1.5, 3, true},
+		{.Hold, 100, 3, true},
+		{.Clear, 1.99, 3, true},
+		{.Clear, 2, 0, false},
+		// A time before the start, or that is not a number, is the start.
+		{.Loop, -3, 0, true},
+		{.Clear, math.nan_f64(), 0, true},
+	}
+	for c in cases {
+		frame, shown := fume_frame_at(c.seconds, 2, 4, c.end)
+		testing.expectf(
+			t,
+			frame == c.frame && shown == c.shown,
+			"%v at %v s: frame %d (%v), not %d (%v)",
+			c.end,
+			c.seconds,
+			frame,
+			shown,
+			c.frame,
+			c.shown,
+		)
+	}
+}
+
+@(test)
+a_fumes_clock_steps_in_play_and_for_a_selected_renderer_in_edit :: proc(t: ^testing.T) {
+	// In Edit the world's time is 0: only the renderer that the editor plays steps, by the host's time. In Play every
+	// renderer steps by the world's.
+	testing.expect_value(t, fume_step_delta(0, 0.016, false), 0)
+	testing.expect_value(t, fume_step_delta(0, 0.016, true), 0.016)
+	testing.expect_value(t, fume_step_delta(0.02, 0.016, false), 0.02)
+	testing.expect_value(t, fume_step_delta(0.02, 0.016, true), 0.02)
+
+	guid := format.Guid {
+		0 = 7,
+	}
+	renderer := Fume_Renderer {
+		fume       = guid,
+		time       = 0.25,
+		rate_scale = 2,
+	}
+	slot: Fume_Slot
+	// A sequence of 2 seconds that loops: it shows its time plus what it played, at twice the rate.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 1, 2, .Loop, 0), 0.25)
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 1, 2, .Loop, 0.5), 1.25)
+	// It keeps its time within a turn.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 1, 2, .Loop, 0.5), 0.25)
+	testing.expect_value(t, slot.played, 0)
+	step_fume_slot(&slot, renderer, 1, 2, .Loop, 0.25)
+	// A new version of the blob, or a new time, starts it again.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0), 0.25)
+	step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25)
+	renderer.time = 1
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0), 1)
+	// Paused, it shows its time, and plays from it again.
+	step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25)
+	renderer.paused = true
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25), 1)
+	renderer.paused = false
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Loop, 0.25), 1.5)
+	// A sequence that ends stops counting at its end, and a rate scale of 0 is 1.
+	renderer.rate_scale = 0
+	renderer.time = 0
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Clear, 5), 2)
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Clear, 5), 2)
+	// A clock that stops at the end of a sequence that clears shows no frame there, though 123 / 30 × 30 rounds to
+	// below 123.
+	seconds := step_fume_slot(&slot, renderer, 2, fume_duration(123, 30), .Clear, 10)
+	_, shown := fume_frame_at(seconds, 30, 123, .Clear)
+	testing.expect(t, !shown, "the sequence did not clear at its end")
+}
+
+@(test)
+a_box_sets_the_tiles_that_it_covers :: proc(t: ^testing.T) {
+	// A view of 256 x 128 pixels, 8 x 4 tiles, along +z with a field of view of 90 degrees.
+	view := View {
+		rotation   = 1,
+		projection = Perspective{math.PI / 2, 0.05},
+	}
+	size := [2]u32{256, 128}
+	deep := view_projection(view, 2)
+	projection := projection_constants(view, 2)
+	box :: proc(center: [3]f32) -> (corners: [8][3]f32) {
+		for &c, i in corners {
+			c = center + {(i & 1) != 0 ? 1 : -1, (i & 2) != 0 ? 1 : -1, (i & 4) != 0 ? 1 : -1}
+		}
+		return
+	}
+	tiles :: proc(
+		view_projection: matrix[4, 4]f32,
+		projection: View_Projection,
+		size: [2]u32,
+		center: [3]f32,
+	) -> Fume_Tiles {
+		return fume_box_tiles(view_projection, 1, projection, size, box(center))
+	}
+	// A box of 2 m at 10 m covers the pixels from about 121 to 135 across and 57 to 71 down, and a pixel more.
+	testing.expect_value(
+		t,
+		tiles(deep, projection, size, {0, 0, 10}),
+		Fume_Tiles(Fume_Tile_Rect{{3, 1}, {4, 2}}),
+	)
+	// Across the near plane, every tile; behind it, or to a side of the view, none.
+	testing.expect_value(
+		t,
+		tiles(deep, projection, size, {0, 0, 0.5}),
+		Fume_Tiles(Fume_Every_Tile{}),
+	)
+	testing.expect(t, tiles(deep, projection, size, {0, 0, -5}) == nil)
+	testing.expect(t, tiles(deep, projection, size, {100, 0, 10}) == nil)
+	// An orthographic view 4 m high projects a box across its near plane as any other: x from -1 to 1 m is pixels 96 to
+	// 160, and y pixels 32 to 96, and a pixel more.
+	flat := View {
+		rotation = 1,
+		projection = Orthographic{height = 4, near = 0.05, far = 100},
+	}
+	testing.expect_value(
+		t,
+		tiles(view_projection(flat, 2), projection_constants(flat, 2), size, {0, 0, 0.5}),
+		Fume_Tiles(Fume_Tile_Rect{{2, 0}, {5, 3}}),
+	)
+
+	// Record 33's bit is the second of its tiles' second words.
+	bits := make([]u32, 8 * 4 * FUME_TILE_WORDS, context.temp_allocator)
+	set_fume_tile_bits(bits, {8, 4}, Fume_Tile_Rect{{3, 1}, {4, 2}}, 33)
+	set := 0
+	for word, i in bits {
+		if word != 0 {
+			set += 1
+			tile := u32(i / FUME_TILE_WORDS)
+			testing.expect(t, i % FUME_TILE_WORDS == 1 && word == 2)
+			testing.expect(t, tile % 8 >= 3 && tile % 8 <= 4 && tile / 8 >= 1 && tile / 8 <= 2)
+		}
+	}
+	testing.expect_value(t, set, 4)
+	set_fume_tile_bits(bits, {8, 4}, Fume_Every_Tile{}, 0)
+	for i := 0; i < len(bits); i += FUME_TILE_WORDS {
+		testing.expect(t, bits[i] & 1 == 1)
+	}
+}
+
+// A record maps the corner lattice point of its frame's grid to 0, and a voxel along the fume's x to 1 along the grid's
+// x, under a pose that is turned and scaled unevenly, relative to a camera elsewhere.
+@(test)
+a_fume_record_maps_the_world_to_its_frames_grid :: proc(t: ^testing.T) {
+	camera := ecs.position_offset({}, {10, -3, 7})
+	pose := ecs.Transform {
+		position = ecs.position_offset({}, {1, 2, 3}),
+		rotation = linalg.quaternion_angle_axis_f32(math.PI / 2, {0, 1, 0}),
+		scale    = {2, 1, 0.5},
+	}
+	s := Fume_Shown {
+		pose = pose,
+		frame = {origin = {4, -8, 16}, bounds_min = {1, -2, 4}, bounds_max = {2, 0, 5}},
+		voxel = 0.25,
+	}
+	record, ok := fume_record(s, camera)
+	testing.expect(t, ok)
+	// A place in the fume's space, in meters, relative to the camera, and that place in the frame's grid.
+	world :: proc(pose: ecs.Transform, camera: ecs.World_Position, local: [3]f32) -> [3]f32 {
+		return(
+			ecs.position_sub(pose.position, camera) +
+			linalg.quaternion128_mul_vector3(pose.rotation, local * pose.scale) \
+		)
+	}
+	grid :: proc(record: Fume_Record, p: [3]f32) -> (v: [3]f32) {
+		for k in 0 ..< 3 {
+			v[k] = linalg.dot(record.to_grid[k].xyz, p) + record.to_grid[k].w
+		}
+		return
+	}
+	corner := [3]f32{4, -8, 16} * 0.25
+	near :: proc(a, b: [3]f32) -> bool {
+		return linalg.length(a - b) < 1e-4
+	}
+	testing.expectf(
+		t,
+		near(grid(record, world(pose, camera, corner)), 0),
+		"%v",
+		grid(record, world(pose, camera, corner)),
+	)
+	testing.expect(t, near(grid(record, world(pose, camera, corner + {0.25, 0, 0})), {1, 0, 0}))
+	testing.expect(t, near(grid(record, world(pose, camera, corner + {0, 0, 0.25})), {0, 0, 1}))
+	testing.expect(t, near(record.grid_min, {0, 0, 0}) && near(record.grid_max, {4, 8, 4}))
+	// The march steps by the voxel along the smallest scale, in meters of the world.
+	testing.expect_value(t, record.voxel, 0.125)
+}

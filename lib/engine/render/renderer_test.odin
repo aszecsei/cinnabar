@@ -2,10 +2,12 @@ package render
 
 import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:log"
 import "core:math"
 import "core:math/bits"
 import "core:math/linalg"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -18,6 +20,7 @@ import "cinnabar:core"
 import "cinnabar:core/gpu"
 import null "cinnabar:core/gpu/null"
 import "cinnabar:core/jobs"
+import "cinnabar:core/lz4"
 import "cinnabar:engine/asset"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/debug"
@@ -1439,6 +1442,8 @@ View_Record :: struct {
 	draw_only:                                           bool,
 	// The frame had particles to step and a valid history of last frame's depth for their collisions.
 	collides:                                            bool,
+	// The fume renderers that the view drew.
+	fumes:                                               int,
 }
 
 // RECORD_HOOKS record into the View_Record that is their data.
@@ -1451,6 +1456,7 @@ RECORD_HOOKS :: Frame_Hooks {
 			f.view.position, f.size, f.output_size, f.extra
 		rec.origin, rec.target_size = f.origin, f.target_size
 		rec.collides = f.particles != nil && !f.particles.draw_only && f.particles.history.valid
+		rec.fumes = f.fumes != nil ? f.fumes.count : 0
 	},
 	after_prepass = proc(f: ^Frame) {
 		(^View_Record)(f.data).after_prepass += 1
@@ -2570,6 +2576,434 @@ particles_step_once_a_frame_and_every_view_draws_them :: proc(t: ^testing.T) {
 		t,
 		record_a.passes["particle history"] == 1 && record_b.passes["particle history"] == 0,
 	)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// Test_Fume is what a test fume's frame is: whole, a block whose checksum is not its own, or larger than a frame may be.
+@(private = "file")
+Test_Fume :: enum {
+	Whole,
+	Broken,
+	Huge,
+}
+
+// write_test_fume writes a fume of one frame to the rig's cache: a group whose bricks 0 and 2 have density, a meter
+// across and half a meter deep, or a huge frame of 16 x 16 x 16 full groups, whose block is not read. It gives the
+// frame's decompressed size, and the blob in temporary memory.
+@(private = "file")
+write_test_fume :: proc(
+	t: ^testing.T,
+	rig: ^Rig,
+	guid: format.Guid,
+	kind: Test_Fume,
+) -> (
+	size: u32,
+	blob: []byte,
+) {
+	record := format.Fume_Frame {
+		brick_count = 2,
+		extent      = {1, 1, 1},
+		bounds_max  = {1, 1, 0.5},
+	}
+	if kind == .Huge {
+		record.extent, record.brick_count = {16, 16, 16}, 16 * 16 * 16 * 32
+	}
+	l := format.fume_frame_layout(record.extent, record.brick_count)
+	record.size = u32(l.size)
+	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
+	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
+	compressed := []byte{1, 2, 3, 4}
+	if kind != .Huge {
+		block := make([]byte, l.size, context.temp_allocator)
+		group := format.Fume_Group{0b101, 0}
+		mem.copy(&block[l.groups], &group, size_of(group))
+		block[l.bricks + format.FUME_BRICK_BYTES] = 0xf0
+		ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
+		mem.copy(&block[l.ranges], &ranges, size_of(ranges))
+		compressed = lz4.compress(
+			block,
+			make([]byte, lz4.bound(len(block)), context.temp_allocator),
+		)
+		testing.expect(t, compressed != nil)
+	}
+	record.checksum = hash.fnv32a(compressed) + (kind == .Broken ? 1 : 0)
+	blob = format.fume_write(
+		{
+			guid = guid,
+			key = 1,
+			frame_count = 1,
+			mip_count = 1,
+			rate = 30,
+			voxel = 0.0625,
+			density_max = 1,
+			extinction = 8,
+			albedo = 0.8,
+			bounds_min = record.bounds_min,
+			bounds_max = record.bounds_max,
+			frames = {{record, compressed}},
+			source_path = "game/fumes/test.fume",
+		},
+		context.temp_allocator,
+	)
+	buffer: [32]u8
+	testing.expect(
+		t,
+		os.write_entire_file(
+			fmt.tprintf("%s/%s.blob", rig.dir, format.guid_format(guid, &buffer)),
+			blob,
+		) ==
+		nil,
+	)
+	return record.size, blob
+}
+
+// write_large_test_fume writes a fume of two frames to the rig's cache, each of 12 x 12 x 11 full groups of empty
+// bricks: each under FUME_COPY_BYTES decompressed, and the two over it. It gives a frame's decompressed size.
+@(private = "file")
+write_large_test_fume :: proc(t: ^testing.T, rig: ^Rig, guid: format.Guid) -> u32 {
+	record := format.Fume_Frame {
+		extent     = {12, 12, 11},
+		bounds_max = {12, 12, 5.5},
+	}
+	record.brick_count = 12 * 12 * 11 * 32
+	l := format.fume_frame_layout(record.extent, record.brick_count)
+	record.size = u32(l.size)
+	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
+	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
+	block := make([]byte, l.size, context.temp_allocator)
+	groups := ([^]format.Fume_Group)(&block[l.groups])[:12 * 12 * 11]
+	for &g, i in groups {
+		g = {0xffffffff, u32(i) * 32}
+	}
+	compressed := lz4.compress(block, make([]byte, lz4.bound(len(block)), context.temp_allocator))
+	testing.expect(t, compressed != nil)
+	record.checksum = hash.fnv32a(compressed)
+	blob := format.fume_write(
+		{
+			guid = guid,
+			key = 1,
+			frame_count = 2,
+			mip_count = 1,
+			rate = 30,
+			voxel = 0.0625,
+			density_max = 1,
+			extinction = 8,
+			albedo = 0.8,
+			bounds_min = record.bounds_min,
+			bounds_max = record.bounds_max,
+			frames = {{record, compressed}, {record, compressed}},
+			source_path = "game/fumes/large.fume",
+		},
+		context.temp_allocator,
+	)
+	buffer: [32]u8
+	testing.expect(
+		t,
+		os.write_entire_file(
+			fmt.tprintf("%s/%s.blob", rig.dir, format.guid_format(guid, &buffer)),
+			blob,
+		) ==
+		nil,
+	)
+	return record.size
+}
+
+// fume_slot_count is how many renderers have a slot.
+@(private = "file")
+fume_slot_count :: proc(r: ^Renderer) -> (count: int) {
+	for entry in r.fumes.slots {
+		count += int(entry != nil)
+	}
+	return
+}
+
+// fume_sequence_count is how many sequences the renderers ask for.
+@(private = "file")
+fume_sequence_count :: proc(r: ^Renderer) -> (count: int) {
+	for entry in r.fumes.sequences {
+		count += int(entry != nil)
+	}
+	return
+}
+
+// Two renderers of one fume share one sequence, whose frame the first frame copies into the pool and every view of the
+// next frame draws. A new version of the blob places it again. When the last renderer goes, so do the sequence's ranges
+// and its asset. A frame whose block is not the one that its table names, or that is larger than a frame may be,
+// refuses its sequence, which is logged once.
+@(test)
+a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: proc(
+	t: ^testing.T,
+) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x01,
+	}
+	size, blob := write_test_fume(t, rig, guid, .Whole)
+	stats := Fume_Stats {
+		frames   = 1,
+		bytes    = u64(size + 15) / 16 * 16,
+		capacity = FUME_POOL_BYTES,
+	}
+	renderers: [2]ecs.Entity
+	for &e, i in renderers {
+		e = ecs.spawn(rig.w)
+		ecs.add(
+			rig.w,
+			e,
+			ecs.Transform {
+				position = ecs.position_offset({}, {f32(i) - 0.5, 0, 5}),
+				rotation = 1,
+				scale = 1,
+			},
+		)
+		ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	}
+	// A renderer without a fume holds no slot.
+	blank := ecs.spawn(rig.w)
+	ecs.add(rig.w, blank, ecs.Transform{rotation = 1, scale = 1})
+	ecs.add(rig.w, blank, Fume_Renderer{})
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	extras := [1]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	platform.gpu_submit = logging_submit
+	defer platform.gpu_submit = null.submit
+	defer {
+		delete(draw_log.drawn)
+		draw_log = {}
+	}
+
+	// A frame that does not execute leaves the frame to copy again; one that does makes it resident, and it draws from
+	// the next.
+	draw_log.fail_next = true
+	testing.expect(t, !draw_frame(r, rig.w, desc))
+	testing.expect_value(
+		t,
+		fume_stats(r),
+		Fume_Stats{bytes = stats.bytes, capacity = FUME_POOL_BYTES},
+	)
+	forget_problems(rig)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_sequence_count(r), 1)
+	testing.expect_value(t, fume_slot_count(r), 2)
+	testing.expect_value(t, fume_stats(r), stats)
+	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.passes["fume copy"] == 0 && record_b.passes["fume copy"] == 0)
+	testing.expect_value(t, record_a.fumes, 2)
+	testing.expect_value(t, record_b.fumes, 2)
+
+	// A new version of the blob, as a recook gives, places the sequence again: the old version's range goes back, and
+	// the frame copies again and draws from the frame after.
+	testing.expect(t, asset.set_live(&rig.assets, guid, blob))
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
+	testing.expect_value(t, fume_stats(r), stats)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.fumes, 2)
+
+	// With one renderer gone, the other keeps the sequence; with both, it goes.
+	ecs.despawn(rig.w, renderers[0])
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_sequence_count(r), 1)
+	testing.expect_value(t, record_a.fumes, 1)
+	ecs.despawn(rig.w, renderers[1])
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_sequence_count(r), 0)
+	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = FUME_POOL_BYTES})
+	_, loaded := asset.find(&rig.assets, guid)
+	testing.expect(t, !loaded, "the sequence kept its asset")
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+
+	// A broken frame, and a frame larger than a frame may be, refuse their sequences once, and draw nothing. Only a new
+	// version of a blob tries it again, not another sequence that gives back its ranges, and they keep no other sequence
+	// from copying.
+	broken, huge := format.Guid {
+			0  = 0x46,
+			15 = 0x02,
+		}, format.Guid {
+			0  = 0x46,
+			15 = 0x03,
+		}
+	write_test_fume(t, rig, broken, .Broken)
+	huge_size, _ := write_test_fume(t, rig, huge, .Huge)
+	testing.expect(t, huge_size > MAX_FUME_FRAME_BYTES)
+	pose := ecs.Transform {
+		position = ecs.position_offset({}, {0, 0, 5}),
+		rotation = 1,
+		scale    = 1,
+	}
+	for refused in ([]format.Guid{broken, huge}) {
+		e := ecs.spawn(rig.w)
+		ecs.add(rig.w, e, pose)
+		ecs.add(rig.w, e, Fume_Renderer{fume = refused})
+	}
+	for _ in 0 ..< 3 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+		testing.expect_value(t, record_a.fumes, 0)
+	}
+	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = FUME_POOL_BYTES})
+	other := ecs.spawn(rig.w)
+	ecs.add(rig.w, other, pose)
+	ecs.add(rig.w, other, Fume_Renderer{fume = guid})
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect_value(t, record_a.fumes, 1)
+	ecs.despawn(rig.w, other)
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	problems := strings.join(rig.record.problems[:], "\n", context.temp_allocator)
+	testing.expectf(
+		t,
+		len(rig.record.problems) == 2 &&
+		strings.contains(problems, "test.fume has a frame, 0, that is not the one") &&
+		strings.contains(problems, "MiB, which is more than the 8 MiB that a frame may have"),
+		"problems: %v",
+		rig.record.problems,
+	)
+	forget_problems(rig)
+}
+
+// With every slot in use, a renderer that comes in the frame that another goes takes the slot that it gives back.
+@(test)
+a_fume_renderer_takes_the_slot_of_one_that_goes_in_the_same_frame :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x04,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	// Behind the camera, so no view draws more renderers than it may.
+	pose := ecs.Transform {
+		position = ecs.position_offset({}, {0, 0, -5}),
+		rotation = 1,
+		scale    = 1,
+	}
+	renderers: [MAX_FUMES]ecs.Entity
+	for &e in renderers {
+		e = ecs.spawn(rig.w)
+		ecs.add(rig.w, e, pose)
+		ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	}
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+	}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_slot_count(r), MAX_FUMES)
+	ecs.despawn(rig.w, renderers[0])
+	newcomer := ecs.spawn(rig.w)
+	ecs.add(rig.w, newcomer, pose)
+	ecs.add(rig.w, newcomer, Fume_Renderer{fume = guid})
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fume_slot_count(r), MAX_FUMES)
+	has_slot := false
+	for entry in r.fumes.slots {
+		slot := entry.? or_continue
+		has_slot ||= slot.entity == newcomer
+	}
+	testing.expect(t, has_slot, "the renderer that came found no slot")
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// A sequence whose frames are more than a frame copies takes several frames to copy, and each of its frames draws once
+// it is resident, while the next still waits.
+@(test)
+a_sequence_copies_over_frames_and_each_frame_draws_once_resident :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x05,
+	}
+	size := write_large_test_fume(t, rig, guid)
+	testing.expect(t, size < FUME_COPY_BYTES && 2 * size > FUME_COPY_BYTES)
+	// Two paused renderers in front of the camera: one shows the first frame, at 30 frames a second, and one the second.
+	for time in ([]f32{0.01, 0.05}) {
+		e := ecs.spawn(rig.w)
+		ecs.add(
+			rig.w,
+			e,
+			ecs.Transform {
+				position = ecs.position_offset({}, {-6, -6, 20}),
+				rotation = 1,
+				scale = 1,
+			},
+		)
+		ecs.add(rig.w, e, Fume_Renderer{fume = guid, time = time, paused = true})
+	}
+	record: View_Record
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+	}
+	desc.hooks.data = &record
+	// The upload ring is the frame's, which begin_frame empties.
+	frame :: proc(t: ^testing.T, r: ^Renderer, w: ^ecs.World, desc: Frame_Desc) {
+		null.begin_frame({64, 32})
+		testing.expect(t, draw_frame(r, w, desc))
+	}
+	frame(t, r, rig.w, desc)
+	testing.expect_value(t, fume_stats(r).frames, 1)
+	testing.expect_value(t, record.fumes, 0)
+	frame(t, r, rig.w, desc)
+	testing.expect_value(t, fume_stats(r).frames, 2)
+	testing.expect_value(t, record.fumes, 1)
+	frame(t, r, rig.w, desc)
+	testing.expect_value(t, record.fumes, 2)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 

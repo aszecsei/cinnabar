@@ -1,0 +1,1272 @@
+package render
+
+import "core:fmt"
+import "core:hash"
+import "core:log"
+import "core:math"
+import "core:math/linalg"
+import "core:mem"
+import "core:slice"
+
+import "cinnabar:core"
+import "cinnabar:core/gpu"
+import "cinnabar:core/jobs"
+import "cinnabar:core/lz4"
+import "cinnabar:engine/asset"
+import format "cinnabar:engine/asset/format"
+import "cinnabar:engine/ecs"
+
+// Fumes (see docs/rendering/fumes.md#fumes): a Fume_Renderer places a fume asset, a sequence of frames of density in
+// sparse bricks, at its entity's Transform. Each renderer has a slot, keyed by its entity, whose clock chooses the frame
+// that it shows. The frames of the sequences that the renderers ask for take ranges of one pool, which a pass copies
+// them into from their blobs. Each view writes a record for each renderer that it draws, relative to its camera, and
+// sets the record's bit in the screen tiles that the shown frame's box covers, for the march to read.
+
+// The most renderers that play at once, which is also the most sequences that they ask for.
+MAX_FUMES :: 256
+// The most renderers that a view draws, the nearest first: a bit each in its tiles' FUME_TILE_WORDS words.
+MAX_FRAME_FUMES :: 64
+// A tile is FUME_TILE pixels a side, as a sprite's is.
+FUME_TILE :: 32
+FUME_TILE_WORDS :: MAX_FRAME_FUMES / 32
+// The pool's size, and its unit, to which each frame's range rounds up.
+FUME_POOL_BYTES :: 256 * mem.Megabyte
+FUME_POOL_ALIGN :: 16
+// The decompressed bytes that a frame copies into the pool at most. A frame larger than this copies alone.
+FUME_COPY_BYTES :: 4 * mem.Megabyte
+// The largest frame, decompressed, that a sequence may have. A frame copies through the upload ring, which is 16 MiB a
+// frame on D3D12 and which the rest of the frame shares, so a sequence with a larger frame is refused.
+MAX_FUME_FRAME_BYTES :: 8 * mem.Megabyte
+// The most host time that a renderer that the editor plays steps by in a frame, in seconds.
+MAX_FUME_DELTA :: 0.1
+// A sequence's time is at most this many seconds, so that its frame's number is exact.
+@(private = "file")
+MAX_FUME_SECONDS :: 1e12
+
+// Fumes is the fume renderers' state between frames, in the Renderer: their slots, the sequences that they ask for,
+// and the pool that holds the sequences' frames.
+Fumes :: struct {
+	// A registration, made again in renderer_reload.
+	renderers:   Extractor,
+	// The pool, made when a sequence first takes a place in it, and its free ranges, in FUME_POOL_ALIGN units.
+	pool:        gpu.Buffer,
+	free:        [dynamic]Pool_Range,
+	// How many times a placed sequence has given its ranges back, which a sequence that did not fit waits for.
+	frees:       u64,
+	slots:       [MAX_FUMES]Maybe(Fume_Slot),
+	sequences:   [MAX_FUMES]Maybe(Fume_Sequence),
+	frame:       u64,
+	// The host's time at the last frame, and the time since then, which the renderers that the editor plays step by.
+	last_wall:   f64,
+	wall_delta:  f32,
+	// Logged once: a renderer that found no slot or no sequence, and a view with more renderers than it draws.
+	full_logged: bool,
+	view_logged: bool,
+}
+
+// Fume_Slot is a renderer's clock: what it started from, and the time that it has played since then.
+@(private)
+Fume_Slot :: struct {
+	entity:  ecs.Entity,
+	// The renderer's asset and time, and the asset's version, when the slot started. A change of any starts it again.
+	fume:    format.Guid,
+	time:    f32,
+	version: u32,
+	// Seconds of the sequence that it has played since it started, before its end rule.
+	played:  f64,
+	seen:    u64,
+}
+
+// Fume_Sequence is a fume that the renderers ask for: its asset, which it keeps loaded, and its frames' places in the
+// pool. It leaves in the first frame that no renderer asks for it.
+@(private)
+Fume_Sequence :: struct {
+	guid:   format.Guid,
+	handle: asset.Handle,
+	seen:   u64,
+	state:  Fume_Sequence_State,
+}
+
+// Fume_Sequence_State is where a sequence is: nil before its blob is read, then unloaded, placed or refused.
+// change_fume_sequence is its one writer.
+@(private)
+Fume_Sequence_State :: union {
+	Sequence_Unloaded,
+	Sequence_Placed,
+	Sequence_Refused,
+}
+
+// Sequence_Unloaded is a sequence whose blob did not load, which is tried again RESIDENT_RETRY_FRAMES after tried.
+@(private)
+Sequence_Unloaded :: struct {
+	tried: u64,
+}
+
+// Sequence_Placed is a sequence whose blob's version has a range of the pool for each frame of its first mip that has
+// density.
+@(private)
+Sequence_Placed :: struct {
+	version: u32,
+	// In the heap allocator, a state for each frame.
+	frames:  []Fume_Frame_State,
+}
+
+// Sequence_Refused is a sequence that does not draw, which was logged once. It is tried again when its blob's version
+// changes, or when its reason says (see fume_refusal_lapsed).
+@(private)
+Sequence_Refused :: struct {
+	version: u32,
+	reason:  Fume_Refusal,
+}
+
+// Fume_Refusal is why a sequence was refused, which decides what else tries it again.
+@(private)
+Fume_Refusal :: union #no_nil {
+	Refused_Blob,
+	Refused_Not_Fitting,
+	Refused_Without_Pool,
+}
+
+// Refused_Blob is a blob that cannot be used as it is: it is not a fume's, a frame is larger than MAX_FUME_FRAME_BYTES,
+// or a frame's block is not the one that its table names. Only a new version can mend it.
+@(private)
+Refused_Blob :: struct {}
+
+// Refused_Not_Fitting is a sequence whose frames did not fit the pool's free ranges when Fumes.frees was frees. It is
+// tried again when a placed sequence gives back its ranges.
+@(private)
+Refused_Not_Fitting :: struct {
+	frees: u64,
+}
+
+// Refused_Without_Pool is a sequence for which the pool could not be made. It is tried again RESIDENT_RETRY_FRAMES after
+// tried, or as soon as the pool is made for another.
+@(private)
+Refused_Without_Pool :: struct {
+	tried: u64,
+}
+
+// Fume_Frame_State is a frame of a placed sequence: copying into its range until a frame that copies it executes, and
+// then resident. A frame without density is resident in no range. Only commit_fume_copies changes it after the
+// sequence is placed.
+@(private)
+Fume_Frame_State :: union {
+	Frame_Copying,
+	Frame_Resident,
+}
+
+@(private)
+Frame_Copying :: struct {
+	range: Pool_Range,
+}
+
+@(private)
+Frame_Resident :: struct {
+	range: Pool_Range,
+}
+
+// Fume_Shown is a renderer that the frame shows, in frame memory: its pose, the frame that its clock is at and where
+// that frame is in the pool, its sequence's box, and its look with the renderer's density and tint. The frame's own view
+// finds them, and every view culls and bins them for its camera.
+@(private)
+Fume_Shown :: struct {
+	entity:      ecs.Entity,
+	pose:        ecs.Transform,
+	frame:       format.Fume_Frame,
+	// Where the frame's block starts in the pool, in bytes.
+	base:        u32,
+	// The frame's voxel, in meters of the fume's space.
+	voxel:       f32,
+	bounds_min:  [3]f32,
+	bounds_max:  [3]f32,
+	density_max: f32,
+	extinction:  f32,
+	albedo:      [3]f32,
+	anisotropy:  f32,
+}
+
+// Fume_Record is a renderer that a view draws this frame, relative to its camera, as the march reads it.
+Fume_Record :: struct {
+	// The world relative to the camera, to the shown frame's grid, in voxels from its corner lattice point, as rows.
+	to_grid:     [3][4]f32,
+	// The shown frame's box in its grid, where its density can be above 0. Each part's offset is in bytes from the
+	// pool's start.
+	grid_min:    [3]f32,
+	groups:      u32,
+	grid_max:    [3]f32,
+	bricks:      u32,
+	// The frame's groups on each axis, x fastest in its table of groups.
+	extent:      [3]u32,
+	ranges:      u32,
+	occlusion:   u32,
+	// The sequence's largest density, which the bricks' ranges are shares of.
+	density_max: f32,
+	// The asset's extinction times the renderer's density: the optical depth of a meter of the world at a density of 1.
+	extinction:  f32,
+	// The frame's voxel in meters of the world, along the entity's smallest scale, which the march steps by.
+	voxel:       f32,
+	// The asset's albedo times the renderer's tint, and Henyey-Greenstein's g.
+	albedo:      [3]f32,
+	anisotropy:  f32,
+}
+
+#assert(size_of(Fume_Record) == 128)
+
+// Fume_Draws is what a view draws of the fumes this frame, in frame memory: its records, the nearest first, and its
+// tiles' bits, FUME_TILE_WORDS words for each tile with a bit for each record, x fastest, with the pool that the
+// records point into.
+Fume_Draws :: struct {
+	records:    gpu.Upload,
+	count:      int,
+	tiles:      gpu.Upload,
+	tile_count: [2]u32,
+	pool:       Buffer,
+}
+
+// Fume_Tiles is what a box covers of a view's tiles: nothing (nil), a rect of them, or every tile for a box across the
+// near plane.
+Fume_Tiles :: union {
+	Fume_Tile_Rect,
+	Fume_Every_Tile,
+}
+
+// Fume_Tile_Rect is the tiles from min to max, both included.
+Fume_Tile_Rect :: struct {
+	min, max: [2]u32,
+}
+
+Fume_Every_Tile :: struct {}
+
+// Fume_Stats is what the Resource Monitor shows of the pool: the frames that are resident in it, the bytes that the
+// sequences' ranges take, and the pool's bytes, 0 before a sequence makes it.
+Fume_Stats :: struct {
+	frames:   u32,
+	bytes:    u64,
+	capacity: u64,
+}
+
+// Fume_Load is a frame that this frame copies into the pool: which frame of which sequence, its range, its block, and
+// the upload that it decompresses into. ok once it decompresses into the frame that its record names.
+@(private = "file")
+Fume_Load :: struct {
+	sequence: int,
+	guid:     format.Guid,
+	version:  u32,
+	frame:    u32,
+	range:    Pool_Range,
+	record:   format.Fume_Frame,
+	block:    []byte,
+	upload:   gpu.Upload,
+	ok:       bool,
+}
+
+// Fume_Copy is the copy pass's data, in frame memory.
+@(private = "file")
+Fume_Copy :: struct {
+	fumes: ^Fumes,
+	pool:  Buffer,
+	loads: []Fume_Load,
+}
+
+fumes_init :: proc(fs: ^Fumes, platform: ^core.Platform_API, w: ^ecs.World) {
+	fs.free = make([dynamic]Pool_Range, platform.heap_allocator)
+	fumes_register(fs, w)
+}
+
+// fumes_register makes the renderers' extractor, in init and after a code reload.
+fumes_register :: proc(fs: ^Fumes, w: ^ecs.World) {
+	fs.renderers = extractor(w, {ecs.read(w, Fume_Renderer)})
+}
+
+fumes_destroy :: proc(fs: ^Fumes, platform: ^core.Platform_API, assets: ^asset.Assets) {
+	for &entry in fs.sequences {
+		if seq, ok := &entry.?; ok {
+			leave_fume_sequence(fs, platform, assets, seq)
+		}
+		entry = nil
+	}
+	if fs.pool != {} {
+		platform.gpu_destroy_buffer(fs.pool)
+	}
+	delete(fs.free)
+	fs^ = {}
+}
+
+// begin_fumes steps the renderers' clocks and asks for their sequences, in the frame's own view, after begin_clouds and
+// before the lights are uploaded. It copies the frames that wait for the pool, within the budget, and writes the view's
+// records and tiles. A renderer draws the frame that its clock is at once that frame is resident. delta is the frame's
+// simulation time, in seconds; a renderer in playing steps by the host's time instead while delta is 0, as the editor
+// plays its selection.
+@(private)
+begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing: []ecs.Entity) {
+	r := f.renderer
+	fs := &r.fumes
+	platform := r.platform
+	if platform.time_seconds != nil || r.clock != nil {
+		now := clock_seconds(r)
+		fs.wall_delta = fs.last_wall > 0 ? f32(clamp(now - fs.last_wall, 0, MAX_FUME_DELTA)) : 0
+		fs.last_wall = now
+	}
+	assets := r.residency.assets
+	if assets == nil || fs.renderers.query == {} {
+		return
+	}
+	fs.frame += 1
+	// What stays first: each renderer with a fume keeps its slot and its fume's sequence. What goes gives back its slot
+	// and its ranges before a new renderer or a new sequence takes any.
+	keep := ecs.query_iter(w, fs.renderers.query)
+	for view in ecs.query_next(&keep) {
+		for e, i in ecs.entities(view) {
+			renderer := ecs.column(view, EXTRACT_TERMS, Fume_Renderer)[i]
+			if renderer.fume == {} {
+				continue
+			}
+			if slot := find_fume_slot(fs, e); slot != nil {
+				slot.seen = fs.frame
+			}
+			if seq := find_fume_sequence(fs, renderer.fume); seq != nil {
+				seq.seen = fs.frame
+			}
+		}
+	}
+	for &entry in fs.slots {
+		if slot, ok := entry.?; ok && slot.seen != fs.frame {
+			entry = nil
+		}
+	}
+	for &entry in fs.sequences {
+		if seq, ok := &entry.?; ok && seq.seen != fs.frame {
+			leave_fume_sequence(fs, platform, assets, seq)
+			entry = nil
+		}
+	}
+	shown := make([dynamic]Fume_Shown, platform.frame_allocator)
+	it := ecs.query_iter(w, fs.renderers.query)
+	for view in ecs.query_next(&it) {
+		for e, i in ecs.entities(view) {
+			renderer := ecs.column(view, EXTRACT_TERMS, Fume_Renderer)[i]
+			// A renderer without a fume has no slot, so one that gets a fume starts from its time.
+			if renderer.fume == {} {
+				continue
+			}
+			slot := fume_slot(fs, e)
+			if slot == nil {
+				log_fumes_full(fs, "fume renderers")
+				continue
+			}
+			slot.seen = fs.frame
+			seq := ask_fume_sequence(fs, platform, assets, renderer.fume)
+			if seq == nil {
+				log_fumes_full(fs, "fumes")
+				continue
+			}
+			data, blob, version, readable := fume_sequence_blob(fs, platform, assets, seq)
+			if !readable {
+				continue
+			}
+			// A hidden renderer keeps its slot and its sequence, and stands still.
+			pose, visible := light_pose(w, view, i, hidden, e)
+			if !visible {
+				continue
+			}
+			seconds := step_fume_slot(
+				slot,
+				renderer,
+				version,
+				fume_duration(blob.frame_count, blob.rate),
+				blob.end,
+				fume_step_delta(delta, fs.wall_delta, slice_has(playing, e)),
+			)
+			index := fume_frame_at(seconds, blob.rate, blob.frame_count, blob.end) or_continue
+			placed := seq.state.(Sequence_Placed) or_continue
+			resident := placed.frames[index].(Frame_Resident) or_continue
+			if resident.range.count > 0 {
+				append(&shown, fume_shown(e, pose, renderer, data, blob, index, resident.range))
+			}
+		}
+	}
+	add_fume_copy_pass(f, assets)
+	if f.world != nil {
+		f.world.fumes = shown[:]
+	}
+	fume_view_draws(f, shown[:])
+}
+
+// begin_fumes_draw gives a view other than the frame's own the renderers that the frame's own view found, culled and
+// binned for this view's camera. It steps no clock and asks for no sequence.
+@(private)
+begin_fumes_draw :: proc(f: ^Frame) {
+	if f.world != nil {
+		fume_view_draws(f, f.world.fumes)
+	}
+}
+
+// fume_stats is the pool's stats now.
+fume_stats :: proc(r: ^Renderer) -> (stats: Fume_Stats) {
+	fs := &r.fumes
+	if fs.pool == {} {
+		return
+	}
+	stats.capacity = FUME_POOL_BYTES
+	for entry in fs.sequences {
+		seq := entry.? or_continue
+		placed := seq.state.(Sequence_Placed) or_continue
+		for frame in placed.frames {
+			switch s in frame {
+			case Frame_Copying:
+				stats.bytes += u64(s.range.count) * FUME_POOL_ALIGN
+			case Frame_Resident:
+				// A frame without density holds nothing in the pool.
+				stats.frames += u32(s.range.count > 0)
+				stats.bytes += u64(s.range.count) * FUME_POOL_ALIGN
+			}
+		}
+	}
+	return
+}
+
+// fume_frame_at is the frame of a sequence of count frames at rate frames a second that a time shows by its end rule:
+// the first frame again after the last for Loop, the last for Hold, and none for Clear. A time below 0, or that is not a
+// number, is 0.
+fume_frame_at :: proc(
+	seconds: f64,
+	rate: f32,
+	count: u32,
+	end: format.Fume_End,
+) -> (
+	frame: u32,
+	shown: bool,
+) {
+	if count == 0 || !(rate > 0) {
+		return
+	}
+	s := seconds >= 0 ? min(seconds, MAX_FUME_SECONDS) : 0
+	n := math.floor(s * f64(rate))
+	switch end {
+	case .Loop:
+		return u32(math.mod(n, f64(count))), true
+	case .Hold:
+		return u32(min(n, f64(count - 1))), true
+	case .Clear:
+		// The end by the duration as well: count / rate times rate can round to below count, as 123 / 30 does, and
+		// step_fume_slot stops a clock at exactly the duration.
+		if n >= f64(count) || s >= fume_duration(count, rate) {
+			return
+		}
+		return u32(n), true
+	}
+	return
+}
+
+// fume_duration is how long a sequence of count frames at rate frames a second lasts, in seconds. The clock and the
+// frame that it shows take it from here, so they agree on where the sequence ends.
+fume_duration :: proc(count: u32, rate: f32) -> f64 {
+	return f64(count) / f64(rate)
+}
+
+// fume_step_delta is the time that a renderer's clock steps by this frame: the frame's simulation time, or while that
+// is 0, the host's time for a renderer that the editor plays.
+fume_step_delta :: proc(delta, wall_delta: f32, playing: bool) -> f32 {
+	if delta > 0 {
+		return delta
+	}
+	return playing ? wall_delta : 0
+}
+
+// step_fume_slot steps a slot's clock by dt and gives the time in the sequence that it shows: the renderer's time plus
+// what the slot has played. A new asset, time or version starts it again. A paused renderer shows its time, and plays
+// from it again when it is no longer paused. duration is the sequence's, in seconds, and end its rule after its last
+// frame.
+@(private)
+step_fume_slot :: proc(
+	slot: ^Fume_Slot,
+	renderer: Fume_Renderer,
+	version: u32,
+	duration: f64,
+	end: format.Fume_End,
+	dt: f32,
+) -> f64 {
+	start := renderer.time >= 0 ? renderer.time : 0
+	if renderer.fume != slot.fume || start != slot.time || version != slot.version {
+		slot.fume, slot.time, slot.version, slot.played = renderer.fume, start, version, 0
+	}
+	if renderer.paused {
+		slot.played = 0
+		return f64(start)
+	}
+	scale := renderer.rate_scale > 0 ? renderer.rate_scale : 1
+	if dt > 0 {
+		slot.played += f64(dt) * f64(scale)
+	}
+	// A loop keeps its time within one turn, and a sequence that ends stops counting at its end.
+	switch end {
+	case .Loop:
+		if duration > 0 {
+			slot.played = math.mod(slot.played, duration)
+		}
+	case .Hold, .Clear:
+		slot.played = min(slot.played, duration)
+	}
+	return f64(start) + slot.played
+}
+
+// fume_box is the box of every frame of a fume in the world at a pose: its center, and its half size along the pose's
+// axes, which turn with its rotation. It is false for a blob that is not a fume's.
+fume_box :: proc(
+	data: []byte,
+	pose: ecs.Transform,
+) -> (
+	center: ecs.World_Position,
+	half: [3]f32,
+	ok: bool,
+) {
+	blob := format.fume_view(data) or_return
+	local: [3]f32
+	local, half = fume_local_box(blob.bounds_min, blob.bounds_max, pose.scale)
+	return ecs.position_offset(
+			pose.position,
+			linalg.quaternion128_mul_vector3(pose.rotation, local),
+		),
+		half,
+		true
+}
+
+// fume_box_tiles is what a box covers of a view's tiles, from its corners relative to the camera. It is nothing for a
+// box that is wholly behind the near plane, beyond an orthographic view's far plane or outside a side of the view, and
+// every tile for a box that crosses a perspective view's near plane. Otherwise it is the tiles under the corners' rect
+// on the screen, with a pixel more on each side for the jitter. An orthographic view projects a corner behind its near
+// plane as it does any other. projection is the view's, as the shaders take it, and size its pixels.
+fume_box_tiles :: proc(
+	view_projection: matrix[4, 4]f32,
+	rotation: quaternion128,
+	projection: View_Projection,
+	size: [2]u32,
+	corners: [8][3]f32,
+) -> Fume_Tiles {
+	if size.x == 0 || size.y == 0 {
+		return nil
+	}
+	to_view := conj(rotation)
+	// A far plane of 0 is a perspective projection (see View_Projection).
+	near, far := projection.z, projection.w
+	behind, beyond: int
+	// Outside the left, right, bottom and top sides.
+	outside: [4]int
+	clips: [8][4]f32
+	for c, i in corners {
+		z := linalg.quaternion128_mul_vector3(to_view, c).z
+		behind += int(z < near)
+		beyond += int(far != 0 && z > far)
+		clip := view_projection * [4]f32{c.x, c.y, c.z, 1}
+		outside[0] += int(clip.x < -clip.w)
+		outside[1] += int(clip.x > clip.w)
+		outside[2] += int(clip.y < -clip.w)
+		outside[3] += int(clip.y > clip.w)
+		clips[i] = clip
+	}
+	if behind == 8 || beyond == 8 || slice.contains(outside[:], 8) {
+		return nil
+	}
+	if behind > 0 && far == 0 {
+		return Fume_Every_Tile{}
+	}
+	pixels := [2]f32{f32(size.x), f32(size.y)}
+	low, high := pixels, [2]f32{}
+	for clip in clips {
+		// As sprite_bin.hlsl places a sprite: y down.
+		p := (clip.xy / clip.w * [2]f32{0.5, -0.5} + 0.5) * pixels
+		low, high = linalg.min(low, p), linalg.max(high, p)
+	}
+	low = linalg.clamp(low - 1, 0, pixels - 1)
+	high = linalg.clamp(high + 1, 0, pixels - 1)
+	return Fume_Tile_Rect {
+		{u32(low.x) / FUME_TILE, u32(low.y) / FUME_TILE},
+		{u32(high.x) / FUME_TILE, u32(high.y) / FUME_TILE},
+	}
+}
+
+// set_fume_tile_bits sets a record's bit in the tiles that it covers, of a view of tiles tiles.
+set_fume_tile_bits :: proc(bits: []u32, tiles: [2]u32, covered: Fume_Tiles, record: int) {
+	low, high: [2]u32
+	switch c in covered {
+	case Fume_Tile_Rect:
+		low, high = c.min, linalg.min(c.max, tiles - 1)
+	case Fume_Every_Tile:
+		low, high = {0, 0}, tiles - 1
+	case:
+		return
+	}
+	word, bit := u32(record / 32), u32(1) << u32(record % 32)
+	for y in low.y ..= high.y {
+		for x in low.x ..= high.x {
+			bits[(y * tiles.x + x) * FUME_TILE_WORDS + word] |= bit
+		}
+	}
+}
+
+// find_fume_slot is a renderer's slot, or nil when it has none.
+@(private = "file")
+find_fume_slot :: proc(fs: ^Fumes, e: ecs.Entity) -> ^Fume_Slot {
+	for &entry in fs.slots {
+		if slot, ok := &entry.?; ok && slot.entity == e {
+			return slot
+		}
+	}
+	return nil
+}
+
+// find_fume_sequence is a fume's sequence, or nil when no renderer has asked for it.
+@(private = "file")
+find_fume_sequence :: proc(fs: ^Fumes, guid: format.Guid) -> ^Fume_Sequence {
+	for &entry in fs.sequences {
+		if seq, ok := &entry.?; ok && seq.guid == guid {
+			return seq
+		}
+	}
+	return nil
+}
+
+// fume_slot is a renderer's slot, or a new one the first time that it is seen, or nil when every slot is in use.
+@(private = "file")
+fume_slot :: proc(fs: ^Fumes, e: ecs.Entity) -> ^Fume_Slot {
+	empty: ^Maybe(Fume_Slot)
+	for &entry in fs.slots {
+		if slot, ok := &entry.?; ok {
+			if slot.entity == e {
+				return slot
+			}
+		} else if empty == nil {
+			empty = &entry
+		}
+	}
+	if empty == nil {
+		return nil
+	}
+	empty^ = Fume_Slot {
+		entity = e,
+	}
+	slot, _ := &empty.?
+	return slot
+}
+
+// ask_fume_sequence is the sequence of a fume, which the first renderer to ask for it loads, or nil when every
+// sequence is in use. It counts as asked for this frame.
+@(private = "file")
+ask_fume_sequence :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	assets: ^asset.Assets,
+	guid: format.Guid,
+) -> ^Fume_Sequence {
+	empty: ^Maybe(Fume_Sequence)
+	for &entry in fs.sequences {
+		if seq, ok := &entry.?; ok {
+			if seq.guid == guid {
+				seq.seen = fs.frame
+				return seq
+			}
+		} else if empty == nil {
+			empty = &entry
+		}
+	}
+	if empty == nil {
+		return nil
+	}
+	empty^ = Fume_Sequence {
+		guid = guid,
+		seen = fs.frame,
+	}
+	seq, _ := &empty.?
+	loaded: bool
+	if seq.handle, loaded = asset.load(assets, guid); !loaded {
+		change_fume_sequence(fs, platform, seq, Sequence_Unloaded{fs.frame})
+	}
+	return seq
+}
+
+// fume_sequence_blob gives a sequence's blob and its version once it loads, and keeps the sequence's places in the
+// pool up to date with them: a new version places it again, and so does a refusal that lapsed. It is false while the
+// blob is not loaded, or is not a fume's.
+@(private = "file")
+fume_sequence_blob :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	assets: ^asset.Assets,
+	seq: ^Fume_Sequence,
+) -> (
+	data: []byte,
+	blob: ^format.Fume_Blob,
+	version: u32,
+	ok: bool,
+) {
+	if unloaded, is_unloaded := seq.state.(Sequence_Unloaded); is_unloaded {
+		if fs.frame - unloaded.tried < RESIDENT_RETRY_FRAMES {
+			return
+		}
+		handle, loaded := asset.load(assets, seq.guid)
+		if !loaded {
+			change_fume_sequence(fs, platform, seq, Sequence_Unloaded{fs.frame})
+			return
+		}
+		seq.handle = handle
+		change_fume_sequence(fs, platform, seq, nil)
+	}
+	data = asset.data(assets, seq.handle) or_return
+	version = asset.version(assets, seq.handle)
+	// fume_view gives nil for a blob that is not a fume's.
+	blob, ok = format.fume_view(data)
+	switch s in seq.state {
+	case Sequence_Placed:
+		if s.version != version {
+			place_fume_sequence(fs, platform, seq, data, blob, version)
+		}
+	case Sequence_Refused:
+		if s.version != version || fume_refusal_lapsed(fs, s.reason) {
+			place_fume_sequence(fs, platform, seq, data, blob, version)
+		}
+	case Sequence_Unloaded:
+	case:
+		place_fume_sequence(fs, platform, seq, data, blob, version)
+	}
+	return
+}
+
+// fume_refusal_lapsed is whether what refused a sequence may have changed for the same version of its blob.
+@(private = "file")
+fume_refusal_lapsed :: proc(fs: ^Fumes, reason: Fume_Refusal) -> bool {
+	switch r in reason {
+	case Refused_Blob:
+		return false
+	case Refused_Not_Fitting:
+		return r.frees != fs.frees
+	case Refused_Without_Pool:
+		return fs.pool != {} || fs.frame - r.tried >= RESIDENT_RETRY_FRAMES
+	}
+	return false
+}
+
+// place_fume_sequence gives each frame of a sequence's first mip that has density a range of the pool, which it copies
+// into from then on. A sequence whose frames do not all fit takes none, and is refused. blob is nil for a blob that is
+// not a fume's.
+@(private = "file")
+place_fume_sequence :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	seq: ^Fume_Sequence,
+	data: []byte,
+	blob: ^format.Fume_Blob,
+	version: u32,
+) {
+	// A version that was refused before is not logged again when it is tried again.
+	before, was_refused := seq.state.(Sequence_Refused)
+	quiet := was_refused && before.version == version
+	change_fume_sequence(fs, platform, seq, nil)
+	if blob == nil {
+		refuse_fume_sequence(
+			fs,
+			platform,
+			seq,
+			{version, Refused_Blob{}},
+			quiet,
+			data,
+			nil,
+			"is not a fume's blob",
+		)
+		return
+	}
+	for i in 0 ..< blob.frame_count {
+		size := format.fume_frame(data, blob, 0, i).size
+		if size > MAX_FUME_FRAME_BYTES {
+			reason := fmt.tprintf(
+				"has a frame, %d, of %.1f MiB, which is more than the %d MiB that a frame may have",
+				i,
+				f64(size) / mem.Megabyte,
+				MAX_FUME_FRAME_BYTES / mem.Megabyte,
+			)
+			refused := Sequence_Refused{version, Refused_Blob{}}
+			refuse_fume_sequence(fs, platform, seq, refused, quiet, data, blob, reason)
+			return
+		}
+	}
+	if fs.pool == {} {
+		fs.pool = platform.gpu_create_buffer(
+			{size = FUME_POOL_BYTES, usage = {.Storage}, label = "fume pool"},
+			nil,
+		)
+		if fs.pool == {} {
+			refuse_fume_sequence(
+				fs,
+				platform,
+				seq,
+				{version, Refused_Without_Pool{fs.frame}},
+				quiet,
+				data,
+				blob,
+				"has no pool",
+			)
+			return
+		}
+		clear(&fs.free)
+		append(&fs.free, Pool_Range{0, FUME_POOL_BYTES / FUME_POOL_ALIGN})
+	}
+	frames := make([]Fume_Frame_State, blob.frame_count, platform.heap_allocator)
+	for &frame, i in frames {
+		record := format.fume_frame(data, blob, 0, u32(i))
+		if record.size == 0 {
+			frame = Frame_Resident{}
+			continue
+		}
+		units := (record.size + FUME_POOL_ALIGN - 1) / FUME_POOL_ALIGN
+		first, fits := pool_allocate(&fs.free, units)
+		if !fits {
+			// The ranges that it took go back. They were never placed, so no sequence that waits tries again for them.
+			for taken in frames[:i] {
+				if copying, is_copying := taken.(Frame_Copying); is_copying {
+					pool_free(&fs.free, copying.range.first, copying.range.count)
+				}
+			}
+			delete(frames, platform.heap_allocator)
+			needed: u64
+			for k in 0 ..< blob.frame_count {
+				needed += u64(format.fume_frame(data, blob, 0, k).size)
+			}
+			reason := fmt.tprintf(
+				"needs %.1f MiB for its frames, which do not fit the free ranges of the pool of %d MiB",
+				f64(needed) / mem.Megabyte,
+				FUME_POOL_BYTES / mem.Megabyte,
+			)
+			// The sequence gave back what it held at the start, so frees already counts its own ranges.
+			refused := Sequence_Refused{version, Refused_Not_Fitting{fs.frees}}
+			refuse_fume_sequence(fs, platform, seq, refused, quiet, data, blob, reason)
+			return
+		}
+		frame = Frame_Copying{{first, units}}
+	}
+	change_fume_sequence(fs, platform, seq, Sequence_Placed{version, frames})
+}
+
+// refuse_fume_sequence refuses a sequence's version, which logs it with reason unless quiet.
+@(private = "file")
+refuse_fume_sequence :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	seq: ^Fume_Sequence,
+	refused: Sequence_Refused,
+	quiet: bool,
+	data: []byte,
+	blob: ^format.Fume_Blob,
+	reason: string,
+) {
+	change_fume_sequence(fs, platform, seq, refused)
+	if quiet {
+		return
+	}
+	buffer: [32]u8
+	name := format.guid_format(seq.guid, &buffer)
+	if blob != nil {
+		name = format.blob_string(data, blob.source_path)
+	}
+	log.warnf("render: the fume %s %s, so it does not draw", name, reason)
+}
+
+// change_fume_sequence is the one writer of a sequence's state. A placed sequence that changes gives its ranges back to
+// the pool, which the next frame's copy may write at once. That is safe while the copy and every pass that reads the
+// pool run on the graphics queue, in order. A reader on the compute queue would need the ranges to wait out the frames
+// in flight first, as the mesh pages' table ranges do.
+@(private = "file")
+change_fume_sequence :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	seq: ^Fume_Sequence,
+	state: Fume_Sequence_State,
+) {
+	if placed, was_placed := seq.state.(Sequence_Placed); was_placed {
+		for frame in placed.frames {
+			range: Pool_Range
+			switch s in frame {
+			case Frame_Copying:
+				range = s.range
+			case Frame_Resident:
+				range = s.range
+			}
+			if range.count > 0 {
+				pool_free(&fs.free, range.first, range.count)
+			}
+		}
+		delete(placed.frames, platform.heap_allocator)
+		fs.frees += 1
+	}
+	seq.state = state
+}
+
+// leave_fume_sequence gives a sequence's ranges back and lets its asset go.
+@(private = "file")
+leave_fume_sequence :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	assets: ^asset.Assets,
+	seq: ^Fume_Sequence,
+) {
+	change_fume_sequence(fs, platform, seq, nil)
+	if seq.handle != {} && assets != nil {
+		asset.unload(assets, seq.handle)
+	}
+	seq.handle = {}
+}
+
+@(private = "file")
+log_fumes_full :: proc(fs: ^Fumes, what: string) {
+	if !fs.full_logged {
+		log.warnf(
+			"render: more than %d %s play at once, so some renderers do not play",
+			MAX_FUMES,
+			what,
+		)
+		fs.full_logged = true
+	}
+}
+
+// fume_shown is a renderer's frame as the views draw it.
+@(private = "file")
+fume_shown :: proc(
+	e: ecs.Entity,
+	pose: ecs.Transform,
+	renderer: Fume_Renderer,
+	data: []byte,
+	blob: ^format.Fume_Blob,
+	index: u32,
+	range: Pool_Range,
+) -> Fume_Shown {
+	density := renderer.density > 0 ? renderer.density : 1
+	tint := [3]f32{1, 1, 1}
+	if renderer.tint != {} {
+		tint = linalg.max(renderer.tint, 0)
+	}
+	return {
+		entity = e,
+		pose = pose,
+		frame = format.fume_frame(data, blob, 0, index),
+		base = range.first * FUME_POOL_ALIGN,
+		voxel = blob.voxel,
+		bounds_min = blob.bounds_min,
+		bounds_max = blob.bounds_max,
+		density_max = blob.density_max,
+		extinction = blob.extinction * density,
+		albedo = blob.albedo * tint,
+		anisotropy = blob.anisotropy,
+	}
+}
+
+// add_fume_copy_pass copies the frames that wait for the pool, in the sequences' order and each sequence's frames' order,
+// up to FUME_COPY_BYTES and as much as the upload ring has room for. Each frame decompresses on the job threads into the
+// upload ring, and is checked there: its block's checksum, and its groups against its record. A frame that fails refuses
+// its sequence. A frame is resident once the frame that copies it executes.
+@(private = "file")
+add_fume_copy_pass :: proc(f: ^Frame, assets: ^asset.Assets) {
+	r := f.renderer
+	fs := &r.fumes
+	platform := r.platform
+	if fs.pool == {} {
+		return
+	}
+	loads := make([dynamic]Fume_Load, platform.frame_allocator)
+	bytes := 0
+	plan: for &entry, s in fs.sequences {
+		seq := (&entry.?) or_continue
+		placed := (&seq.state.(Sequence_Placed)) or_continue
+		data, loaded := asset.data(assets, seq.handle)
+		if !loaded || asset.version(assets, seq.handle) != placed.version {
+			continue
+		}
+		blob := format.fume_view(data) or_continue
+		for state, i in placed.frames {
+			copying := state.(Frame_Copying) or_continue
+			record := format.fume_frame(data, blob, 0, u32(i))
+			if bytes > 0 && bytes + int(record.size) > FUME_COPY_BYTES {
+				break plan
+			}
+			upload, uploaded := platform.gpu_upload(int(record.size), FUME_POOL_ALIGN)
+			if !uploaded {
+				break plan
+			}
+			bytes += int(record.size)
+			append(
+				&loads,
+				Fume_Load {
+					sequence = s,
+					guid = seq.guid,
+					version = placed.version,
+					frame = u32(i),
+					range = copying.range,
+					record = record,
+					block = format.fume_frame_block(data, record),
+					upload = upload,
+				},
+			)
+		}
+	}
+	if len(loads) == 0 {
+		return
+	}
+	if platform.jobs_run != nil {
+		list := make([]jobs.Job, len(loads), platform.frame_allocator)
+		for &load, i in loads {
+			list[i] = {decompress_fume_frame, &load}
+		}
+		counter: jobs.Counter
+		platform.jobs_run(list, &counter)
+		platform.jobs_wait(&counter)
+	} else {
+		for &load in loads {
+			decompress_fume_frame(&load)
+		}
+	}
+	for load in loads {
+		if load.ok {
+			continue
+		}
+		seq := (&fs.sequences[load.sequence].?) or_continue
+		placed := seq.state.(Sequence_Placed) or_continue
+		if placed.version != load.version {
+			continue
+		}
+		data, _ := asset.data(assets, seq.handle)
+		blob, _ := format.fume_view(data)
+		reason := fmt.tprintf(
+			"has a frame, %d, that is not the one that its table names",
+			load.frame,
+		)
+		refused := Sequence_Refused{load.version, Refused_Blob{}}
+		refuse_fume_sequence(fs, platform, seq, refused, false, data, blob, reason)
+	}
+	// A refused sequence's other frames have no ranges to copy into any more.
+	kept := 0
+	for load in loads {
+		if load.ok && fume_load_current(fs, load) {
+			loads[kept] = load
+			kept += 1
+		}
+	}
+	if kept == 0 {
+		return
+	}
+	c := new(Fume_Copy, platform.frame_allocator)
+	c^ = {
+		fumes = fs,
+		pool  = import_buffer(f.graph, fs.pool),
+		loads = loads[:kept],
+	}
+	pass := add_compute_pass(f.graph, "fume copy", run_fume_copy, c)
+	copy_dest(f.graph, pass, c.pool)
+	on_executed(f.graph, commit_fume_copies, c)
+}
+
+@(private = "file")
+decompress_fume_frame :: proc(data: rawptr) {
+	load := (^Fume_Load)(data)
+	if hash.fnv32a(load.block) != load.record.checksum {
+		return
+	}
+	out := load.upload.data[:load.record.size]
+	if lz4.decompress(load.block, out) {
+		_, load.ok = format.fume_frame_parts(load.record, out)
+	}
+}
+
+@(private = "file")
+run_fume_copy :: proc(ctx: ^Pass_Context) {
+	c := (^Fume_Copy)(ctx.data)
+	pool := gpu_buffer(ctx.graph, c.pool)
+	for load in c.loads {
+		gpu.cmd_copy_buffer(
+			ctx.cb,
+			load.upload.buffer,
+			load.upload.offset,
+			pool,
+			load.range.first * FUME_POOL_ALIGN,
+			load.record.size,
+		)
+	}
+}
+
+// fume_load_current is whether a load's frame still waits in its range: its sequence is the same and placed at the
+// same version, and the frame copies into the same range.
+@(private = "file")
+fume_load_current :: proc(fs: ^Fumes, load: Fume_Load) -> bool {
+	seq := fs.sequences[load.sequence].? or_return
+	placed := seq.state.(Sequence_Placed) or_return
+	if seq.guid != load.guid || placed.version != load.version {
+		return false
+	}
+	copying := placed.frames[load.frame].(Frame_Copying) or_return
+	return copying.range == load.range
+}
+
+// commit_fume_copies is what a frame that executed leaves: the frames that it copied are resident, unless their
+// sequence changed since.
+@(private = "file")
+commit_fume_copies :: proc(data: rawptr) {
+	c := (^Fume_Copy)(data)
+	fs := c.fumes
+	for load in c.loads {
+		if !fume_load_current(fs, load) {
+			continue
+		}
+		seq, _ := &fs.sequences[load.sequence].?
+		placed, _ := &seq.state.(Sequence_Placed)
+		placed.frames[load.frame] = Frame_Resident{load.range}
+	}
+}
+
+// fume_view_draws writes a view's records and tiles: of the renderers whose sequence's box the view sees, the nearest
+// MAX_FRAME_FUMES, each whose shown frame's box covers a tile. A view without any draws no fumes.
+@(private = "file")
+fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
+	if len(shown) == 0 {
+		return
+	}
+	r := f.renderer
+	fs := &r.fumes
+	platform := r.platform
+	Candidate :: struct {
+		index:    int,
+		distance: f32,
+		entity:   ecs.Entity,
+	}
+	candidates := make([dynamic]Candidate, platform.frame_allocator)
+	for s, i in shown {
+		center, half := fume_view_box(s, s.bounds_min, s.bounds_max, f.view.position)
+		corners := fume_box_corners(center, half, s.pose.rotation)
+		if fume_box_tiles(f.view_projection, f.view.rotation, f.projection, f.size, corners) ==
+		   nil {
+			continue
+		}
+		append(
+			&candidates,
+			Candidate{i, fume_box_distance(center, half, s.pose.rotation), s.entity},
+		)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	slice.sort_by(candidates[:], proc(a, b: Candidate) -> bool {
+		return a.distance < b.distance || (a.distance == b.distance && a.entity < b.entity)
+	})
+	tiles := (f.size + FUME_TILE - 1) / FUME_TILE
+	bits := make([]u32, int(tiles.x * tiles.y) * FUME_TILE_WORDS, platform.frame_allocator)
+	records := make([dynamic]Fume_Record, platform.frame_allocator)
+	for c in candidates {
+		if len(records) == MAX_FRAME_FUMES {
+			if !fs.view_logged {
+				log.warnf(
+					"render: a view sees more than %d fume renderers, so the farthest do not draw",
+					MAX_FRAME_FUMES,
+				)
+				fs.view_logged = true
+			}
+			break
+		}
+		s := shown[c.index]
+		record := fume_record(s, f.view.position) or_continue
+		center, half := fume_view_box(s, s.frame.bounds_min, s.frame.bounds_max, f.view.position)
+		covered := fume_box_tiles(
+			f.view_projection,
+			f.view.rotation,
+			f.projection,
+			f.size,
+			fume_box_corners(center, half, s.pose.rotation),
+		)
+		if covered == nil {
+			continue
+		}
+		set_fume_tile_bits(bits, tiles, covered, len(records))
+		append(&records, record)
+	}
+	if len(records) == 0 {
+		return
+	}
+	draws := new(Fume_Draws, platform.frame_allocator)
+	ok: bool
+	if draws.records, ok = upload_bytes(platform, slice.to_bytes(records[:])); !ok {
+		return
+	}
+	if draws.tiles, ok = upload_bytes(platform, slice.to_bytes(bits)); !ok {
+		return
+	}
+	draws.count, draws.tile_count = len(records), tiles
+	draws.pool = import_buffer(f.graph, fs.pool)
+	f.fumes = draws
+}
+
+// fume_record is a shown renderer's record relative to a camera. A renderer whose scale is about 0 on an axis has none.
+@(private)
+fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_Record, ok: bool) {
+	scale := s.pose.scale
+	// Written so that a scale or a voxel that is not a number has no record either.
+	if !(abs(scale.x) >= 1e-6 && abs(scale.y) >= 1e-6 && abs(scale.z) >= 1e-6 && s.voxel > 0) {
+		return
+	}
+	at := ecs.position_sub(s.pose.position, camera)
+	origin := [3]f32{f32(s.frame.origin.x), f32(s.frame.origin.y), f32(s.frame.origin.z)}
+	// The fume's space is the pose's axes, scaled: a place in it is the dot of each axis with the place from the pose,
+	// over the axis's scale, and in the grid, that over the voxel, from the grid's corner.
+	for k in 0 ..< 3 {
+		axis: [3]f32
+		axis[k] = 1
+		m := linalg.quaternion128_mul_vector3(s.pose.rotation, axis) / (scale[k] * s.voxel)
+		record.to_grid[k] = {m.x, m.y, m.z, -linalg.dot(m, at) - origin[k]}
+	}
+	record.grid_min = s.frame.bounds_min / s.voxel - origin
+	record.grid_max = s.frame.bounds_max / s.voxel - origin
+	record.groups = s.base + s.frame.groups
+	record.bricks = s.base + s.frame.bricks
+	record.ranges = s.base + s.frame.ranges
+	record.occlusion = s.base + s.frame.occlusion
+	record.extent = s.frame.extent
+	record.density_max = s.density_max
+	record.extinction = s.extinction
+	record.voxel = s.voxel * min(abs(scale.x), abs(scale.y), abs(scale.z))
+	record.albedo, record.anisotropy = s.albedo, s.anisotropy
+	return record, true
+}
+
+// fume_local_box is a box in a fume's space, scaled: its center from the pose, and its half size, along the pose's axes.
+@(private = "file")
+fume_local_box :: proc(bounds_min, bounds_max, scale: [3]f32) -> (center, half: [3]f32) {
+	return (bounds_min +
+		bounds_max) * 0.5 * scale, linalg.abs((bounds_max - bounds_min) * 0.5 * scale)
+}
+
+// fume_view_box is a box in a shown renderer's fume space, relative to a camera: its center, and its half size along
+// the pose's axes.
+@(private = "file")
+fume_view_box :: proc(
+	s: Fume_Shown,
+	bounds_min, bounds_max: [3]f32,
+	camera: ecs.World_Position,
+) -> (
+	center, half: [3]f32,
+) {
+	local: [3]f32
+	local, half = fume_local_box(bounds_min, bounds_max, s.pose.scale)
+	center =
+		ecs.position_sub(s.pose.position, camera) +
+		linalg.quaternion128_mul_vector3(s.pose.rotation, local)
+	return
+}
+
+@(private = "file")
+fume_box_corners :: proc(center, half: [3]f32, rotation: quaternion128) -> (corners: [8][3]f32) {
+	for &c, i in corners {
+		sign := [3]f32{(i & 1) != 0 ? 1 : -1, (i & 2) != 0 ? 1 : -1, (i & 4) != 0 ? 1 : -1}
+		c = center + linalg.quaternion128_mul_vector3(rotation, sign * half)
+	}
+	return
+}
+
+// fume_box_distance is how far the camera, at the origin, is from the nearest point of a box: 0 inside it.
+@(private = "file")
+fume_box_distance :: proc(center, half: [3]f32, rotation: quaternion128) -> f32 {
+	local := linalg.quaternion128_mul_vector3(conj(rotation), -center)
+	return linalg.length(local - linalg.clamp(local, -half, half))
+}

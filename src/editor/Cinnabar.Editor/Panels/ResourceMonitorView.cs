@@ -131,6 +131,8 @@ public sealed class ResourceMonitorView : Grid
                 .. g.GiCascades.Select((c, k) => ($"GI cascade {k} probes", c.Dropped > 0 ? $"{c.Active:N0} / {c.Slots:N0}, {c.Dropped:N0} dropped" : $"{c.Active:N0} / {c.Slots:N0}")),
                 // The reflections: while the quality has the probes, the probes, the slots whose probe has a cube and the faces captured, and their memory.
                 .. ReflectionProbeRows(g),
+                // The pool of fume frames, once a fume renderer asks for a sequence: the frames in it, and the bytes that they take of it.
+                .. FumeRows(g),
                 ("Behaviours", $"{g.Behaviours:N0}"),
                 ("Script memory", ResourceStats.Bytes(g.ScriptBytes)),
                 ("Engine's part", ResourceStats.Bytes(g.ScriptBytes - Math.Min(modules, g.ScriptBytes))),
@@ -263,6 +265,17 @@ public sealed class ResourceMonitorView : Grid
         if (g.ReflectionMemory > 0)
         {
             yield return ("Reflection memory", ResourceStats.Bytes(g.ReflectionMemory));
+        }
+    }
+
+    // The pool of fume frames' rows, none before a fume renderer asks for a sequence (see docs/rendering/fumes.md#the-pool):
+    // the frames that are resident, and the bytes that the sequences' frames take of the pool.
+    internal static IEnumerable<(string Name, string Value)> FumeRows(Link.Protocol.GameStats g)
+    {
+        if (g.FumePoolCapacity > 0)
+        {
+            yield return ("Fume frames resident", $"{g.FumeFrames:N0}");
+            yield return ("Fume pool", $"{ResourceStats.Bytes(g.FumePoolBytes)} / {ResourceStats.Bytes(g.FumePoolCapacity)} ({g.FumePoolBytes * 100.0 / g.FumePoolCapacity:0}% full)");
         }
     }
 

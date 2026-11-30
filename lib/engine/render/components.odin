@@ -25,6 +25,7 @@ REFLECTION_PROBE_ID :: ecs.Component_Id(54)
 // 56 is the Sprite_Renderer (see sheet_sprites.odin).
 TINT_ID :: ecs.Component_Id(57)
 // 58 is the Depth_Of_Field settings component (see settings.odin).
+FUME_RENDERER_ID :: ecs.Component_Id(59)
 // 160 is the Cinematic_Camera (see cinematic_camera.odin).
 
 // The view of a Camera that leaves a field at 0, as a component added in the editor does.
@@ -211,6 +212,35 @@ Reflection_Probe :: struct {
 	update:            Reflection_Probe_Update,
 }
 
+// Fume_Renderer places a fume asset at its entity's Transform: a sequence of frames of density, which plays by its own
+// clock (see docs/rendering/fumes.md#the-component). The entity's scale scales the volume, and its extinction stays per
+// meter of the world. A new asset, a new time or a new version of the asset's blob starts the sequence again.
+Fume_Renderer :: struct {
+	// Without one, or until its frame is in the pool, the renderer draws nothing.
+	fume:         format.Guid `asset:"fume"`,
+	// Seconds into the sequence at which it starts, or at which it stays while paused.
+	time:         f32 `editor:"range=0,3600"`,
+	// Shows the frame at time, so a cutscene that keys time on a paused renderer scrubs it.
+	paused:       bool,
+	// Scales the rate at which the sequence plays. 0 means 1.
+	rate_scale:   f32 `editor:"range=0,10"`,
+	// Multiplies the asset's extinction. 0 means 1.
+	density:      f32 `editor:"range=0,100"`,
+	// Multiplies the asset's albedo. 0 means white.
+	tint:         [3]f32 `editor:"color"`,
+	// Whether the lights' shadow views of the volumes march it.
+	cast_shadows: bool,
+}
+
+// A Fume_Renderer that is added in the editor or by a script plays at its asset's rate, with its asset's look, and
+// casts shadows.
+DEFAULT_FUME_RENDERER :: Fume_Renderer {
+	rate_scale   = 1,
+	density      = 1,
+	tint         = 1,
+	cast_shadows = true,
+}
+
 // register_components registers the render components, with the settings components that volumes carry (see Fog and
 // the others in settings.odin). Call it with the engine's components and volume.register_components, in init and
 // on_reload.
@@ -241,6 +271,13 @@ register_components :: proc(r: ^ecs.Registry) {
 	ecs.register_component(r, Line_Light, LINE_LIGHT_ID, category = "Lighting")
 	ecs.register_component(r, Surface_Renderer, SURFACE_RENDERER_ID, category = "Rendering")
 	ecs.register_component(r, Particle_System, PARTICLE_SYSTEM_ID, category = "Rendering")
+	ecs.register_component(
+		r,
+		Fume_Renderer,
+		FUME_RENDERER_ID,
+		DEFAULT_FUME_RENDERER,
+		category = "Rendering",
+	)
 	ecs.register_component(
 		r,
 		Instanced_Mesh_Renderer,
