@@ -321,6 +321,47 @@ fume_sample :: proc "contextless" (brick: Fume_Brick, range: Fume_Range, x, y, z
 	return low + (high - low) * f32(code) / FUME_CODE_MAX
 }
 
+// fume_occlusion_at is a frame's baked occlusion at v, in voxels from the corner lattice point of its grid, from 0 to 1,
+// as the march blends it before it raises it to the renderer's density: each block's byte stands at the block's middle,
+// and the lookup is trilinear between the 8 around v, which the blocks at the grid's edges are held at. A frame without
+// density has no blocks and occludes nothing, so it is 1, and so are parts with fewer bytes than the frame's blocks.
+fume_occlusion_at :: proc "contextless" (
+	parts: Fume_Frame_Parts,
+	f: Fume_Frame,
+	v: [3]f32,
+) -> f32 {
+	blocks := fume_block_extent(f.extent)
+	if blocks.x == 0 ||
+	   blocks.y == 0 ||
+	   blocks.z == 0 ||
+	   u64(len(parts.occlusion)) < fume_group_count(blocks) {
+		return 1
+	}
+	size := FUME_BLOCK_GROUPS * FUME_GROUP_VOXELS
+	low, high: [3]u32
+	t: [3]f32
+	for k in 0 ..< 3 {
+		last := f32(blocks[k]) - 1
+		u := clamp(v[k] / f32(size[k]) - 0.5, 0, last)
+		low[k] = min(u32(u), u32(max(last - 1, 0)))
+		high[k] = min(low[k] + 1, blocks[k] - 1)
+		t[k] = u - f32(low[k])
+	}
+	at :: proc "contextless" (parts: Fume_Frame_Parts, blocks: [3]u32, x, y, z: u32) -> f32 {
+		return f32(parts.occlusion[x + blocks.x * (y + blocks.y * z)]) / 255
+	}
+	lerp :: proc "contextless" (a, b, t: f32) -> f32 {
+		return a + (b - a) * t
+	}
+	result: [2]f32
+	for z, k in ([2]u32{low.z, high.z}) {
+		a := lerp(at(parts, blocks, low.x, low.y, z), at(parts, blocks, high.x, low.y, z), t.x)
+		b := lerp(at(parts, blocks, low.x, high.y, z), at(parts, blocks, high.x, high.y, z), t.x)
+		result[k] = lerp(a, b, t.y)
+	}
+	return lerp(result[0], result[1], t.z)
+}
+
 // Fume_Frame_Entry is a frame as fume_write takes it: its record, whose offset and compressed size come from its
 // block.
 Fume_Frame_Entry :: struct {

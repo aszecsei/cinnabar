@@ -1,6 +1,6 @@
 // fog_at and air_and_fog_at, the fog volume's lookup and the aerial perspective volume's with it, which the forward
-// template, the sprite renderers and the sprites' light pass share (see docs/rendering/fog.md#volumetric-fog and
-// docs/rendering/sky.md#aerial-perspective). The file that includes it includes material_lighting.hlsli first, and its
+// template, the sprite renderers, the sprites' light pass and the fumes' march share (see
+// docs/rendering/fog.md#volumetric-fog and docs/rendering/sky.md#aerial-perspective). The file that includes it includes material_lighting.hlsli first, and its
 // push constants have the integrated fog volume in fog and the aerial perspective volume in aerial.
 #ifndef FOG_AT_HLSLI
 #define FOG_AT_HLSLI

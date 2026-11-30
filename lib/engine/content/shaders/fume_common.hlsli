@@ -10,17 +10,19 @@
 // is in one tile, and it has a bit for each of a view's records in its FUME_TILE_WORDS words, x fastest.
 static const uint FUME_TILE = 32;
 static const uint FUME_TILE_WORDS = 2;
-// Match lib/engine/asset/format/fume.odin: a brick is 4 voxels a side, with 5 samples a side of 4 bits in 64 bytes, and a
-// group is 4 x 4 x 2 bricks.
+// Match lib/engine/asset/format/fume.odin: a brick is 4 voxels a side, with 5 samples a side of 4 bits in 64 bytes, a
+// group is 4 x 4 x 2 bricks, and a byte of occlusion covers a block of 2 x 2 x 4 groups, 32 voxels a side.
 static const uint FUME_BRICK_BYTES = 64;
 static const float FUME_CODE_MAX = 15;
 static const uint3 FUME_GROUP_VOXELS = uint3(16, 16, 8);
+static const float FUME_BLOCK_VOXELS = 32;
 
 // Matches Fume_Record in lib/engine/render/fumes.odin: a renderer that the view draws, relative to its camera.
 // to_grid's rows take a place relative to the camera to the shown frame's grid, in voxels from its corner lattice
 // point. grid_min and grid_max are the frame's box in that grid. groups, bricks, ranges and occlusion are where its parts
 // are in the pool, in bytes, and extent its groups on each axis. extinction is per meter of the world at a density of 1,
-// and voxel the frame's voxel in meters of the world.
+// and voxel the frame's voxel in meters of the world. blocks is the occlusion's blocks on each axis, and density the
+// renderer's, which the occlusion is raised to.
 struct Fume_Record {
 	float4 to_grid[3];
 	float3 grid_min;
@@ -35,6 +37,8 @@ struct Fume_Record {
 	float voxel;
 	float3 albedo;
 	float anisotropy;
+	uint3 blocks;
+	float density;
 };
 
 Fume_Record load_fume_record(uint records, uint offset, uint index) {
@@ -111,6 +115,30 @@ float fume_density(ByteAddressBuffer pool, Fume_Record f, float3 v) {
 	float code = lerp(lerp(lerp(a.x, a.y, t.x), lerp(b.x, b.y, t.x), t.y), lerp(lerp(c.x, c.y, t.x), lerp(d.x, d.y, t.x), t.y), t.z);
 	float2 range = brick_range(pool, f.ranges, index);
 	return lerp(range.x, range.y, code / FUME_CODE_MAX) * f.density_max;
+}
+
+// occlusion_byte is a record's occlusion of block b, from 0 to 1: a byte in the array at f.occlusion, x fastest.
+float occlusion_byte(ByteAddressBuffer pool, Fume_Record f, uint3 b) {
+	uint at = f.occlusion + b.x + f.blocks.x * (b.y + f.blocks.y * b.z);
+	return float((pool.Load(at & ~3u) >> ((at & 3) * 8)) & 0xff) / 255;
+}
+
+// fume_occlusion is a record's baked occlusion at v, in voxels from the corner lattice point of its grid: the mean share
+// of light that gets from there to the outside of the frame's grid. Each block's byte stands at the block's middle, and
+// the lookup blends the 8 around v, which the blocks at the grid's edges are held at, as fume_occlusion_at in
+// lib/engine/asset/format/fume.odin does. The cooker baked it at the asset's extinction, so the blend is raised to the
+// renderer's density, which the record's extinction is multiplied by.
+float fume_occlusion(ByteAddressBuffer pool, Fume_Record f, float3 v) {
+	float3 last = float3(f.blocks) - 1;
+	float3 u = clamp(v / FUME_BLOCK_VOXELS - 0.5, 0, last);
+	uint3 i = min(uint3(u), uint3(max(last - 1, 0)));
+	uint3 j = min(i + 1, f.blocks - 1);
+	float3 t = u - float3(i);
+	float a = lerp(occlusion_byte(pool, f, i), occlusion_byte(pool, f, uint3(j.x, i.y, i.z)), t.x);
+	float b = lerp(occlusion_byte(pool, f, uint3(i.x, j.y, i.z)), occlusion_byte(pool, f, uint3(j.x, j.y, i.z)), t.x);
+	float c = lerp(occlusion_byte(pool, f, uint3(i.x, i.y, j.z)), occlusion_byte(pool, f, uint3(j.x, i.y, j.z)), t.x);
+	float d = lerp(occlusion_byte(pool, f, uint3(i.x, j.y, j.z)), occlusion_byte(pool, f, j), t.x);
+	return pow(lerp(lerp(a, b, t.y), lerp(c, d, t.y), t.z), f.density);
 }
 
 #endif

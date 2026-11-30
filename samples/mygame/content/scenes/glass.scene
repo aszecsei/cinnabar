@@ -1,8 +1,9 @@
 # The transparency sample, which F7 in mygame switches to: tinted glass boxes that pass through each other and through
 # an opaque pillar, with moment-based transparency on the left and sorted draws on the right, nested glass spheres
 # around a gold one, an additive hologram behind them, a Particle_System whose smoke rises beside the glass and drifts
-# through it while its sparks bounce on the floor, a fume's puff of smoke that the glass and the smoke pass through (see
-# docs/rendering/fumes.md#the-march), and a spinner that draws a ribbon trail and carries a lamp (see
+# through it while its sparks bounce on the floor, a fume's puff of smoke between the two sides, under the spinner's
+# lamp, whose edge the green glass passes through and which a spinning fan between it and the sun shadows at Low and
+# Medium (see docs/rendering/fumes.md#the-light), and a spinner that draws a ribbon trail and carries a lamp (see
 # docs/rendering/particles.md#particles), under an atmosphere's sky whose sun is the Sun's light (see
 # docs/rendering/sky.md#sky). At the Low quality, two reflection probes overlap over the glass, the sorted side's
 # Realtime, so it follows the spinning lamp (see docs/rendering/lighting-and-shadows.md#reflection-probes). The editor writes this file; see docs/editor.md#scenes.
@@ -85,7 +86,7 @@ component 52 Particle_System
 entity 5c71f0e2a4b9d316
 name = "Fume"
 component 1 Transform
-	position = [2516582399993289114, 12582912, 16777216]
+	position = [2516582400021810381, 12582912, 6710886]
 	rotation = [0, 0, 0, 1]
 	scale = [0.5, 0.5, 0.5]
 component 59 Fume_Renderer
@@ -165,6 +166,93 @@ component 35 Point_Light
 	color = [0.4, 0.7, 1]
 	intensity = 3
 	range = 5
+
+entity 7a1b2c3d4e5f6080
+name = "Fan"
+component 1 Transform
+	position = [2516582400013774094, 30131880, -9814671]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 1001 Spin
+	speed = 1.5
+
+entity 7a1b2c3d4e5f6081
+name = "Fan Hub"
+parent = @7a1b2c3d4e5f6080
+component 1 Transform
+	position = [2516582400013774094, 30131880, -9814671]
+	rotation = [0, 0, 0, 1]
+	scale = [0.12, 0.12, 0.06]
+component 2 Local_Transform
+	scale = [0.12, 0.12, 0.06]
+component 33 Mesh_Renderer
+	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
+	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	cast_shadows = true
+
+entity 7a1b2c3d4e5f6082
+name = "Fan Blade 1"
+parent = @7a1b2c3d4e5f6080
+component 1 Transform
+	position = [2516582400018052284, 30131880, -9814671]
+	rotation = [0, 0, 0, 1]
+	scale = [0.39, 0.13, 0.015]
+component 2 Local_Transform
+	offset = [0.255, 0, 0]
+	rotation = [0, 0, 0, 1]
+	scale = [0.39, 0.13, 0.015]
+component 33 Mesh_Renderer
+	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
+	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	cast_shadows = true
+
+entity 7a1b2c3d4e5f6083
+name = "Fan Blade 2"
+parent = @7a1b2c3d4e5f6080
+component 1 Transform
+	position = [2516582400013774094, 34410070, -9814671]
+	rotation = [0, 0, 0.707107, 0.707107]
+	scale = [0.39, 0.13, 0.015]
+component 2 Local_Transform
+	offset = [0, 0.255, 0]
+	rotation = [0, 0, 0.707107, 0.707107]
+	scale = [0.39, 0.13, 0.015]
+component 33 Mesh_Renderer
+	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
+	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	cast_shadows = true
+
+entity 7a1b2c3d4e5f6084
+name = "Fan Blade 3"
+parent = @7a1b2c3d4e5f6080
+component 1 Transform
+	position = [2516582400009495904, 30131880, -9814671]
+	rotation = [0, 0, 1, 0]
+	scale = [0.39, 0.13, 0.015]
+component 2 Local_Transform
+	offset = [-0.255, 0, 0]
+	rotation = [0, 0, 1, 0]
+	scale = [0.39, 0.13, 0.015]
+component 33 Mesh_Renderer
+	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
+	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	cast_shadows = true
+
+entity 7a1b2c3d4e5f6085
+name = "Fan Blade 4"
+parent = @7a1b2c3d4e5f6080
+component 1 Transform
+	position = [2516582400013774094, 25853690, -9814671]
+	rotation = [0, 0, 0.707107, -0.707107]
+	scale = [0.39, 0.13, 0.015]
+component 2 Local_Transform
+	offset = [0, -0.255, 0]
+	rotation = [0, 0, 0.707107, -0.707107]
+	scale = [0.39, 0.13, 0.015]
+component 33 Mesh_Renderer
+	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
+	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	cast_shadows = true
 
 entity 8d116ece1738f7d9
 name = "Sorted Pillar"

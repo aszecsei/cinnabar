@@ -33,7 +33,7 @@ the_fogs_sky_light_without_anisotropy_is_the_average :: proc(t: ^testing.T) {
 	}
 }
 
-// The share of light that scatters by an angle, per steradian, as henyey_greenstein in fog_inject.hlsli has it.
+// The share of light that scatters by an angle, per steradian, as henyey_greenstein in material_lighting.hlsli has it.
 @(private = "file")
 henyey_greenstein :: proc(g, cos_theta: f64) -> f64 {
 	g2 := g * g

@@ -21,8 +21,9 @@ import "cinnabar:engine/ecs"
 // that it shows. The frames of the sequences that the renderers ask for take ranges of one pool, which a pass copies
 // them into from their blobs. Each view writes a record for each renderer that it draws, relative to its camera, and
 // sets the record's bit in the screen tiles that the shown frame's box covers. Between the moments pass and the
-// transparent pass, a compute pass marches each pixel's ray through a volume of its tile, adds the volume's optical depth
-// and moments to the moments, and gives its light to the transparency composite (see docs/rendering/fumes.md#the-march).
+// transparent pass, a compute pass marches each pixel's ray through a volume of its tile, lights each sample, adds the
+// volume's optical depth and moments to the moments, and gives its light to the transparency composite (see
+// docs/rendering/fumes.md#the-march).
 
 FUME_MARCH_SHADER :: #load("../content/shaders/fume_march.hlsl.meta", string)
 
@@ -47,17 +48,28 @@ MAX_FUME_DELTA :: 0.1
 @(private = "file")
 MAX_FUME_SECONDS :: 1e12
 
-// Fume_Params are the march's: its step, in voxels of the volume, and the most steps that a ray takes, which the step
-// grows past for a longer ray.
+// Fume_Params are the march's: its step, in voxels of the volume, the most steps that a ray takes, which the step grows
+// past for a longer ray, and where a sample reads the other surfaces' transmittance.
 Fume_Params :: struct {
-	step:  f32,
-	steps: u32,
+	step:   f32,
+	steps:  u32,
+	others: Fume_Others,
 }
 
-// The one level of the march until the quality chooses it.
+// Fume_Others is where the march reads the other transparent surfaces' and the sprites' transmittance from the moments:
+// at each step's depth, or once for each span of the fog's at the span's mean depth, which is cheaper and gives the same
+// where the transmittance does not change along the span, as where no surface is near it. Matches FUME_OTHERS_EACH_STEP
+// and FUME_OTHERS_EACH_SPAN in fume_march.hlsli.
+Fume_Others :: enum u32 {
+	Each_Step,
+	Each_Span,
+}
+
+// The one level of the march until the quality chooses it: High's.
 FUME_PARAMS :: Fume_Params {
-	step  = 1,
-	steps = 128,
+	step   = 1,
+	steps  = 128,
+	others = .Each_Step,
 }
 
 // Fumes is the fume renderers' state between frames, in the Renderer: their slots, the sequences that they ask for,
@@ -184,8 +196,9 @@ Frame_Resident :: struct {
 }
 
 // Fume_Shown is a renderer that the frame shows, in frame memory: its pose, the frame that its clock is at and where
-// that frame is in the pool, its sequence's box, and its look with the renderer's density and tint. The frame's own view
-// finds them, and every view culls and bins them for its camera.
+// that frame is in the pool, its sequence's box, and its look with the renderer's density and tint, and that density,
+// which the baked occlusion is raised to. The frame's own view finds them, and every view culls and bins them for its
+// camera.
 @(private)
 Fume_Shown :: struct {
 	entity:      ecs.Entity,
@@ -201,6 +214,7 @@ Fume_Shown :: struct {
 	extinction:  f32,
 	albedo:      [3]f32,
 	anisotropy:  f32,
+	density:     f32,
 }
 
 // Fume_Record is a renderer that a view draws this frame, relative to its camera, as the march reads it.
@@ -226,9 +240,13 @@ Fume_Record :: struct {
 	// The asset's albedo times the renderer's tint, and Henyey-Greenstein's g.
 	albedo:      [3]f32,
 	anisotropy:  f32,
+	// The frame's blocks of occlusion on each axis, and the renderer's density, which the occlusion is raised to: the
+	// cooker baked it at the asset's extinction, and the record's is that times the density.
+	blocks:      [3]u32,
+	density:     f32,
 }
 
-#assert(size_of(Fume_Record) == 128)
+#assert(size_of(Fume_Record) == 144)
 
 // Fume_Draws is what a view draws of the fumes this frame, in frame memory: its records, the nearest first, and its
 // tiles' bits, FUME_TILE_WORDS words for each tile with a bit for each record, x fastest, with the pool that the
@@ -985,6 +1003,7 @@ fume_shown :: proc(
 		extinction = blob.extinction * density,
 		albedo = blob.albedo * tint,
 		anisotropy = blob.anisotropy,
+		density = density,
 	}
 }
 
@@ -1258,6 +1277,8 @@ fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_
 	record.extinction = s.extinction
 	record.voxel = s.voxel * min(abs(scale.x), abs(scale.y), abs(scale.z))
 	record.albedo, record.anisotropy = s.albedo, s.anisotropy
+	record.blocks = format.fume_block_extent(s.frame.extent)
+	record.density = s.density
 	return record, true
 }
 
@@ -1305,6 +1326,11 @@ fume_box_distance :: proc(center, half: [3]f32, rotation: quaternion128) -> f32 
 // Fume_March_Push matches Fume_March_Push in fume_march.hlsli.
 @(private = "file")
 Fume_March_Push :: struct {
+	shadow_atlas:   u32,
+	shadow_mask:    u32,
+	fog:            u32,
+	aerial:         u32,
+	gi_diffuse:     u32,
 	depth:          u32,
 	pool:           u32,
 	records:        u32,
@@ -1316,13 +1342,16 @@ Fume_March_Push :: struct {
 	noise_slice:    u32,
 	moments_zeroth: u32,
 	moments:        u32,
-	light:          u32,
 	size:           [2]u32,
+	light:          u32,
 	step:           f32,
 	steps:          u32,
+	others:         Fume_Others,
 }
 
 #assert(size_of(Fume_March_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
+// HLSL moves a uint2 that would cross a 16-byte register to the next one, and Odin does not, so size stays on 8 bytes.
+#assert(offset_of(Fume_March_Push, size) % 8 == 0)
 
 // Fume_March_Frame is the march's data, in frame memory: the frame, the light that it writes, 0 in the overdraw view,
 // and the blue noise, 0 until it is resident.
@@ -1347,8 +1376,9 @@ has_fumes :: proc(f: ^Frame) -> bool {
 
 // add_fume_march_pass adds the march of the view's fumes, after the moments pass and the sprites' moments, which it
 // adds the volumes' optical depth and moments to. It gives the texture of their light and coverage, which the composite
-// adds to the transparent pass's, or 0 in the overdraw view, where the march counts the volumes instead. It runs on the
-// graphics queue, which the pool's ranges need, as they are used again at once (see change_fume_sequence).
+// adds to the transparent pass's, or 0 in the overdraw view, where the march counts the volumes instead and reads
+// nothing that lights them. It runs on the graphics queue, which the pool's ranges need, as they are used again at once
+// (see change_fume_sequence).
 @(private)
 add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 	r := f.renderer
@@ -1370,6 +1400,7 @@ add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 	write(g, p, f.moments_zeroth)
 	write(g, p, f.moments)
 	if m.light != 0 {
+		declare_lighting(f, p, opaque = false)
 		write(g, p, m.light)
 	}
 	return m.light
@@ -1382,7 +1413,13 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 	g := ctx.graph
 	draws := f.fumes
 	temporal := f.post != nil && (f.post.temporal || f.post.upscaler != {})
+	white := gpu.read_index(f.renderer.materials.defaults[.White])
 	push := Fume_March_Push {
+		shadow_atlas   = white,
+		shadow_mask    = white,
+		fog            = white,
+		aerial         = white,
+		gi_diffuse     = white,
 		depth          = gpu.read_index(gpu_texture(g, f.depth)),
 		pool           = gpu.read_index(gpu_buffer(g, draws.pool)),
 		records        = gpu.read_index(draws.records.buffer),
@@ -1395,13 +1432,27 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 		size           = f.size,
 		step           = FUME_PARAMS.step,
 		steps          = FUME_PARAMS.steps,
+		others         = FUME_PARAMS.others,
 	}
 	if m.noise != {} {
 		push.noise = gpu.read_index(m.noise)
 		push.noise_slice = temporal ? u32(f.state.frames % BLUE_NOISE_SLICES) : 0
 	}
+	// What lights the samples, which the overdraw view does not read or declare.
 	if m.light != 0 {
 		push.light = gpu.write_index(gpu_texture(g, m.light))
+		if f.shadows.atlas != 0 {
+			push.shadow_atlas = gpu.read_index(gpu_texture(g, f.shadows.atlas))
+		}
+		if f.fog_volume != 0 {
+			push.fog = gpu.read_index(gpu_texture(g, f.fog_volume))
+		}
+		if f.aerial != 0 {
+			push.aerial = gpu.read_index(gpu_texture(g, f.aerial))
+		}
+		if f.gi_diffuse != 0 {
+			push.gi_diffuse = gpu.read_index(gpu_texture(g, f.gi_diffuse))
+		}
 	}
 	gpu.cmd_set_pipeline(ctx.cb, f.renderer.fumes.march.pipeline)
 	gpu.cmd_set_pass_constants(ctx.cb, f.scene_frame.view_constants[VIEW_CAMERA])
@@ -1410,30 +1461,46 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 }
 
 // Fume_March is what a ray's march has added up: the volumes' own transmittance up to here, their light and coverage,
-// each premultiplied by the transmittance in front of it, and their optical depth and its moments. Matches Fume_March in
-// fume_march.hlsli.
+// each premultiplied by the transmittance in front of it, and their optical depth and its moments, with the span that
+// the steps since the last flush added: their light and coverage before the air and the fog, and their t weighted by
+// their coverage. Matches Fume_March in fume_march.hlsli.
 Fume_March :: struct {
-	own:      f32,
-	light:    [3]f32,
-	coverage: f32,
-	b0:       f32,
-	moments:  [4]f32,
+	own:           f32,
+	light:         [3]f32,
+	coverage:      f32,
+	b0:            f32,
+	moments:       [4]f32,
+	span_light:    [3]f32,
+	span_coverage: f32,
+	span_t:        f32,
 }
 
 FUME_MARCH_START :: Fume_March {
 	own = 1,
 }
 
-// fume_march_step adds one step of optical depth tau at warped depth z, where others is the transmittance of the other
-// surfaces in front of it and light its light for each unit of its opacity, as fume_march_step in fume_march.hlsli has
-// it. Its weight is the transmittance before it less the transmittance after it, times others.
-fume_march_step :: proc(m: ^Fume_March, tau, z, others: f32, light: [3]f32) {
+// fume_march_step adds one step of optical depth tau at warped depth z and at t along the ray to the span, where others
+// is the transmittance of the other surfaces in front of it, or 1 when its span takes it, and light its light for each
+// unit of its opacity, as fume_march_step in fume_march.hlsli has it. Its weight is the transmittance before it less the
+// transmittance after it, times others.
+fume_march_step :: proc(m: ^Fume_March, tau, z, t, others: f32, light: [3]f32) {
 	through := math.exp(-tau)
 	weight := (1 - through) * m.own * others
-	m.light += weight * light
-	m.coverage += weight
+	m.span_light += weight * light
+	m.span_coverage += weight
+	m.span_t += weight * t
 	m.b0 += tau
 	z2 := z * z
 	m.moments += [4]f32{z, z2, z2 * z, z2 * z2} * tau
 	m.own *= through
+}
+
+// fume_march_flush adds the span to the march through the air and the fog in front of it, fog as air_and_fog_at gives
+// it, and the other surfaces' transmittance others, or 1 when the span's steps took it, as fume_march_flush in
+// fume_march.hlsli has it. The fog dims the span's light and adds its own for each unit of coverage, and the coverage
+// does not change.
+fume_march_flush :: proc(m: ^Fume_March, fog: [4]f32, others: f32) {
+	m.light += others * (m.span_light * fog.a + m.span_coverage * fog.rgb)
+	m.coverage += others * m.span_coverage
+	m.span_light, m.span_coverage, m.span_t = 0, 0, 0
 }

@@ -184,3 +184,30 @@ a_fume_blob_that_is_wrong_is_refused :: proc(t: ^testing.T) {
 	_, ok = fume_frame_parts(full, decompressed[:len(decompressed) - 4])
 	testing.expect(t, !ok)
 }
+
+// A frame's occlusion is each block's byte at the block's middle, blends between the middles, and holds the edge
+// blocks' bytes out to the grid's sides. A frame without density is 1.
+@(test)
+a_frames_occlusion_blends_between_its_blocks_middles :: proc(t: ^testing.T) {
+	// 4 x 4 x 4 groups, 64 x 64 x 32 voxels, are 2 x 2 x 1 blocks of 32 voxels a side.
+	f := Fume_Frame {
+		extent = {4, 4, 4},
+	}
+	occlusion := []u8{255, 51, 0, 0}
+	parts := Fume_Frame_Parts {
+		occlusion = occlusion,
+	}
+	near :: proc(a, b: f32) -> bool {
+		return abs(a - b) < 1e-6
+	}
+	testing.expect(t, near(fume_occlusion_at(parts, f, {16, 16, 16}), 1))
+	testing.expect(t, near(fume_occlusion_at(parts, f, {48, 16, 16}), 0.2))
+	testing.expect(t, near(fume_occlusion_at(parts, f, {32, 16, 16}), 0.6))
+	testing.expect(t, near(fume_occlusion_at(parts, f, {32, 32, 16}), 0.3))
+	// Past the middles of the edge blocks, and on the one block along z, the bytes hold.
+	testing.expect(t, near(fume_occlusion_at(parts, f, {0, 0, 0}), 1))
+	testing.expect(t, near(fume_occlusion_at(parts, f, {64, 0, 31}), 0.2))
+	testing.expect(t, near(fume_occlusion_at(parts, f, {64, 64, 0}), 0))
+	// A frame without density has no blocks, and occludes nothing.
+	testing.expect_value(t, fume_occlusion_at({}, {}, {16, 16, 16}), 1)
+}
