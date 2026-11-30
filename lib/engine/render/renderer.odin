@@ -217,8 +217,9 @@ Frame_Desc :: struct {
 	// The sprites that the frame draws with the moment-based transparent surfaces, at most MAX_SPRITES (see
 	// docs/rendering/transparency.md#sprites).
 	sprites:         []Sprite,
-	// The time that the particles step this frame, in seconds: the game's simulation time, which is 0 while the editor
-	// is in Edit or paused (see docs/rendering/particles.md#time).
+	// The time that the particles, the sprite renderers' animations and the fumes step this frame, in seconds: the game's
+	// simulation time, which is 0 while the editor is in Edit or paused (see docs/rendering/particles.md#time and
+	// docs/rendering/fumes.md#time).
 	delta:           f32,
 	// The Particle_Systems, Sprite_Renderers and Fume_Renderers that step by the host's time while delta is 0: those that
 	// the editor plays, its selection.

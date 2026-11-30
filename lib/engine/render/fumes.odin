@@ -312,20 +312,49 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 		return
 	}
 	fs.frame += 1
+	// What stays first: each renderer with a fume keeps its slot and its fume's sequence. What goes gives back its slot
+	// and its ranges before a new renderer or a new sequence takes any.
+	keep := ecs.query_iter(w, fs.renderers.query)
+	for view in ecs.query_next(&keep) {
+		for e, i in ecs.entities(view) {
+			renderer := ecs.column(view, EXTRACT_TERMS, Fume_Renderer)[i]
+			if renderer.fume == {} {
+				continue
+			}
+			if slot := find_fume_slot(fs, e); slot != nil {
+				slot.seen = fs.frame
+			}
+			if seq := find_fume_sequence(fs, renderer.fume); seq != nil {
+				seq.seen = fs.frame
+			}
+		}
+	}
+	for &entry in fs.slots {
+		if slot, ok := entry.?; ok && slot.seen != fs.frame {
+			entry = nil
+		}
+	}
+	for &entry in fs.sequences {
+		if seq, ok := &entry.?; ok && seq.seen != fs.frame {
+			leave_fume_sequence(fs, platform, assets, seq)
+			entry = nil
+		}
+	}
 	shown := make([dynamic]Fume_Shown, platform.frame_allocator)
 	it := ecs.query_iter(w, fs.renderers.query)
 	for view in ecs.query_next(&it) {
 		for e, i in ecs.entities(view) {
 			renderer := ecs.column(view, EXTRACT_TERMS, Fume_Renderer)[i]
+			// A renderer without a fume has no slot, so one that gets a fume starts from its time.
+			if renderer.fume == {} {
+				continue
+			}
 			slot := fume_slot(fs, e)
 			if slot == nil {
 				log_fumes_full(fs, "fume renderers")
 				continue
 			}
 			slot.seen = fs.frame
-			if renderer.fume == {} {
-				continue
-			}
 			seq := ask_fume_sequence(fs, platform, assets, renderer.fume)
 			if seq == nil {
 				log_fumes_full(fs, "fumes")
@@ -344,7 +373,7 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 				slot,
 				renderer,
 				version,
-				f64(blob.frame_count) / f64(blob.rate),
+				fume_duration(blob.frame_count, blob.rate),
 				blob.end,
 				fume_step_delta(delta, fs.wall_delta, slice_has(playing, e)),
 			)
@@ -354,17 +383,6 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 			if resident.range.count > 0 {
 				append(&shown, fume_shown(e, pose, renderer, data, blob, index, resident.range))
 			}
-		}
-	}
-	for &entry in fs.slots {
-		if slot, ok := entry.?; ok && slot.seen != fs.frame {
-			entry = nil
-		}
-	}
-	for &entry in fs.sequences {
-		if seq, ok := &entry.?; ok && seq.seen != fs.frame {
-			leave_fume_sequence(fs, platform, assets, seq)
-			entry = nil
 		}
 	}
 	add_fume_copy_pass(f, assets)
@@ -430,12 +448,20 @@ fume_frame_at :: proc(
 	case .Hold:
 		return u32(min(n, f64(count - 1))), true
 	case .Clear:
-		if n >= f64(count) {
+		// The end by the duration as well: count / rate times rate can round to below count, as 123 / 30 does, and
+		// step_fume_slot stops a clock at exactly the duration.
+		if n >= f64(count) || s >= fume_duration(count, rate) {
 			return
 		}
 		return u32(n), true
 	}
 	return
+}
+
+// fume_duration is how long a sequence of count frames at rate frames a second lasts, in seconds. The clock and the
+// frame that it shows take it from here, so they agree on where the sequence ends.
+fume_duration :: proc(count: u32, rate: f32) -> f64 {
+	return f64(count) / f64(rate)
 }
 
 // fume_step_delta is the time that a renderer's clock steps by this frame: the frame's simulation time, or while that
@@ -507,8 +533,9 @@ fume_box :: proc(
 
 // fume_box_tiles is what a box covers of a view's tiles, from its corners relative to the camera. It is nothing for a
 // box that is wholly behind the near plane, beyond an orthographic view's far plane or outside a side of the view, and
-// every tile for a box that crosses the near plane. Otherwise it is the tiles under the corners' rect on the screen,
-// with a pixel more on each side for the jitter. projection is the view's, as the shaders take it, and size its pixels.
+// every tile for a box that crosses a perspective view's near plane. Otherwise it is the tiles under the corners' rect
+// on the screen, with a pixel more on each side for the jitter. An orthographic view projects a corner behind its near
+// plane as it does any other. projection is the view's, as the shaders take it, and size its pixels.
 fume_box_tiles :: proc(
 	view_projection: matrix[4, 4]f32,
 	rotation: quaternion128,
@@ -520,6 +547,7 @@ fume_box_tiles :: proc(
 		return nil
 	}
 	to_view := conj(rotation)
+	// A far plane of 0 is a perspective projection (see View_Projection).
 	near, far := projection.z, projection.w
 	behind, beyond: int
 	// Outside the left, right, bottom and top sides.
@@ -528,7 +556,7 @@ fume_box_tiles :: proc(
 	for c, i in corners {
 		z := linalg.quaternion128_mul_vector3(to_view, c).z
 		behind += int(z < near)
-		beyond += int(far > 0 && z > far)
+		beyond += int(far != 0 && z > far)
 		clip := view_projection * [4]f32{c.x, c.y, c.z, 1}
 		outside[0] += int(clip.x < -clip.w)
 		outside[1] += int(clip.x > clip.w)
@@ -539,7 +567,7 @@ fume_box_tiles :: proc(
 	if behind == 8 || beyond == 8 || slice.contains(outside[:], 8) {
 		return nil
 	}
-	if behind > 0 {
+	if behind > 0 && far == 0 {
 		return Fume_Every_Tile{}
 	}
 	pixels := [2]f32{f32(size.x), f32(size.y)}
@@ -574,6 +602,28 @@ set_fume_tile_bits :: proc(bits: []u32, tiles: [2]u32, covered: Fume_Tiles, reco
 			bits[(y * tiles.x + x) * FUME_TILE_WORDS + word] |= bit
 		}
 	}
+}
+
+// find_fume_slot is a renderer's slot, or nil when it has none.
+@(private = "file")
+find_fume_slot :: proc(fs: ^Fumes, e: ecs.Entity) -> ^Fume_Slot {
+	for &entry in fs.slots {
+		if slot, ok := &entry.?; ok && slot.entity == e {
+			return slot
+		}
+	}
+	return nil
+}
+
+// find_fume_sequence is a fume's sequence, or nil when no renderer has asked for it.
+@(private = "file")
+find_fume_sequence :: proc(fs: ^Fumes, guid: format.Guid) -> ^Fume_Sequence {
+	for &entry in fs.sequences {
+		if seq, ok := &entry.?; ok && seq.guid == guid {
+			return seq
+		}
+	}
+	return nil
 }
 
 // fume_slot is a renderer's slot, or a new one the first time that it is seen, or nil when every slot is in use.
@@ -820,7 +870,9 @@ refuse_fume_sequence :: proc(
 }
 
 // change_fume_sequence is the one writer of a sequence's state. A placed sequence that changes gives its ranges back to
-// the pool.
+// the pool, which the next frame's copy may write at once. That is safe while the copy and every pass that reads the
+// pool run on the graphics queue, in order. A reader on the compute queue would need the ranges to wait out the frames
+// in flight first, as the mesh pages' table ranges do.
 @(private = "file")
 change_fume_sequence :: proc(
 	fs: ^Fumes,
@@ -1150,7 +1202,8 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 @(private)
 fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_Record, ok: bool) {
 	scale := s.pose.scale
-	if abs(scale.x) < 1e-6 || abs(scale.y) < 1e-6 || abs(scale.z) < 1e-6 || !(s.voxel > 0) {
+	// Written so that a scale or a voxel that is not a number has no record either.
+	if !(abs(scale.x) >= 1e-6 && abs(scale.y) >= 1e-6 && abs(scale.z) >= 1e-6 && s.voxel > 0) {
 		return
 	}
 	at := ecs.position_sub(s.pose.position, camera)

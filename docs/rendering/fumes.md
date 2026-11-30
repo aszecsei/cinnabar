@@ -17,8 +17,9 @@ Nothing draws a volume yet. This phase has the component, its clock, a pool for 
 
 It runs in `draw_view` after `begin_clouds` and before the lights are uploaded, so the lights that cast the volumes' shadows can be flagged before the upload.
 
-- **Slots.** Each renderer has a slot, keyed by its entity, as a particle system has. There are at most `MAX_FUMES` (256) slots. A slot holds what its clock started from and the time that it has played. A renderer that is despawned, that loses its component or that goes inactive frees its slot. A renderer that the editor hides keeps its slot and stands still. When every slot is in use, a new renderer does not play, which is logged once.
+- **Slots.** Each renderer that has a fume has a slot, keyed by its entity, as a particle system has. There are at most `MAX_FUMES` (256) slots. A renderer without a fume has none, so one that gets a fume again starts from its `time`. A slot holds what its clock started from and the time that it has played. A renderer that is despawned, that loses its component or that goes inactive frees its slot. A renderer that the editor hides keeps its slot and stands still. When every slot is in use, a new renderer does not play, which is logged once.
 - **Sequences.** The renderers of one fume share one sequence. Each sequence holds the fume's asset loaded, and its frames' places in the pool. At most `MAX_FUMES` sequences are asked for at once. A sequence leaves in the first frame that no renderer asks for it. Its ranges go back to the pool, and its asset is unloaded.
+- **What leaves goes first.** `begin_fumes` first finds the slots and sequences that the renderers keep, and lets the others go, before a new renderer takes a slot or a new sequence takes ranges. So a renderer or a fume that comes in the frame that another goes can take what that one gave back.
 - **A blob that does not load** is tried again after `RESIDENT_RETRY_FRAMES` (60) frames, as an asset that cannot be made resident is.
 
 ## The component
@@ -48,7 +49,7 @@ A slot's clock gives a time in the sequence: the renderer's `time` plus the time
 |---|---|
 | `loop` | The first frame again. |
 | `hold` | The last frame. |
-| `clear` | No frame, as after a burst. |
+| `clear` | No frame, as after a burst. A clock that stops at the end shows none either: the end is checked by the duration as well as by the frame's number, since `count / rate × rate` can round to below `count`. |
 
 - **What steps.** The slots step by `Frame_Desc.delta`, the game's simulation time, as the particles do (see [Particles: Time](particles.md#time)). So volumes stand still in the editor's Edit mode and while the game is paused, and step with Step Frame.
 - **Playing in the editor.** While `delta` is 0, the renderers in `Frame_Desc.playing` step by the host's time since the last frame instead, at most `MAX_FUME_DELTA` (0.1 s). The editor gives its selection, so a selected volume plays in Edit. A render out's fixed clock is the host's time then (see [Frame: The clock](frame.md#the-clock)), so each run gives the same frames.
@@ -75,6 +76,7 @@ One buffer, `FUME_POOL_BYTES` (256 MiB), holds the frames of the sequences that 
   - Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`).
   - A frame that fails the checks refuses its sequence, which is logged once.
 - **Commits.** A frame is resident only once the frame that copies it executes (`on_executed`). A frame that does not execute leaves its frames to copy again. A renderer draws the frame that its clock is at from the frame after its copy, in every view.
+- **Ranges are used again at once.** A range that a sequence gives back can take another frame in the next frame's copy. That is safe while the copy and every pass that reads the pool run on the graphics queue, in order. A pass that reads the pool on the compute queue would need the ranges to wait out the frames in flight first, as the mesh pages' table ranges do.
 - **Hot reload.** A new version of a fume's blob gives back the old version's ranges and places the new one. Its frames copy again, and its renderers start again.
 - **Stats.** The Resource Monitor shows the frames that are resident, and the bytes that the sequences' ranges take of the pool, once the pool is made (`fume_stats`).
 
@@ -95,7 +97,7 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
   - the asset's extinction times `density`, per meter of the world;
   - the voxel in meters of the world, along the entity's smallest scale;
   - the asset's albedo times `tint`, and its anisotropy.
-- **Tiles** are `FUME_TILE` (32) pixels square, as the sprites' tiles are. Each tile has `FUME_TILE_WORDS` (2) words of bits, a bit for each record, x fastest. A record sets its bit in each tile under the rect of its frame's box on the screen, with a pixel more on each side for the jitter. A box that crosses the near plane sets every tile.
+- **Tiles** are `FUME_TILE` (32) pixels square, as the sprites' tiles are. Each tile has `FUME_TILE_WORDS` (2) words of bits, a bit for each record, x fastest. A record sets its bit in each tile under the rect of its frame's box on the screen, with a pixel more on each side for the jitter. A box that crosses a perspective view's near plane sets every tile. An orthographic view projects such a box as any other.
 
 ## Views
 

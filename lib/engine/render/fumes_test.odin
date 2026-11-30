@@ -88,6 +88,11 @@ a_fumes_clock_steps_in_play_and_for_a_selected_renderer_in_edit :: proc(t: ^test
 	renderer.time = 0
 	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Clear, 5), 2)
 	testing.expect_value(t, step_fume_slot(&slot, renderer, 2, 2, .Clear, 5), 2)
+	// A clock that stops at the end of a sequence that clears shows no frame there, though 123 / 30 × 30 rounds to
+	// below 123.
+	seconds := step_fume_slot(&slot, renderer, 2, fume_duration(123, 30), .Clear, 10)
+	_, shown := fume_frame_at(seconds, 30, 123, .Clear)
+	testing.expect(t, !shown, "the sequence did not clear at its end")
 }
 
 @(test)
@@ -98,7 +103,7 @@ a_box_sets_the_tiles_that_it_covers :: proc(t: ^testing.T) {
 		projection = Perspective{math.PI / 2, 0.05},
 	}
 	size := [2]u32{256, 128}
-	view_projection := view_projection(view, 2)
+	deep := view_projection(view, 2)
 	projection := projection_constants(view, 2)
 	box :: proc(center: [3]f32) -> (corners: [8][3]f32) {
 		for &c, i in corners {
@@ -117,17 +122,28 @@ a_box_sets_the_tiles_that_it_covers :: proc(t: ^testing.T) {
 	// A box of 2 m at 10 m covers the pixels from about 121 to 135 across and 57 to 71 down, and a pixel more.
 	testing.expect_value(
 		t,
-		tiles(view_projection, projection, size, {0, 0, 10}),
+		tiles(deep, projection, size, {0, 0, 10}),
 		Fume_Tiles(Fume_Tile_Rect{{3, 1}, {4, 2}}),
 	)
 	// Across the near plane, every tile; behind it, or to a side of the view, none.
 	testing.expect_value(
 		t,
-		tiles(view_projection, projection, size, {0, 0, 0.5}),
+		tiles(deep, projection, size, {0, 0, 0.5}),
 		Fume_Tiles(Fume_Every_Tile{}),
 	)
-	testing.expect(t, tiles(view_projection, projection, size, {0, 0, -5}) == nil)
-	testing.expect(t, tiles(view_projection, projection, size, {100, 0, 10}) == nil)
+	testing.expect(t, tiles(deep, projection, size, {0, 0, -5}) == nil)
+	testing.expect(t, tiles(deep, projection, size, {100, 0, 10}) == nil)
+	// An orthographic view 4 m high projects a box across its near plane as any other: x from -1 to 1 m is pixels 96 to
+	// 160, and y pixels 32 to 96, and a pixel more.
+	flat := View {
+		rotation = 1,
+		projection = Orthographic{height = 4, near = 0.05, far = 100},
+	}
+	testing.expect_value(
+		t,
+		tiles(view_projection(flat, 2), projection_constants(flat, 2), size, {0, 0, 0.5}),
+		Fume_Tiles(Fume_Tile_Rect{{2, 0}, {5, 3}}),
+	)
 
 	// Record 33's bit is the second of its tiles' second words.
 	bits := make([]u32, 8 * 4 * FUME_TILE_WORDS, context.temp_allocator)
