@@ -86,7 +86,8 @@ float2 brick_range(ByteAddressBuffer pool, uint ranges, uint index) {
 // group, four for the brick's pairs of samples, and one for its range, as fume_brick_at and fume_sample in
 // lib/engine/asset/format/fume.odin read it.
 float fume_density(ByteAddressBuffer pool, Fume_Record f, float3 v) {
-	if (any(v < 0) || any(v >= float3(f.extent * FUME_GROUP_VOXELS))) {
+	// Written so that a point that is not a number is outside.
+	if (!(all(v >= 0) && all(v < float3(f.extent * FUME_GROUP_VOXELS)))) {
 		return 0;
 	}
 	uint3 brick = uint3(v) >> 2;

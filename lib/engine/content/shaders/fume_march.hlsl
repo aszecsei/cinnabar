@@ -111,11 +111,18 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID) {
 	ByteAddressBuffer pool = cn_buffer(push.pool);
 	float3 origin = fume_grid_point(r, ray.origin);
 	float3 direction = fume_grid_direction(r, ray.direction);
-	// What the moments pass and the sprites wrote at the pixel: the other surfaces in front of each sample.
+	// What the moments pass and the sprites wrote at the pixel: the other surfaces in front of each sample. A lane whose
+	// ray misses the volume writes nothing, so it reads nothing, and the overdraw view reads only the count.
 	RWTexture2D<float4> zeroth = cn_rw_texture(push.moments_zeroth);
 	RWTexture2D<float4> moment_sums = cn_rw_texture(push.moments);
-	float b0_before = zeroth[pixel].r;
-	float4 moments_before = moment_sums[pixel];
+	float b0_before = 0;
+	float4 moments_before = 0;
+	if (inside) {
+		b0_before = zeroth[pixel].r;
+		if (!overdraw) {
+			moments_before = moment_sums[pixel];
+		}
+	}
 
 	Fume_March m = fume_march_start();
 	bool found = false;
@@ -135,6 +142,10 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID) {
 			continue;
 		}
 		found = true;
+		// The overdraw view's count is all it writes, and its moments hold counts, not optical depths.
+		if (overdraw) {
+			continue;
+		}
 		float z = warp_depth(ray.depth_start + t * ray.depth_per_meter, frame.projection);
 		// Most pixels have no other surfaces, which transmittance_at answers at once.
 		float others = transmittance_at(b0_before, moments_before, z);

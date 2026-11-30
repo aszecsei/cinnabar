@@ -3021,7 +3021,8 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	r, platform := rig.r, &rig.platform
 	enable_frame_pipelines(r)
 	defer platform.gpu_destroy_texture(r.blue_noise.texture)
-	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.transparency_composite}) {
+	// The debug view's pipeline reads the overdraw view's count, without which the march there would be culled.
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.transparency_composite, &r.debug_view}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
 	}
 	guid := format.Guid {

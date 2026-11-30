@@ -1,6 +1,6 @@
 # Transparency
 
-Transparent and additive surfaces draw after the world pass, with moment-based order-independent transparency by default and sorted draws on request. Compute sprites draw among the moment-based surfaces. Read [Lighting and shadows](lighting-and-shadows.md) first for the forward template they share.
+Transparent and additive surfaces draw after the world pass, with moment-based order-independent transparency by default and sorted draws on request. Compute sprites and the fumes' volumes draw among the moment-based surfaces. Read [Lighting and shadows](lighting-and-shadows.md) first for the forward template they share.
 
 Transparent and additive surfaces draw after the world pass, the background's fog and the global illumination's lit scene (`lib/engine/render/transparency.odin`). They test the scene's depth and do not write it, and they are in no prepass and no shadow map. Their pipelines have a small depth bias toward the camera (`TRANSPARENT_DEPTH_BIAS`, `TRANSPARENT_SLOPE_BIAS`). A transparent face in the plane of an opaque one, such as the bottom of a glass box on a floor, then always draws, instead of flickering with temporal AA's jitter. A `Transparent` material draws with moment-based order-independent transparency by default. A material with `transparency = sorted`, and every `Additive` material, draws sorted back to front.
 
@@ -45,7 +45,7 @@ Between the moments pass and the transparent pass, the sprites add their optical
 **The overdraw view.** The `Transparent_Overdraw` debug view counts the transparent layers at each pixel, sorted ones, sprites and fumes included: the moments pass, the sprites' moments pass and the fumes' march add 1 for each layer in place of its optical depth. A fume counts where the pixel's ray finds density in it. The view shows the layers as heat colors from 1 to 8. Additive surfaces have no moments, so the view leaves them out.
 
 **Limits:**
-- Transparent surfaces have no velocities, so temporal AA moves their pixels with the camera, and a moving transparent surface leaves a short trail. FSR takes the moments' coverage as its masks, so moment-based surfaces and sprites do not trail under it, but sorted and additive ones do (see [FSR](anti-aliasing.md#fsr)).
+- Transparent surfaces have no velocities, so temporal AA moves their pixels with the camera, and a moving transparent surface leaves a short trail. FSR takes the moments' coverage as its masks, so moment-based surfaces, sprites and fumes do not trail under it, but sorted and additive ones do (see [FSR](anti-aliasing.md#fsr)).
 - They cast no shadows, and the cooker turns `cast_shadows` off for them.
 - The material previews draw a moment-based material as a sorted one, since they have one mesh.
 
