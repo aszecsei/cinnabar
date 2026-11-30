@@ -131,6 +131,7 @@ Asset_Kind :: enum u8 {
 	Perception,
 	World,
 	Cutscene,
+	Fume,
 }
 
 Asset_Status :: enum u8 {

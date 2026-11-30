@@ -1,0 +1,186 @@
+package asset_format
+
+import "core:mem"
+import "core:slice"
+import "core:testing"
+
+// fume_test_block is a decompressed block of a frame of one group whose bricks 0 and 2 have density.
+@(private = "file")
+fume_test_block :: proc() -> (record: Fume_Frame, block: []byte) {
+	record = {
+		brick_count = 2,
+		origin      = {-16, 0, 8},
+		extent      = {1, 1, 1},
+		bounds_min  = {-1, 0, 0.5},
+		bounds_max  = {0.5, 1, 1},
+	}
+	l := fume_frame_layout(record.extent, record.brick_count)
+	record.size = u32(l.size)
+	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
+	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
+	block, _ = mem.alloc_bytes(int(l.size), BLOB_ALIGN, context.temp_allocator)
+	group := Fume_Group{0b101, 0}
+	mem.copy(&block[l.groups], &group, size_of(group))
+	// The second brick's sample (1, 0, 0) has code 15, its maximum.
+	block[l.bricks + FUME_BRICK_BYTES] = 0xf0
+	ranges := [2]Fume_Range{{0, 255}, {0, 128}}
+	mem.copy(&block[l.ranges], &ranges, size_of(ranges))
+	block[l.occlusion] = 200
+	return
+}
+
+@(test)
+fume_blobs_round_trip :: proc(t: ^testing.T) {
+	guid, _ := guid_parse(TEST_GUID)
+	full, decompressed := fume_test_block()
+	// The format does not decompress, so any bytes stand for the block here.
+	compressed := []byte{1, 2, 3, 4, 5}
+	// Two frames of two mips: the second mip's first frame has no density.
+	second, second_half := full, full
+	second.origin, second_half.origin = {0, 16, 0}, {32, 0, 0}
+	empty := Fume_Frame{}
+	data := aligned(
+		fume_write(
+			{
+				guid = guid,
+				key = 42,
+				frame_count = 2,
+				mip_count = 2,
+				rate = 24,
+				end = .Clear,
+				voxel = 0.0625,
+				density_max = 3,
+				extinction = 8,
+				albedo = {0.8, 0.7, 0.6},
+				anisotropy = 0.3,
+				bounds_min = full.bounds_min,
+				bounds_max = full.bounds_max,
+				frames = {
+					{full, compressed},
+					{second, {6, 7}},
+					{empty, nil},
+					{second_half, {8, 9, 10}},
+				},
+				source_path = "game/fumes/puff.fume",
+			},
+			context.temp_allocator,
+		),
+	)
+	blob, ok := fume_view(data)
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	testing.expect_value(t, blob.header.key, 42)
+	testing.expect_value(t, blob.end, Fume_End.Clear)
+	testing.expect_value(t, blob.mip_count, 2)
+	testing.expect_value(t, blob.albedo, [3]f32{0.8, 0.7, 0.6})
+	testing.expect_value(t, blob_string(data, blob.source_path), "game/fumes/puff.fume")
+	testing.expect_value(t, len(fume_frames(data, blob)), 4)
+	f := fume_frame(data, blob, 0, 0)
+	testing.expect_value(t, f.compressed_size, 5)
+	testing.expect_value(t, f.origin, [3]i32{-16, 0, 8})
+	testing.expect(t, slice.equal(fume_frame_block(data, f), compressed))
+	// Each mip's frames follow the mip before.
+	testing.expect_value(t, fume_frame(data, blob, 0, 1).origin, [3]i32{0, 16, 0})
+	testing.expect(
+		t,
+		slice.equal(fume_frame_block(data, fume_frame(data, blob, 0, 1)), []byte{6, 7}),
+	)
+	testing.expect_value(t, fume_frame(data, blob, 1, 1).origin, [3]i32{32, 0, 0})
+	testing.expect(
+		t,
+		slice.equal(fume_frame_block(data, fume_frame(data, blob, 1, 1)), []byte{8, 9, 10}),
+	)
+	// The half-resolution copy's first frame has no density, so it has no block.
+	half := fume_frame(data, blob, 1, 0)
+	testing.expect_value(t, half.brick_count, 0)
+	testing.expect_value(t, len(fume_frame_block(data, half)), 0)
+	_, half_ok := fume_frame_parts(half, nil)
+	testing.expect(t, half_ok)
+
+	// The decompressed block's parts, and the march's lookup of its bricks by the group's bits.
+	parts, parts_ok := fume_frame_parts(f, decompressed)
+	testing.expect(t, parts_ok)
+	testing.expect_value(t, len(parts.groups), 1)
+	testing.expect_value(t, len(parts.bricks), 2)
+	testing.expect_value(t, len(parts.occlusion), 1)
+	testing.expect_value(t, parts.occlusion[0], 200)
+	index, found := fume_brick_at(parts, f, {0, 0, 0})
+	testing.expect(t, found && index == 0)
+	index, found = fume_brick_at(parts, f, {2, 0, 0})
+	testing.expect(t, found && index == 1)
+	_, found = fume_brick_at(parts, f, {1, 0, 0})
+	testing.expect(t, !found)
+	_, found = fume_brick_at(parts, f, {4, 0, 0})
+	testing.expect(t, !found, "a brick past the grid is not found")
+	testing.expect_value(t, fume_code(parts.bricks[1], 1), 15)
+	testing.expect_value(
+		t,
+		fume_sample(parts.bricks[1], parts.ranges[1], 1, 0, 0),
+		fume_range_value(128),
+	)
+	testing.expect_value(t, fume_sample(parts.bricks[1], parts.ranges[1], 0, 0, 0), 0)
+	testing.expect_value(t, fume_range_value(255), 1)
+}
+
+@(test)
+a_fume_blob_that_is_wrong_is_refused :: proc(t: ^testing.T) {
+	full, decompressed := fume_test_block()
+	write :: proc(frame: Fume_Frame) -> []byte {
+		return aligned(
+			fume_write(
+				{
+					frame_count = 1,
+					mip_count = 1,
+					rate = 30,
+					voxel = 0.1,
+					frames = {{frame, {1, 2, 3}}},
+				},
+				context.temp_allocator,
+			),
+		)
+	}
+	data := write(full)
+	_, ok := fume_view(data)
+	testing.expect(t, ok)
+	_, ok = blob_open(data, .Fume, fume_layout() + 1, Fume_Blob)
+	testing.expect(t, !ok, "a blob of another layout")
+	_, ok = fume_view(data[:len(data) - 1])
+	testing.expect(t, !ok, "a frame's block past the blob's end")
+	_, ok = fume_view(data[:size_of(Fume_Blob) - 1])
+	testing.expect(t, !ok, "a blob cut short")
+
+	wrong_size := full
+	wrong_size.size += 4
+	_, ok = fume_view(write(wrong_size))
+	testing.expect(t, !ok, "a size that is not the layout's")
+	wrong_part := full
+	wrong_part.ranges += 2
+	_, ok = fume_view(write(wrong_part))
+	testing.expect(t, !ok, "a part where the layout does not put it")
+	no_bricks := full
+	no_bricks.brick_count = 0
+	_, ok = fume_view(write(no_bricks))
+	testing.expect(t, !ok, "groups without bricks")
+	_, ok = fume_view(write({extent = {0, 5, 1}}))
+	testing.expect(t, !ok, "a frame without bricks that has groups on an axis")
+
+	// The parts check the record's counts without a view first.
+	huge := full
+	huge.extent = {max(u32), 1, 1}
+	_, ok = fume_frame_parts(huge, decompressed)
+	testing.expect(t, !ok)
+
+	// A group whose first does not count the bricks before it.
+	wrong_first := decompressed
+	(^Fume_Group)(raw_data(wrong_first)).first = 1
+	_, ok = fume_frame_parts(full, wrong_first)
+	testing.expect(t, !ok)
+	// Masks whose bits do not add up to the frame's bricks.
+	(^Fume_Group)(raw_data(wrong_first))^ = {0b111, 0}
+	_, ok = fume_frame_parts(full, wrong_first)
+	testing.expect(t, !ok)
+	_, ok = fume_frame_parts(full, decompressed[:len(decompressed) - 4])
+	testing.expect(t, !ok)
+}

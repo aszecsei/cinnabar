@@ -335,7 +335,7 @@ update-compressonator tag="": install-compressonator
 alias b := build
 
 # Build the host and the game DLL, and cook the game's scripts and scenes
-build: host game-dll script-types scripts scenes shaders textures models meshes stages instance-sets materials effects animation_graphs audio fonts ui sprite_sheets navmeshes blackboards decisions perceptions worlds cutscenes
+build: host game-dll script-types scripts scenes shaders textures models meshes stages instance-sets materials effects animation_graphs audio fonts ui sprite_sheets navmeshes blackboards decisions perceptions worlds cutscenes fumes
 
 # Build the development host
 host: (agility-runtime dev_dir) (fidelityfx-runtime dev_dir) (nrd-runtime dev_dir) luau jolt opus lz4
@@ -497,6 +497,11 @@ stages config="dev": cook
 # docs/content/kinds/effects.md#effects). An effect without a .meta file gets one: commit it.
 effects config="dev": cook
     "./{{tools_dir}}/cook.exe" effects --cache "{{ if config == "release" { release_cache } else { cache_dir } }}" --config {{config}} {{roots}}
+
+# Cook the game's fumes and the engine's into the loose cache of the configuration (see docs/content/kinds/fumes.md#fumes).
+# A fume without a .meta file gets one: commit it.
+fumes config="dev": cook
+    "./{{tools_dir}}/cook.exe" fumes --cache "{{ if config == "release" { release_cache } else { cache_dir } }}" --config {{config}} {{roots}}
 
 # Cook the game's sounds into the loose cache of the configuration (see docs/content/kinds/audio.md#audio). A sound without
 # a .meta file gets one: commit it.

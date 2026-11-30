@@ -1,0 +1,3 @@
+fume 1
+# The engine's default fume: a puff of noise 2 m across, which the cooker makes (see docs/content/kinds/fumes.md#the-puff).
+source = puff 1 1

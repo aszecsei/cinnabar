@@ -231,6 +231,9 @@ cook :: proc(
 	if .Effect in kinds {
 		pass.ok = cook_effects(options, &pass) && pass.ok
 	}
+	if .Fume in kinds {
+		pass.ok = cook_fumes(options, &pass) && pass.ok
+	}
 	if .Animation_Graph in kinds {
 		pass.ok = cook_animation_graphs(options, &pass) && pass.ok
 	}

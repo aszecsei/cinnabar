@@ -6,8 +6,8 @@
 // nav_meshes.odin), `cook instance-sets` cooks .instances files (see instance_sets.odin), `cook blackboards`, `cook
 // decisions` and `cook perceptions` cook the AI's blackboards, decisions and perceptions (see blackboards.odin,
 // decisions.odin and perceptions.odin), `cook worlds` cooks the worlds' lists of scenes (see worlds.odin), `cook cutscenes`
-// cooks cutscenes (see cutscenes.odin), and `cook daemon` cooks every kind whenever the
-// content changes (see daemon.odin). `cook all` cooks every kind in one pass, and with --prune deletes the blobs of
+// cooks cutscenes (see cutscenes.odin), `cook fumes` cooks fumes (see fumes.odin), and `cook daemon` cooks every kind
+// whenever the content changes (see daemon.odin). `cook all` cooks every kind in one pass, and with --prune deletes the blobs of
 // assets that left the content (see all.odin). `cook stage-report` measures stages against the renderer's limits. `cook package`
 // packs a release cache into bundles (see package.odin).
 package cook
@@ -28,6 +28,7 @@ USAGE :: `usage: cook scripts --cache <dir> --config dev|release [--definitions 
        cook textures --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
        cook shaders --cache <dir> --config dev|release --dxc <dxc.exe> [--include <dir>]... --root <name>=<dir> [--root <name>=<dir>]...
        cook effects --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
+       cook fumes --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
        cook animation_graphs --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
        cook audio --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
        cook fonts --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
@@ -82,6 +83,10 @@ main :: proc() {
 	case "effects":
 		if options, parsed = parse_cook_args(os.args[2:]); parsed {
 			ok = cook_batch(options, .Effect)
+		}
+	case "fumes":
+		if options, parsed = parse_cook_args(os.args[2:]); parsed {
+			ok = cook_batch(options, .Fume)
 		}
 	case "animation_graphs":
 		if options, parsed = parse_cook_args(os.args[2:]); parsed {
@@ -336,6 +341,8 @@ kind_plural :: proc(kind: format.Asset_Kind) -> string {
 		return "worlds"
 	case .Cutscene:
 		return "cutscenes"
+	case .Fume:
+		return "fumes"
 	}
 	return "assets"
 }

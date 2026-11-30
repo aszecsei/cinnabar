@@ -42,7 +42,7 @@ public sealed partial class EditorShell
     /// <summary>
     /// Opens an asset as a double click does: a scene in the editor, a material graph or a material function in the
     /// material editor, an animation graph, a UI document, a decision or a blackboard in its editor, and the text assets
-    /// (scripts, shaders, shading models, HLSL materials, material instances and perceptions) in the script editor. Textures, models and meshes have no editor yet. What the
+    /// (scripts, shaders, shading models, HLSL materials, material instances, perceptions and fumes) in the script editor. Textures, models and meshes have no editor yet. What the
     /// cooker generates, such as a USD stage's prefab and material instances, opens from its generated text, which its
     /// next cook replaces.
     /// </summary>
@@ -70,7 +70,8 @@ public sealed partial class EditorShell
             case var kind when GraphEditorKindOf(kind) != null:
                 OpenEditor(asset);
                 break;
-            case AssetKind.Script or AssetKind.Shader or AssetKind.ShadingModel or AssetKind.MaterialInstance or AssetKind.Perception:
+            case AssetKind.Script or AssetKind.Shader or AssetKind.ShadingModel or AssetKind.MaterialInstance or AssetKind.Perception
+                or AssetKind.Fume:
                 OpenScript(path);
                 break;
         }
@@ -91,7 +92,7 @@ public sealed partial class EditorShell
     /// <summary>Whether a double click opens the asset (see <see cref="OpenAsset"/>).</summary>
     public static bool CanOpen(Link.Cook.Asset asset) =>
         asset.Kind is AssetKind.Scene or AssetKind.Prefab or AssetKind.Script or AssetKind.Shader or AssetKind.ShadingModel or AssetKind.MaterialInstance
-            or AssetKind.Effect or AssetKind.Perception
+            or AssetKind.Effect or AssetKind.Perception or AssetKind.Fume
         || GraphEditorKindOf(asset.Kind) != null;
 
     /// <summary>What opening an asset is called in its menu.</summary>
