@@ -187,6 +187,8 @@ A sample has no surface and no pixel of its own. So it takes the shadows that th
 | The [virtual shadow map](lighting-and-shadows.md#virtual-shadow-maps): Medium and up, without tracing | The coarse levels that the volume mark marks through the frustum, to `VIRTUAL_VOLUME_REACH` (100 m). A frame with fumes runs that mark (`has_fumes`), as a frame with fog, transparent surfaces or sprites does. | The atlas's comparison taps. |
 | The traced mask: High and up with `Ray_Query` | The sun has a channel of the mask and no map. So the world does not shadow it at a sample, as it does not for the sprites, until #719. | The first lights have channels, as the sun does, and no shadow. The others take the atlas. |
 
+In the glass scene, a fan with four blades turns between the sun and the puff (`Spin`, in Play). At Low and Medium, its blades' shadows cross the puff and darken it by up to about 10 of 255 on the screen. At High and Ultra with `Ray_Query`, they do not.
+
 #### The ambient light
 
 | The frame's global illumination | A volume's ambient light |
