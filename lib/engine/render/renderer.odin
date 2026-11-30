@@ -417,6 +417,8 @@ Frame :: struct {
 	particles:                ^Particle_Frame,
 	// nil without fumes that the view draws (see docs/rendering/fumes.md#records-and-tiles).
 	fumes:                    ^Fume_Draws,
+	// The view's shadow views of the fumes, with the own view's plan of them (see docs/rendering/fumes.md#shadows).
+	fume_shadows:             ^Fume_Shadow_Frame,
 	// Zero without a UI hook, and without debug lines or a debug hook.
 	ui:                       Texture,
 	debug:                    Texture,
@@ -905,12 +907,14 @@ draw_view :: proc(
 	// casts their shadow.
 	ambient := begin_sky(f, settings.sky)
 	begin_clouds(f, settings.clouds, settings.sky, ambient)
-	// The fumes' records come before the lights are uploaded, so the lights that cast their shadows can be flagged.
+	// The fumes' records and their shadow views come before the lights are uploaded, so the lights that have a view of
+	// them can be flagged.
 	if extra {
 		begin_fumes_draw(f)
 	} else {
 		begin_fumes(f, w, desc.delta, desc.hidden, desc.playing)
 	}
+	begin_fume_shadows(f, .Shadows in desc.disable)
 	begin_sky_cube(f, settings.sky, settings.reflections.level, ambient)
 	begin_reflection_probes(f, w, desc.hidden, settings.reflections, ambient)
 	assign_shadows(f)
@@ -923,6 +927,7 @@ draw_view :: proc(
 	add_scene_passes(f, ambient)
 	// Every request for the ray scene came before, so its build is before every pass that traces it.
 	add_ray_scene_passes(f)
+	add_fume_shadow_passes(f)
 	begin_sprites(f, desc.sprites, &r.sprites.main)
 	begin_sheet_sprites(f, w, desc.hidden, desc.playing, desc.delta)
 	if extra {

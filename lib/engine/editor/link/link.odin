@@ -1490,6 +1490,14 @@ Game_Stats :: struct {
 	fume_frames:                u32,
 	fume_pool_bytes:            u64,
 	fume_pool_capacity:         u64,
+	// The lights' shadow views of the fumes, as the last frame that executed planned them: the views with a slot, those
+	// whose light reads them, those that wait for their first march, those that marched in it, and the most frames that a
+	// view's texels are old (see docs/rendering/fumes.md#shadows).
+	fume_shadow_views:          u32,
+	fume_shadow_ready:          u32,
+	fume_shadow_pending:        u32,
+	fume_shadow_marched:        u32,
+	fume_shadow_wait:           u32,
 	// The input contexts' pushes, the top first, none while every stack is the default alone.
 	input_contexts:             []Input_Context_Stats,
 	// The pushes and claims that the camera stacks hold (see docs/world/cameras.md#stacks).

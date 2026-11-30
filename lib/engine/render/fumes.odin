@@ -73,9 +73,10 @@ FUME_PARAMS :: Fume_Params {
 }
 
 // Fumes is the fume renderers' state between frames, in the Renderer: their slots, the sequences that they ask for,
-// the pool that holds the sequences' frames, and the march's pipeline.
+// the pool that holds the sequences' frames, the march's pipeline, and the lights' shadow views of the volumes.
 Fumes :: struct {
 	march:       Shader_Pipeline,
+	shadows:     Fume_Shadows,
 	// A registration, made again in renderer_reload.
 	renderers:   Extractor,
 	// The pool, made when a sequence first takes a place in it, and its free ranges, in FUME_POOL_ALIGN units.
@@ -198,23 +199,28 @@ Frame_Resident :: struct {
 // Fume_Shown is a renderer that the frame shows, in frame memory: its pose, the frame that its clock is at and where
 // that frame is in the pool, its sequence's box, and its look with the renderer's density and tint, and that density,
 // which the baked occlusion is raised to. The frame's own view finds them, and every view culls and bins them for its
-// camera.
+// camera. The shadow views key what they hold by the renderer's asset, the frame's index and the blob's version, and
+// march the renderers that cast.
 @(private)
 Fume_Shown :: struct {
-	entity:      ecs.Entity,
-	pose:        ecs.Transform,
-	frame:       format.Fume_Frame,
+	entity:       ecs.Entity,
+	pose:         ecs.Transform,
+	frame:        format.Fume_Frame,
+	fume:         format.Guid,
+	index:        u32,
+	version:      u32,
+	cast_shadows: bool,
 	// Where the frame's block starts in the pool, in bytes.
-	base:        u32,
+	base:         u32,
 	// The frame's voxel, in meters of the fume's space.
-	voxel:       f32,
-	bounds_min:  [3]f32,
-	bounds_max:  [3]f32,
-	density_max: f32,
-	extinction:  f32,
-	albedo:      [3]f32,
-	anisotropy:  f32,
-	density:     f32,
+	voxel:        f32,
+	bounds_min:   [3]f32,
+	bounds_max:   [3]f32,
+	density_max:  f32,
+	extinction:   f32,
+	albedo:       [3]f32,
+	anisotropy:   f32,
+	density:      f32,
 }
 
 // Fume_Record is a renderer that a view draws this frame, relative to its camera, as the march reads it.
@@ -306,6 +312,7 @@ Fume_Copy :: struct {
 
 fumes_init :: proc(fs: ^Fumes, platform: ^core.Platform_API, w: ^ecs.World) {
 	fs.march = shader_pipeline(FUME_MARCH_SHADER)
+	fume_shadows_init(&fs.shadows)
 	fs.free = make([dynamic]Pool_Range, platform.heap_allocator)
 	fumes_register(fs, w)
 }
@@ -326,6 +333,7 @@ fumes_destroy :: proc(fs: ^Fumes, platform: ^core.Platform_API, assets: ^asset.A
 		platform.gpu_destroy_buffer(fs.pool)
 	}
 	destroy_shader_pipeline(&fs.march, platform)
+	fume_shadows_destroy(&fs.shadows, platform)
 	delete(fs.free)
 	fs^ = {}
 }
@@ -337,6 +345,13 @@ sync_fume_pipelines :: proc(r: ^Renderer, force: bool) {
 		r.platform,
 		r.residency.assets,
 		{label = "fume march"},
+		force,
+	)
+	sync_compute_pipeline(
+		&r.fumes.shadows.march,
+		r.platform,
+		r.residency.assets,
+		{label = "fume shadows"},
 		force,
 	)
 }
@@ -430,7 +445,10 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 			placed := seq.state.(Sequence_Placed) or_continue
 			resident := placed.frames[index].(Frame_Resident) or_continue
 			if resident.range.count > 0 {
-				append(&shown, fume_shown(e, pose, renderer, data, blob, index, resident.range))
+				append(
+					&shown,
+					fume_shown(e, pose, renderer, data, blob, version, index, resident.range),
+				)
 			}
 		}
 	}
@@ -919,9 +937,10 @@ refuse_fume_sequence :: proc(
 }
 
 // change_fume_sequence is the one writer of a sequence's state. A placed sequence that changes gives its ranges back to
-// the pool, which the next frame's copy may write at once. That is safe while the copy and every pass that reads the
-// pool run on the graphics queue, in order. A reader on the compute queue would need the ranges to wait out the frames
-// in flight first, as the mesh pages' table ranges do.
+// the pool, which the next frame's copy may write at once. That is safe on either queue: a frame's work starts after
+// the previous frame's work on both queues ends (see docs/gpu/command-buffers.md#barriers), so the shadow march on the
+// compute queue is done with a range before the next frame's copy writes it, and in a frame, the graph orders the
+// copy and the passes that read the pool by their uses.
 @(private = "file")
 change_fume_sequence :: proc(
 	fs: ^Fumes,
@@ -983,6 +1002,7 @@ fume_shown :: proc(
 	renderer: Fume_Renderer,
 	data: []byte,
 	blob: ^format.Fume_Blob,
+	version: u32,
 	index: u32,
 	range: Pool_Range,
 ) -> Fume_Shown {
@@ -995,6 +1015,10 @@ fume_shown :: proc(
 		entity = e,
 		pose = pose,
 		frame = format.fume_frame(data, blob, 0, index),
+		fume = renderer.fume,
+		index = index,
+		version = version,
+		cast_shadows = renderer.cast_shadows,
 		base = range.first * FUME_POOL_ALIGN,
 		voxel = blob.voxel,
 		bounds_min = blob.bounds_min,
@@ -1248,14 +1272,21 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 	f.fumes = draws
 }
 
+// fume_shown_drawable is whether a shown renderer has a volume to draw or to cast: a scale that is not about 0 on any
+// axis, and a voxel above 0. Written so that a scale or a voxel that is not a number has none either.
+@(private)
+fume_shown_drawable :: proc(s: Fume_Shown) -> bool {
+	scale := s.pose.scale
+	return abs(scale.x) >= 1e-6 && abs(scale.y) >= 1e-6 && abs(scale.z) >= 1e-6 && s.voxel > 0
+}
+
 // fume_record is a shown renderer's record relative to a camera. A renderer whose scale is about 0 on an axis has none.
 @(private)
 fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_Record, ok: bool) {
-	scale := s.pose.scale
-	// Written so that a scale or a voxel that is not a number has no record either.
-	if !(abs(scale.x) >= 1e-6 && abs(scale.y) >= 1e-6 && abs(scale.z) >= 1e-6 && s.voxel > 0) {
+	if !fume_shown_drawable(s) {
 		return
 	}
+	scale := s.pose.scale
 	at := ecs.position_sub(s.pose.position, camera)
 	origin := [3]f32{f32(s.frame.origin.x), f32(s.frame.origin.y), f32(s.frame.origin.z)}
 	// The fume's space is the pose's axes, scaled: a place in it is the dot of each axis with the place from the pose,
@@ -1283,7 +1314,7 @@ fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_
 }
 
 // fume_local_box is a box in a fume's space, scaled: its center from the pose, and its half size, along the pose's axes.
-@(private = "file")
+@(private)
 fume_local_box :: proc(bounds_min, bounds_max, scale: [3]f32) -> (center, half: [3]f32) {
 	return (bounds_min +
 		bounds_max) * 0.5 * scale, linalg.abs((bounds_max - bounds_min) * 0.5 * scale)
@@ -1307,7 +1338,7 @@ fume_view_box :: proc(
 	return
 }
 
-@(private = "file")
+@(private)
 fume_box_corners :: proc(center, half: [3]f32, rotation: quaternion128) -> (corners: [8][3]f32) {
 	for &c, i in corners {
 		sign := [3]f32{(i & 1) != 0 ? 1 : -1, (i & 2) != 0 ? 1 : -1, (i & 4) != 0 ? 1 : -1}
@@ -1317,7 +1348,7 @@ fume_box_corners :: proc(center, half: [3]f32, rotation: quaternion128) -> (corn
 }
 
 // fume_box_distance is how far the camera, at the origin, is from the nearest point of a box: 0 inside it.
-@(private = "file")
+@(private)
 fume_box_distance :: proc(center, half: [3]f32, rotation: quaternion128) -> f32 {
 	local := linalg.quaternion128_mul_vector3(conj(rotation), -center)
 	return linalg.length(local - linalg.clamp(local, -half, half))
@@ -1377,8 +1408,7 @@ has_fumes :: proc(f: ^Frame) -> bool {
 // add_fume_march_pass adds the march of the view's fumes, after the moments pass and the sprites' moments, which it
 // adds the volumes' optical depth and moments to. It gives the texture of their light and coverage, which the composite
 // adds to the transparent pass's, or 0 in the overdraw view, where the march counts the volumes instead and reads
-// nothing that lights them. It runs on the graphics queue, which the pool's ranges need, as they are used again at once
-// (see change_fume_sequence).
+// nothing that lights them. It runs on the graphics queue, between the moments pass and the transparent pass.
 @(private)
 add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 	r := f.renderer

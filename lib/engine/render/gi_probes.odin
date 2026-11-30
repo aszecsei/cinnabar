@@ -726,6 +726,7 @@ add_hit_light_passes :: proc(
 	read(g, pass, hits)
 	read(g, pass, surfaces)
 	declare_cloud_shadow(f, pass)
+	declare_fume_shadow(f, pass)
 	declare_translucency_reads(f, pass)
 	if shaded.transmit != 0 {
 		read(g, pass, shaded.transmit)
