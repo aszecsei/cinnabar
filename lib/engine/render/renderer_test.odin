@@ -1448,10 +1448,12 @@ View_Record :: struct {
 	fumes_lit:                                           bool,
 	marks_volume:                                        bool,
 	// The lights that the debug hook's frame flagged with a shadow view of the fumes, whether its "fume shadows" pass was
-	// on the compute queue, and whether its world pass read the views' atlas.
+	// on the compute queue, whether its world pass read the views' atlas, and whether a pass read the atlas before the
+	// march wrote it.
 	fume_lights:                                         int,
 	fume_shadows_compute:                                bool,
 	world_reads_fume_shadows:                            bool,
+	fume_shadows_read_early:                             bool,
 }
 
 // RECORD_HOOKS record into the View_Record that is their data.
@@ -1500,16 +1502,24 @@ RECORD_HOOKS :: Frame_Hooks {
 			}
 		}
 		rec.fume_shadows_compute, rec.world_reads_fume_shadows = false, false
+		rec.fume_shadows_read_early = false
+		marched := false
 		for pass in f.graph.passes {
 			rec.passes[pass.name] += 1
 			if pass.name == "fume shadows" {
 				rec.fume_shadows_compute = pass.queue == .Compute
+				marched = true
+				continue
 			}
-			if pass.name == "world" && f.fume_shadows != nil && f.fume_shadows.zeroth != 0 {
+			if f.fume_shadows != nil && f.fume_shadows.zeroth != 0 {
+				reads := false
 				for use in pass.uses {
-					rec.world_reads_fume_shadows ||=
+					reads ||=
 						!use.buffer && use.reads && Texture(use.index + 1) == f.fume_shadows.zeroth
 				}
+				rec.world_reads_fume_shadows ||= reads && pass.name == "world"
+				rec.fume_shadows_read_early ||=
+					reads && !marched && len(f.fume_shadows.marches) > 0
 			}
 			if pass.name != "fume march" {
 				continue
@@ -3238,6 +3248,11 @@ a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^te
 	testing.expect(t, record_a.fume_shadows_compute, "the views march on the compute queue")
 	testing.expect_value(t, record_a.fume_lights, 2)
 	testing.expect(t, record_a.world_reads_fume_shadows, "the world pass reads the views")
+	testing.expect(
+		t,
+		!record_a.fume_shadows_read_early,
+		"a pass reads the views before they march",
+	)
 	testing.expect_value(t, record_b.passes["fume shadows"], 0)
 	testing.expect_value(t, record_b.fume_lights, 2)
 	testing.expect(t, record_b.world_reads_fume_shadows)

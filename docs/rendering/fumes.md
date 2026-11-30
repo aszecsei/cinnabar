@@ -337,7 +337,9 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
 - **A slot's state** is one union, `Fume_View_Slot`, with one writer, `commit_fume_shadows`:
   - free;
   - pending: a view that has a slot and has not marched yet. Its light is not flagged.
-  - ready: with the view as it was marched, in the world, and a key of what it holds. The key is the view, which holds the light's pose and shape, and for each caster its entity, its transform, its shown frame, its blob's version and its density.
+  - ready: with the view as it was marched, in the world, and a key of what it holds. The key is the view, which holds the light's pose and shape, and for each caster its entity, its transform, its asset, its shown frame, its blob's version and its density. The asset is in it since every asset's first version is 1.
+
+  A slot belongs to a light's entity and type, so an entity with a light of two types has a view for each.
 - **The record's space.** A ready slot keeps its view in the world, as the shadow atlas's cache keeps its lights. Each view of the frame writes the views' records, `Fume_Shadow_View`, relative to its own camera into the upload ring, at their slots' indices. So a move of the render origin changes no texel, and a second camera reads the same atlas.
 
 ### Updates
@@ -400,9 +402,9 @@ So a volume darkens the wall behind it, a shaft of fog under it and a puff of sp
 
 The sun, the Lamp, the spinner's lamp and the Spot each have a view of the puff. The checks compared each frame against the same frame with no views, at High, from the scene's Camera, with a temporary switch that was taken out before the commit:
 
-- **Each kind of light** darkens the puff itself and the floor under it: the sun by up to 61 of 255, the Spot by up to 41, and the point lights by up to 36.
+- **Each kind of light** darkens the puff itself and the floor under it: the sun by up to 59 of 255, the Spot by up to 36, and the point lights by up to 35. These are the most of each difference after a 5×5 median filter, which leaves out single pixels. The frames' own noise is up to about 10 of 255 either way.
 - **The Spot's view** also darkens the moment-based green glass and the floor to the puff's left.
-- **Low, Medium and Ultra** look as High does.
+- **Low, Medium and Ultra** look as High does in captures of the lit frame, with no comparison against a frame without views.
 - **The fog.** With the fog 30 times the scene's, the `Fog` debug view shows the Spot's shadow as a shaft to the left of the puff. The sun's and the lamps' shafts are short, from the puff to the floor 0.75 m below, and mostly behind the puff from the camera. They show as up to 4 of 255 there.
 - **The sprites.** The particles do not step in Edit, so no capture shows the sprites in the shadow. Their light pass reads the atlas through `declare_lighting`, as the forward pass does.
 
@@ -414,8 +416,9 @@ The sun, the Lamp, the spinner's lamp and the Spot each have a view of the puff.
   - `a_shadow_view_marches_again_only_when_what_it_holds_changes`;
   - `the_budget_marches_views_without_texels_first_then_the_furthest_behind_for_their_weight`;
   - `a_view_whose_slot_moves_waits_as_pending_when_the_budget_leaves_it_out`;
-  - `every_view_marches_within_a_wait_that_its_place_bounds`, which gives the table in [Updates](#updates).
-- `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas. A frame that fails leaves every slot as it was, the next marches the light that moved, and a renderer that does not cast leaves no views.
+  - `every_view_marches_within_a_wait_that_its_place_bounds`, which gives the table in [Updates](#updates);
+  - `two_lights_of_one_entity_keep_a_view_each`.
+- `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas and no pass reads it before the march. A frame that fails leaves every slot as it was, the next marches the light that moved, and a renderer that does not cast leaves no views.
 
 ### The shadows' cost
 
@@ -465,6 +468,7 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **The sun has one view** for every volume within the shadows' distance, so volumes far apart share its texels (#727).
 - **Mirrors see no fume shadow.** A reflection probe's capture copies the lights without their shadow views.
 - **The shadow views take the casters' sequence boxes,** so a view around a sequence whose frames move far marches empty texels too.
+- **A thin, dense volume** in a view of a long range shadows a little in front of itself, as the moments' bound does. A volume across 1% of a light's range, at an optical depth of 6, lets 0.89 of the light through half its depth in front of it, and 0.69 at its near side.
 - **The traced lights are not shadowed.** At High and up with `Ray_Query`, the sun and the first lights have a channel of the traced mask and no shadow map, so the world does not shadow them at a sample (#719).
 - **The world probes' light is the pixel's.** With the world probes, a volume takes the GI's light at the opaque surface behind it, not its own (#719).
 - **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, with its ambient light alone, a dense puff in front of the horizon showed a step of about 10% there, in 8-bit values on the screen.

@@ -7,6 +7,7 @@ import "core:slice"
 
 import "cinnabar:core"
 import "cinnabar:core/gpu"
+import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/ecs"
 
 // The fumes' shadows (see docs/rendering/fumes.md#shadows). Each light that reaches a volume that casts gets a shadow
@@ -112,11 +113,13 @@ Fume_Shadow_Shape :: struct {
 	depth:   f32,
 }
 
-// Fume_Caster_Key is what a caster gives a view: its entity, its pose, its shown frame, its blob's version and its
-// density.
+// Fume_Caster_Key is what a caster gives a view: its entity, its pose, its asset, its shown frame, its blob's version and
+// its density. The asset is in it since every asset's first version is 1, so a renderer whose asset changes to another
+// that is resident at once would otherwise keep its key.
 Fume_Caster_Key :: struct {
 	entity:  ecs.Entity,
 	pose:    ecs.Transform,
+	fume:    format.Guid,
 	frame:   u32,
 	version: u32,
 	density: f32,
@@ -137,14 +140,21 @@ Fume_View_Slot :: union {
 	Fume_View_Ready,
 }
 
+// Fume_Shadow_Light is the light that owns a slot: its entity and its type, since an entity can have a light of each
+// type, and each has a view of its own.
+Fume_Shadow_Light :: struct {
+	entity: ecs.Entity,
+	type:   Light_Type,
+}
+
 Fume_View_Pending :: struct {
-	light: ecs.Entity,
+	light: Fume_Shadow_Light,
 	slot:  Atlas_Slot,
 }
 
 // Fume_View_Ready is a view whose texels hold its key, as marched in frame marched.
 Fume_View_Ready :: struct {
-	light:   ecs.Entity,
+	light:   Fume_Shadow_Light,
 	slot:    Atlas_Slot,
 	key:     Fume_Shadow_Key,
 	marched: u64,
@@ -175,11 +185,11 @@ Fume_Shadow_Stats :: struct {
 	wait:    u64,
 }
 
-// Fume_Shadow_Want is a light that wants a view, in its order of importance: its entity and its record in the own
-// view's lights, its casters' coverage of the screen, its shape, and its casters, with their places in the frame's
-// shown renderers.
+// Fume_Shadow_Want is a light that wants a view, in its order of importance: the light and its record in the own view's
+// lights, its casters' coverage of the screen, its shape, and its casters, with their places in the frame's shown
+// renderers.
 Fume_Shadow_Want :: struct {
-	light:    ecs.Entity,
+	light:    Fume_Shadow_Light,
 	record:   int,
 	coverage: f32,
 	shape:    Fume_Shadow_Shape,
@@ -188,14 +198,24 @@ Fume_Shadow_Want :: struct {
 	count:    int,
 }
 
-// Fume_Shadow_Planned is what the plan gives a want: its slot's index, -1 for none, its slot of the atlas, the view
-// that its record gives, whether it marches, and whether its light is flagged.
+// Fume_Shadow_Outcome is what the plan does with a want: no slot, a slot that waits for its first march with its light
+// not flagged, a ready view that keeps its texels, or a view that marches this frame. A light is flagged when its view
+// is kept or marches.
+Fume_Shadow_Outcome :: enum u8 {
+	Dropped,
+	Pending,
+	Kept,
+	Marches,
+}
+
+// Fume_Shadow_Planned is what the plan gives a want: its outcome, its slot's index and its slot of the atlas, but for
+// Dropped, the view that its record gives, and whether its slot's old texels were valid for it.
 Fume_Shadow_Planned :: struct {
+	outcome: Fume_Shadow_Outcome,
 	slot:    int,
 	atlas:   Atlas_Slot,
 	view:    Fume_Shadow_World,
-	march:   bool,
-	flagged: bool,
+	valid:   bool,
 }
 
 // Fume_Shadow_Plan is a frame's plan: the slots that the commit makes, what each want gets, and the stats.
@@ -358,7 +378,7 @@ fume_shadow_view_record :: proc(
 fume_view_slot_light :: proc(
 	s: Fume_View_Slot,
 ) -> (
-	light: ecs.Entity,
+	light: Fume_Shadow_Light,
 	slot: Atlas_Slot,
 	ok: bool,
 ) {
@@ -395,6 +415,7 @@ fume_shadow_plan :: proc(
 	sp := fume_shadow_atlas_params(p)
 	held := make([]int, len(wants), context.temp_allocator)
 	takers := make([]Atlas_Taker, len(wants), context.temp_allocator)
+	claimed: [MAX_FUME_SHADOW_VIEWS]bool
 	for want, i in wants {
 		held[i] = -1
 		takers[i] = {
@@ -402,8 +423,9 @@ fume_shadow_plan :: proc(
 			faces    = 1,
 		}
 		for slot, j in slots {
-			if light, atlas, ok := fume_view_slot_light(slot); ok && light == want.light {
-				held[i], takers[i].held[0] = j, atlas
+			light, atlas, ok := fume_view_slot_light(slot)
+			if ok && light == want.light && !claimed[j] {
+				held[i], takers[i].held[0], claimed[j] = j, atlas, true
 				break
 			}
 		}
@@ -439,7 +461,6 @@ fume_shadow_plan :: proc(
 	keys := make([]Fume_Shadow_Key, len(wants), context.temp_allocator)
 	for &planned, i in plan.planned {
 		if planned.slot < 0 {
-			plan.stats.dropped += 1
 			continue
 		}
 		planned.atlas = placed[i][0]
@@ -450,16 +471,16 @@ fume_shadow_plan :: proc(
 			count   = want.count,
 		}
 		ready, is_ready := slots[planned.slot].(Fume_View_Ready)
-		valid := held[i] == planned.slot && is_ready && !moved[i]
-		if valid && ready.key == keys[i] {
-			planned.view, planned.flagged = ready.key.view, true
+		planned.valid = held[i] == planned.slot && is_ready && !moved[i]
+		if planned.valid && ready.key == keys[i] {
+			planned.outcome, planned.view = .Kept, ready.key.view
 			continue
 		}
 		due := Due {
 			want  = i,
-			valid = valid,
+			valid = planned.valid,
 		}
-		if valid {
+		if planned.valid {
 			due.score = f32(frame - ready.marched) / f32(i + 1)
 		}
 		append(&dues, due)
@@ -475,41 +496,86 @@ fume_shadow_plan :: proc(
 	})
 	for due, k in dues {
 		planned := &plan.planned[due.want]
-		if k < p.updates {
-			planned.view, planned.march, planned.flagged = keys[due.want].view, true, true
-		} else if due.valid {
-			planned.view, planned.flagged = slots[planned.slot].(Fume_View_Ready).key.view, true
+		switch {
+		case k < p.updates:
+			planned.outcome, planned.view = .Marches, keys[due.want].view
+		case due.valid:
+			planned.outcome, planned.view = .Kept, slots[planned.slot].(Fume_View_Ready).key.view
+		case:
+			planned.outcome = .Pending
 		}
 	}
 	for planned, i in plan.planned {
-		if planned.slot < 0 {
-			continue
-		}
-		plan.stats.views += 1
-		switch {
-		case planned.march:
+		switch planned.outcome {
+		case .Dropped:
+		case .Pending:
+			plan.next[planned.slot] = Fume_View_Pending {
+				light = wants[i].light,
+				slot  = planned.atlas,
+			}
+		case .Kept:
+			plan.next[planned.slot] = slots[planned.slot]
+		case .Marches:
 			plan.next[planned.slot] = Fume_View_Ready {
 				light   = wants[i].light,
 				slot    = planned.atlas,
 				key     = keys[i],
 				marched = frame,
 			}
-			plan.stats.marched += 1
-			plan.stats.ready += 1
-		case planned.flagged:
-			ready := slots[planned.slot].(Fume_View_Ready)
-			plan.next[planned.slot] = ready
-			plan.stats.ready += 1
-			plan.stats.wait = max(plan.stats.wait, frame - ready.marched)
-		case:
-			plan.next[planned.slot] = Fume_View_Pending {
-				light = wants[i].light,
-				slot  = planned.atlas,
-			}
-			plan.stats.pending += 1
+		}
+	}
+	plan.stats = fume_shadow_plan_stats(plan, frame)
+	return
+}
+
+// fume_shadow_plan_stats are a plan's stats, from what it gives each want and the slots that it makes.
+@(private = "file")
+fume_shadow_plan_stats :: proc(plan: Fume_Shadow_Plan, frame: u64) -> (stats: Fume_Shadow_Stats) {
+	for planned in plan.planned {
+		switch planned.outcome {
+		case .Dropped:
+			stats.dropped += 1
+		case .Pending:
+			stats.pending += 1
+		case .Kept:
+			stats.ready += 1
+		case .Marches:
+			stats.ready += 1
+			stats.marched += 1
+		}
+	}
+	stats.views = stats.ready + stats.pending
+	for slot in plan.next {
+		if ready, ok := slot.(Fume_View_Ready); ok {
+			stats.wait = max(stats.wait, frame - ready.marched)
 		}
 	}
 	return
+}
+
+// demote_fume_shadow_march is the one way that a view the plan marches does not march after all, as when its casters'
+// records find no room: it keeps its slot's old texels when they were valid for it, and waits as pending otherwise.
+@(private = "file")
+demote_fume_shadow_march :: proc(
+	plan: ^Fume_Shadow_Plan,
+	slots: ^[MAX_FUME_SHADOW_VIEWS]Fume_View_Slot,
+	want: Fume_Shadow_Want,
+	i: int,
+	frame: u64,
+) {
+	planned := &plan.planned[i]
+	if planned.valid {
+		planned.outcome = .Kept
+		planned.view = slots[planned.slot].(Fume_View_Ready).key.view
+		plan.next[planned.slot] = slots[planned.slot]
+	} else {
+		planned.outcome = .Pending
+		plan.next[planned.slot] = Fume_View_Pending {
+			light = want.light,
+			slot  = planned.atlas,
+		}
+	}
+	plan.stats = fume_shadow_plan_stats(plan^, frame)
 }
 
 // Fume_Caster_Box is a caster's sequence's box in the world: its middle, its half size along its pose's axes, and its
@@ -622,7 +688,7 @@ fume_shadow_wants :: proc(
 			fs.casters_logged = true
 		}
 		want := Fume_Shadow_Want {
-			light  = lf.entities[i],
+			light  = {lf.entities[i], record.type},
 			record = i,
 		}
 		// A point view has no axes of its own, so its key has none that can change.
@@ -657,6 +723,7 @@ fume_shadow_wants :: proc(
 			want.casters[want.count] = {
 				entity  = s.entity,
 				pose    = s.pose,
+				fume    = s.fume,
 				frame   = s.index,
 				version = s.version,
 				density = s.density,
@@ -764,7 +831,7 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 		for slot, j in s.slots {
 			ready := slot.(Fume_View_Ready) or_continue
 			for &record, i in lf.records {
-				if lf.entities[i] == ready.light {
+				if (Fume_Shadow_Light{lf.entities[i], record.type}) == ready.light {
 					set_fume_shadow_view(&record, j)
 					records[j] = fume_shadow_view_record(
 						ready.key.view,
@@ -789,7 +856,7 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 		on_executed(f.graph, commit_fume_shadows, sf)
 		fume_shadow_marches(f, sf)
 		for planned, i in sf.plan.planned {
-			if !planned.flagged {
+			if planned.outcome != .Kept && planned.outcome != .Marches {
 				continue
 			}
 			set_fume_shadow_view(&lf.records[sf.wants[i].record], planned.slot)
@@ -812,8 +879,8 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 			set_fume_shadow_view(&record, -1)
 		}
 		if !f.extra {
+			sf.wants, sf.marches = nil, nil
 			sf.plan = fume_shadow_plan(&s.slots, p, nil, s.frame, platform.frame_allocator)
-			sf.marches = nil
 		}
 		return
 	}
@@ -824,13 +891,14 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 
 // fume_shadow_marches finds the views that the own view's plan marches, with their casters' records relative to its
 // camera. A caster whose scale is about 0 on an axis has no record, and adds nothing to the view. A view whose records
-// find no room in the upload ring does not march, and waits as pending, so its light is not flagged.
+// find no room in the upload ring does not march (see demote_fume_shadow_march).
 @(private = "file")
 fume_shadow_marches :: proc(f: ^Frame, sf: ^Fume_Shadow_Frame) {
-	platform := f.renderer.platform
+	r := f.renderer
+	platform := r.platform
 	marches := make([dynamic]Fume_Shadow_March, platform.frame_allocator)
-	for &planned, i in sf.plan.planned {
-		if !planned.march {
+	for planned, i in sf.plan.planned {
+		if planned.outcome != .Marches {
 			continue
 		}
 		want := sf.wants[i]
@@ -848,14 +916,13 @@ fume_shadow_marches :: proc(f: ^Frame, sf: ^Fume_Shadow_Frame) {
 		if count > 0 {
 			ok: bool
 			if march.casters, ok = upload_bytes(platform, slice.to_bytes(casters[:count])); !ok {
-				planned.march, planned.flagged = false, false
-				sf.plan.next[planned.slot] = Fume_View_Pending {
-					light = want.light,
-					slot  = planned.atlas,
-				}
-				sf.plan.stats.marched -= 1
-				sf.plan.stats.ready -= 1
-				sf.plan.stats.pending += 1
+				demote_fume_shadow_march(
+					&sf.plan,
+					&r.fumes.shadows.slots,
+					want,
+					i,
+					r.fumes.shadows.frame,
+				)
 				continue
 			}
 		}

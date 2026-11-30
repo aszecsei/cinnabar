@@ -199,13 +199,14 @@ Frame_Resident :: struct {
 // Fume_Shown is a renderer that the frame shows, in frame memory: its pose, the frame that its clock is at and where
 // that frame is in the pool, its sequence's box, and its look with the renderer's density and tint, and that density,
 // which the baked occlusion is raised to. The frame's own view finds them, and every view culls and bins them for its
-// camera. The shadow views key what they hold by the frame's index and the blob's version, and march the renderers
-// that cast.
+// camera. The shadow views key what they hold by the renderer's asset, the frame's index and the blob's version, and
+// march the renderers that cast.
 @(private)
 Fume_Shown :: struct {
 	entity:       ecs.Entity,
 	pose:         ecs.Transform,
 	frame:        format.Fume_Frame,
+	fume:         format.Guid,
 	index:        u32,
 	version:      u32,
 	cast_shadows: bool,
@@ -1014,6 +1015,7 @@ fume_shown :: proc(
 		entity = e,
 		pose = pose,
 		frame = format.fume_frame(data, blob, 0, index),
+		fume = renderer.fume,
 		index = index,
 		version = version,
 		cast_shadows = renderer.cast_shadows,
