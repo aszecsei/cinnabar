@@ -1,9 +1,9 @@
 // Marks the virtual shadow map's pages (see docs/rendering/lighting-and-shadows.md#virtual-shadow-maps): each level's
 // bits of the pages that the frame reads. One phase rebuilds each pixel of the prepass from its depth, and marks the
 // pages of its lookup's block. The other marks through the view's frustum, from a coarse grid of points, at levels
-// coarser than their footprints, for what has no prepass: the fog, the transparent surfaces and the sprites. With soft
-// shadows (see virtual_soft_shadow in material_lighting.hlsli), a pixel also marks the pages that its rays may read: as
-// far around its block as a ray's end strays from the pixel, the light's size times the rays' length.
+// coarser than their footprints, for what has no prepass: the fog, the transparent surfaces, the sprites and the
+// fumes. With soft shadows (see virtual_soft_shadow in material_lighting.hlsli), a pixel also marks the pages that its
+// rays may read: as far around its block as a ray's end strays from the pixel, the light's size times the rays' length.
 #define MATERIAL_PUSH Virtual_Mark_Push
 // Matches Virtual_Mark_Push in lib/engine/render/virtual_shadows.odin. forward is the view's axis, and the projections
 // are the x and y scales and the near plane of the camera's and of the view model's.

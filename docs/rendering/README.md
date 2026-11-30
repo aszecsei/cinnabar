@@ -16,7 +16,7 @@ Read them in this order the first time.
 | [Lighting and shadows](lighting-and-shadows.md) | Clustered forward, the prepass, lights, area lights and shadows. |
 | [Transparency](transparency.md) | Moment-based and sorted transparency, and compute sprites. |
 | [Particles](particles.md) | Particle systems, their simulation and collision, ribbons and mesh particles. |
-| [Fumes](fumes.md) | Fume renderers: local volumes of smoke, steam and dust from simulations, their clock, the pool of their frames, each view's records and tiles, and the march that draws them among the transparent surfaces. |
+| [Fumes](fumes.md) | Fume renderers: local volumes of smoke, steam and dust from simulations, their clock, the pool of their frames, each view's records and tiles, and the march that lights them and draws them among the transparent surfaces. |
 | [2D](2d.md) | Sprite renderers: their sorting by layer and order, their draw, lit and unlit, pixel snapping, and their animations by name. |
 | [Materials](materials.md) | Shading models, materials, permutations, instances, the runtime and previews. |
 | [Surfaces](surfaces.md) | Patch surfaces: a quadtree of grid patches picked on the GPU, with holes, for water and terrain. |

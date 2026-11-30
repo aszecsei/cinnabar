@@ -223,15 +223,16 @@ the_marchs_weights_add_up_to_one_minus_its_transmittance :: proc(t: ^testing.T) 
 		return scene * through + sum.rgb / sum.a * (1 - through)
 	}
 	// A ray's steps, which stop as fume_march.hlsl's do behind FUME_MIN_TRANSMITTANCE of the volume, with the other
-	// surfaces' transmittance in front of every step at others.
+	// surfaces' transmittance in front of every step at others, and no air or fog.
 	march :: proc(taus: []f32, others: f32) -> Fume_March {
 		m := FUME_MARCH_START
 		for tau, i in taus {
 			if m.own <= 0.01 {
 				break
 			}
-			fume_march_step(&m, tau, -0.5 + 0.1 * f32(i), others, {0.8, 0.6, 0.4})
+			fume_march_step(&m, tau, -0.5 + 0.1 * f32(i), f32(i), others, {0.8, 0.6, 0.4})
 		}
+		fume_march_flush(&m, {0, 0, 0, 1}, 1)
 		return m
 	}
 	near :: proc(a, b: [3]f32) -> bool {
@@ -285,4 +286,82 @@ the_marchs_weights_add_up_to_one_minus_its_transmittance :: proc(t: ^testing.T) 
 			taus,
 		)
 	}
+}
+
+// A volume in fog composites as the fog and the volume would, front to back: the fog in front of each step dims the
+// step and adds its own light once, and the fog behind the volume is in the scene, which the volume dims. Each step is a
+// span of its own here, so the result is exact.
+@(test)
+a_volume_in_fog_composites_as_the_fog_over_it_over_the_fogged_scene :: proc(t: ^testing.T) {
+	// A fog of extinction SIGMA whose light is GLOW for each unit of its opacity, from the camera to a depth x, as
+	// air_and_fog_at gives it: the light that it adds, and the share that it lets through.
+	SIGMA :: 0.08
+	GLOW :: [3]f32{0.3, 0.35, 0.4}
+	fog_to :: proc(x: f32) -> [4]f32 {
+		through := math.exp(-SIGMA * x)
+		return {GLOW.r * (1 - through), GLOW.g * (1 - through), GLOW.b * (1 - through), through}
+	}
+	opaque, behind := f32(30), [3]f32{0.9, 0.2, 0.1}
+	depths := []f32{2, 3, 5, 9, 17}
+	taus := []f32{0.2, 0.6, 0.1, 1.2, 0.4}
+	lights := [][3]f32{{1, 0.8, 0.6}, {0.5, 0.5, 0.5}, {2, 1, 0}, {0.1, 0.2, 0.3}, {0.7, 0.7, 0.9}}
+
+	m := FUME_MARCH_START
+	for x, i in depths {
+		fume_march_step(&m, taus[i], 0, x, 1, lights[i])
+		fume_march_flush(&m, fog_to(x), 1)
+	}
+	testing.expect(t, abs(m.coverage - (1 - math.exp(-m.b0))) < 1e-5)
+	// The scene holds the fog up to the opaque surface, and the composite dims it by the volume and adds the sum.
+	fogged := fog_to(opaque)
+	through := math.exp(-m.b0)
+	composited := (behind * fogged.a + fogged.rgb) * through + m.light / m.coverage * (1 - through)
+
+	// Front to back: each stretch of fog, dimmed by the steps in front of it, then each step, dimmed by the fog and the
+	// steps in front of it, and at the end the fog behind the volume and the opaque surface.
+	expected: [3]f32
+	front, last := f32(1), f32(0)
+	for x, i in depths {
+		expected += front * (fog_to(x).rgb - fog_to(last).rgb)
+		opacity := 1 - math.exp(-taus[i])
+		expected += front * opacity * lights[i] * fog_to(x).a
+		front *= 1 - opacity
+		last = x
+	}
+	expected += front * (fogged.rgb - fog_to(last).rgb + behind * fogged.a)
+	testing.expectf(
+		t,
+		linalg.length(composited - expected) < 1e-5,
+		"%v, not %v",
+		composited,
+		expected,
+	)
+}
+
+// Where the other surfaces' transmittance is the same at every step of a span, as it is with no surface near the span,
+// a span that reads it once gives what steps that each read it give.
+@(test)
+the_spans_take_the_other_surfaces_as_each_step_does_where_they_are_even :: proc(t: ^testing.T) {
+	taus := []f32{0.3, 0.05, 1.1, 0.6}
+	fog := [4]f32{0.05, 0.06, 0.08, 0.85}
+	others := f32(0.55)
+	each_step, each_span := FUME_MARCH_START, FUME_MARCH_START
+	for tau, i in taus {
+		light := [3]f32{0.4, 0.5 + 0.1 * f32(i), 0.6}
+		fume_march_step(&each_step, tau, 0.1 * f32(i), f32(i), others, light)
+		fume_march_step(&each_span, tau, 0.1 * f32(i), f32(i), 1, light)
+	}
+	fume_march_flush(&each_step, fog, 1)
+	fume_march_flush(&each_span, fog, others)
+	testing.expectf(
+		t,
+		linalg.length(each_span.light - each_step.light) < 1e-6 &&
+		abs(each_span.coverage - each_step.coverage) < 1e-6,
+		"%v and %v, not %v and %v",
+		each_span.light,
+		each_span.coverage,
+		each_step.light,
+		each_step.coverage,
+	)
+	testing.expect(t, each_span.b0 == each_step.b0 && each_span.moments == each_step.moments)
 }

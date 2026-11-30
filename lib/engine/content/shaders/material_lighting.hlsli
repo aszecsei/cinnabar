@@ -29,6 +29,13 @@ Light_Record load_light(uint index) {
 	return cn_buffer(frame.lights).Load<Light_Record>(frame.lights_offset + index * sizeof(Light_Record));
 }
 
+// henyey_greenstein is the share of light that a medium scatters by an angle, per steradian, with Henyey-Greenstein's
+// g. The fog and the fumes take it for each light that they scatter.
+float henyey_greenstein(float g, float cos_theta) {
+	float g2 = g * g;
+	return (1 - g2) / (4 * PI * pow(max(1 + g2 - 2 * g * cos_theta, 1e-4), 1.5));
+}
+
 // cluster_at is the cluster of a point at a view depth.
 uint cluster_at(float3 p, float depth) {
 	float4 clip = mul(frame.cluster_view_projection, float4(p, 1));

@@ -1442,8 +1442,10 @@ View_Record :: struct {
 	draw_only:                                           bool,
 	// The frame had particles to step and a valid history of last frame's depth for their collisions.
 	collides:                                            bool,
-	// The fume renderers that the view drew.
+	// The fume renderers that the view drew, and whether the debug hook's frame marched them with what lights them, of
+	// which the exposure stands for the rest.
 	fumes:                                               int,
+	fumes_lit:                                           bool,
 }
 
 // RECORD_HOOKS record into the View_Record that is their data.
@@ -1483,8 +1485,19 @@ RECORD_HOOKS :: Frame_Hooks {
 			rec.passes = make(map[string]int, f.renderer.platform.frame_allocator)
 		}
 		clear(&rec.passes)
+		rec.fumes_lit = false
 		for pass in f.graph.passes {
 			rec.passes[pass.name] += 1
+			if pass.name != "fume march" {
+				continue
+			}
+			for use in pass.uses {
+				rec.fumes_lit ||=
+					f.exposure != 0 &&
+					use.buffer &&
+					use.reads &&
+					Buffer(use.index + 1) == f.exposure
+			}
 		}
 		if rec.lines > 0 {
 			rec.first_line = ([^]Debug_Vertex_Line)(raw_data(f.debug_lines.data))[0]
@@ -3008,8 +3021,8 @@ a_sequence_copies_over_frames_and_each_frame_draws_once_resident :: proc(t: ^tes
 }
 
 // A frame whose fumes are the only transparency marches them in every view, between the moments pass, which runs with
-// no draws, and the composite. The overdraw view marches them with no composite, and without the march's pipeline
-// nothing of the transparency runs.
+// no draws, and the composite, and reads what lights them. The overdraw view marches them with no composite and no
+// light, and without the march's pipeline nothing of the transparency runs.
 @(test)
 a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
@@ -3080,6 +3093,7 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 		for name in TRANSPARENCY {
 			testing.expectf(t, record.passes[name] == 1, "%s: %d", name, record.passes[name])
 		}
+		testing.expect(t, record.fumes_lit)
 	}
 
 	desc.debug_view = .Transparent_Overdraw
@@ -3088,6 +3102,7 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 		t,
 		record_a.passes["transparent moments"] == 1 && record_a.passes["fume march"] == 1,
 	)
+	testing.expect(t, !record_a.fumes_lit, "the overdraw view's march reads no light")
 	testing.expect(
 		t,
 		record_a.passes["transparent"] == 0 && record_a.passes["transparency composite"] == 0,

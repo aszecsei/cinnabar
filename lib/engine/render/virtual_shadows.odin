@@ -73,8 +73,8 @@ VIRTUAL_VIEW_MODEL_REACH :: 2
 // Match VOLUME_GRID and VOLUME_LEVELS in virtual_shadow_mark.hlsl.
 VIRTUAL_VOLUME_GRID :: [3]u32{64, 40, 32}
 VIRTUAL_VOLUME_LEVELS :: 3
-// How far the volume mark reaches, in meters, which is the cascades' reach: past it, the fog and the sprites are lit, as
-// they are past the cascades. A farther point takes a page of the coarsest level for itself, and the far slices of the
+// How far the volume mark reaches, in meters, which is the cascades' reach: past it, the fog, the sprites and the fumes
+// are lit, as they are past the cascades. A farther point takes a page of the coarsest level for itself, and the far slices of the
 // grid would take more pages than the pool has.
 VIRTUAL_VOLUME_REACH :: SHADOW_DISTANCE
 // The lookups' offsets move a point by at most this many texels. Matches MARK_MARGIN in virtual_shadow_mark.hlsl.
@@ -1900,8 +1900,9 @@ run_virtual_mark :: proc(ctx: ^Pass_Context) {
 	gpu.cmd_push_constants(ctx.cb, &push)
 	groups := (f.size + VIRTUAL_MARK_GROUP_SIZE - 1) / VIRTUAL_MARK_GROUP_SIZE
 	gpu.cmd_dispatch(ctx.cb, {groups.x, groups.y, 1})
-	// The volume mark's pages are for what has no prepass. Every caster over them draws, so a frame without it marks none.
-	if f.fog != nil || has_transparency(f) || has_sprites(f) {
+	// The volume mark's pages are for what has no prepass: the fog, the transparent surfaces, the sprites and the fumes.
+	// Every caster over them draws, so a frame without them marks none.
+	if f.fog != nil || has_transparency(f) || has_sprites(f) || has_fumes(f) {
 		push.phase = u32(Mark_Phase.Volume)
 		gpu.cmd_push_constants(ctx.cb, &push)
 		grid := VIRTUAL_VOLUME_GRID

@@ -49,12 +49,6 @@ float3 fog_point(float2 ndc, float depth) {
 	return push.right.xyz * v.x + push.up.xyz * v.y + push.forward.xyz * v.z;
 }
 
-// henyey_greenstein is the share of light that scatters by an angle, per steradian.
-float henyey_greenstein(float g, float cos_theta) {
-	float g2 = g * g;
-	return (1 - g2) / (4 * PI * pow(max(1 + g2 - 2 * g * cos_theta, 1e-4), 1.5));
-}
-
 // fog_shadow is how lit a point in the fog is by a light. A light with a channel of the shadow mask has no shadow maps,
 // so the traced shader traces it, and the other one leaves it lit.
 float fog_shadow(Light_Record light, Light reaching, float3 p, float depth) {

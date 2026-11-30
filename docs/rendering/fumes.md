@@ -2,7 +2,7 @@
 
 Local volumes of smoke, steam and dust: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
 
-A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. In this phase, a wave marches one volume, and a sample's light is its albedo, flat: nothing lights it yet. A selected renderer shows its box.
+A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, and the screen's GI or the ambient light through the volume's baked occlusion. The air and the fog in front of it dim it (see [The light](#the-light)). In this phase, a wave marches one volume, and a volume casts no shadows. A selected renderer shows its box.
 
 **In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool](#the-pool) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Views](#views) · [Limits](#limits)
 
@@ -88,7 +88,7 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
 
 - **Culling.** A renderer is drawn when its sequence's box, which holds every frame, is in the view. A box that is wholly behind the near plane, outside a side of the view, or beyond an orthographic view's far plane, is not.
 - **The nearest first.** The renderers are ordered by their distance from the camera to the nearest point of the sequence's box, 0 inside it. At most `MAX_FRAME_FUMES` (64) draw in a view. More are left out, which is logged once.
-- **`Fume_Record`** (128 bytes) is relative to the view's camera:
+- **`Fume_Record`** (144 bytes) is relative to the view's camera:
   - `to_grid`: the world, relative to the camera, to the shown frame's grid, in voxels from its corner lattice point, as three rows;
   - the frame's box in its grid;
   - where its groups, bricks, ranges and occlusion are in the pool, in bytes;
@@ -96,7 +96,8 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
   - the sequence's largest density;
   - the asset's extinction times `density`, per meter of the world;
   - the voxel in meters of the world, along the entity's smallest scale;
-  - the asset's albedo times `tint`, and its anisotropy.
+  - the asset's albedo times `tint`, and its anisotropy;
+  - the frame's blocks of occlusion on each axis, and the component's `density`, which the occlusion is raised to.
 - **Tiles** are `FUME_TILE` (32) pixels square, as the sprites' tiles are. Each tile has `FUME_TILE_WORDS` (2) words of bits, a bit for each record, x fastest. A record sets its bit in each tile under the rect of its frame's box on the screen, with a pixel more on each side for the jitter. A box that crosses a perspective view's near plane sets every tile. An orthographic view projects such a box as any other.
 
 ## The march
@@ -104,6 +105,8 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
 `fume_march.hlsl` is a compute pass, `fume march`. `add_transparency_passes` adds it after the sprites' moments pass, so it runs between the moments pass and the transparent pass (see [Transparency](transparency.md#transparency)).
 
 - **What it reads and writes.** It reads the depth, the pool, the view's records and tiles, the blue noise, and the moments that the moments pass and the sprites wrote. It adds to the moments, and writes `fume light`. It declares each of them, so the graph orders the passes and their barriers.
+  - It also reads what lights its samples, as the sprites' light pass does (`declare_lighting`): the exposure, the clusters, the shadow maps, the cloud shadow, the fog volume, the aerial perspective volume and the global illumination.
+  - The overdraw view's march reads none of them.
 - **When it runs.** A frame marches fumes when its view draws some and the march's pipeline is compiled (`has_fumes`). The moments pass and the transparent pass then run also in a frame without transparent surfaces or sprites. They have no draws, and clear their targets.
   - Without the march's pipeline, or the composite's, a frame draws no volumes.
   - A frame with fumes keeps the depth after the world pass, and writes the camera's constants with no draws, as a frame with fog does.
@@ -142,12 +145,14 @@ The lookup is trilinear inside one brick, and the density is `lerp(min, max, cod
 ### A step
 
 ```hlsl
-// One step of one lane (fume_march_step in fume_march.hlsli). tau is the extinction at the sample times the step.
+// One step of one lane (fume_march_step in fume_march.hlsli). tau is the extinction at the sample times the step,
+// z = warp_depth(view depth), and light is the sample's light for each unit of its opacity (fume_sample_light).
 float through = exp(-tau);
-float others = transmittance_at(b0_before, moments_before, z);  // z = warp_depth(view depth)
+float others = each_step ? transmittance_at(b0_before, moments_before, z) : 1;
 float weight = (1 - through) * own * others;
-light += weight * albedo;
-coverage += weight;
+span_light += weight * light;
+span_coverage += weight;
+span_t += weight * t;
 b0 += tau;
 moments += depth_moments(z, tau);
 own *= through;
@@ -155,10 +160,116 @@ own *= through;
 
 - **The volume's own transmittance is exact.** The march has its samples in order, so `own` needs no estimate. The moments' estimate is for surfaces whose order is not known.
 - **Each sample's light is whole.** A step's light is its light for each unit of opacity times its opacity, `1 − e^−tau`, so the result does not depend on the step's length (Hillaire 2015).
-- **The other surfaces.** `b0_before` and `moments_before` are what the moments pass and the sprites wrote at the pixel. A thread reads them before it marches. Most pixels have none, and `transmittance_at` gives 1 for those at once.
-- **The light.** In this phase a sample's light is the asset's albedo times the renderer's tint, as if a light of 1 came in, already pre-exposed. So a volume shows its albedo at any exposure. #714 lights it, and multiplies it by the exposure.
+- **The other surfaces.** `b0_before` and `moments_before` are what the moments pass and the sprites wrote at the pixel. A thread reads them before it marches. Most pixels have none, and `transmittance_at` gives 1 for those at once. A span can read them in place of each step (see [The other surfaces](#the-other-surfaces)).
+- **The span.** A step adds its light and its weight to the ray's current span, not to the total. The span takes the air and the fog when it ends (see [The air and the fog](#the-air-and-the-fog)).
 
-At the end, the thread adds its `b0` and its moments to the pixel's, as `sprite_moments.hlsl` does, and writes `fume light = (light, coverage)`.
+At the end, the thread ends its last span, and multiplies its light by the exposure. It adds its `b0` and its moments to the pixel's, as `sprite_moments.hlsl` does, and writes `fume light = (light, coverage)`.
+
+### The light
+
+A sample's light, for each unit of its opacity, is the record's albedo times the light that the sample scatters toward the camera (`fume_sample_light` in `fume_march.hlsl`):
+
+- **Each light**, through Henyey and Greenstein's phase with the asset's `anisotropy` (`henyey_greenstein` in `material_lighting.hlsli`, which the fog's injection shares), and through the world's shadows.
+  - Every directional light, through `light_falloff`, which darkens the sun by the [cloud shadow](clouds.md#shadow).
+  - The punctual and area lights of the sample's own cluster, as the fog's injection takes them. An area light is a point light at its middle, as the fog sees it. #717 replaces the cluster of each sample with one list for each wave.
+- **The ambient light**, through the [baked occlusion](#the-baked-occlusion).
+- **No emission.** A sample emits no light of its own (#725).
+
+The direction toward the camera and the ambient light are the same at each sample of a ray, so a thread finds them once.
+
+#### The world's shadows
+
+A sample has no surface and no pixel of its own. So it takes the shadows that the fog's froxels take, through `map_shadow`, with no normal offset (`fume_shadow`):
+
+| The frame's shadows | The sun at a sample | A spot, point or area light at a sample |
+|---|---|---|
+| Cascades: Low, and an orthographic view | The comparison taps of the cascade at the sample's depth, to the shadows' distance, 100 m. Past it, only the cloud shadow. | The atlas's comparison taps. |
+| The [virtual shadow map](lighting-and-shadows.md#virtual-shadow-maps): Medium and up, without tracing | The coarse levels that the volume mark marks through the frustum, to `VIRTUAL_VOLUME_REACH` (100 m). A frame with fumes runs that mark (`has_fumes`), as a frame with fog, transparent surfaces or sprites does. | The atlas's comparison taps. |
+| The traced mask: High and up with `Ray_Query` | The sun has a channel of the mask and no map. So the world does not shadow it at a sample, as it does not for the sprites, until #719. | The first lights have channels, as the sun does, and no shadow. The others take the atlas. |
+
+#### The ambient light
+
+| The frame's global illumination | A volume's ambient light |
+|---|---|
+| Any technique | The GI's diffuse light at the ray's pixel, read once for each ray, as a sprite's light takes it: the light at the opaque surface behind the volume. With the world probes, too, until #719 gives each volume its own. |
+| On the sky, with any technique | The GI writes no light where the pixel has no opaque surface. So a ray to the sky takes the frame's ambient light, as without GI. Without that, a plume against the sky would lose its ambient light at its edge. |
+| None | The frame's ambient light, through the phase (`ambient_scattered`), as the fog scatters the sky's light. |
+
+#### The baked occlusion
+
+The ambient light at a sample is dimmed by the frame's baked occlusion: the mean share of light that gets from each block of 32³ voxels to the outside of the frame's grid (see [Content: A frame's data](../content/kinds/fumes.md#a-frames-data)). Without it, the talk's volumes looked flat under the GI (Smolder, p. 84).
+
+- **The blend** (`fume_occlusion` in `fume_common.hlsli`). Each block's byte stands at the block's middle. A sample blends the 8 bytes around it trilinearly. At the grid's edges, the outer blocks' bytes hold to the side. `format.fume_occlusion_at` reads it the same way.
+- **The density.** The cooker baked the occlusion at the asset's extinction. The record's extinction is that times the component's `density`, so the blend is raised to that power: a transmittance `T` at `d` times the extinction is `T^d`.
+- **Only the ambient light.** The lights take the world's shadow maps. The volume's shadows of itself come with #715.
+
+#### The air and the fog
+
+- **No fog removal.** In Cinnabar, each transparent sample takes the air and the fog between it and the camera (`air_and_fog_at`), and blends by its coverage over a scene that holds the fog up to the opaque surface. That blend is exact:
+  - The fog behind the sample is in the scene, and the sample dims it with the scene.
+  - The fog in front of the sample dims the sample's light, and adds its own light once, by the sample's weight.
+
+  So the march needs no step that takes the fog off the scene and puts it back, which the talk calls a hack.
+- **Spans.** Two lookups of 3D textures at each step would cost too much. So a lane keeps the light, the coverage and the weighted `t` of the current span of its ray.
+  - At the end of each `FUME_FOG_SPAN` (16 m) along the ray, and at the ray's end, it reads `air_and_fog_at` once, at the span's mean `t`, weighted by the steps' weights (`flush_span`).
+  - It then adds `span_light · fog.a + span_coverage · fog.rgb` to its light, and `span_coverage` to its coverage (`fume_march_flush`).
+  - A span with no coverage reads nothing.
+
+  A plume a few meters deep takes one lookup. The clouds read the air the same way, at their mean distance.
+- **The coverage does not take the fog.** So the weights still add up to `1 − e^−b0`, and the composite takes the fogged scene behind the volume by them.
+- **The exposure.** The scene is pre-exposed, so the march multiplies its light by the exposure at its end, as the sprites' shade pass does. The fog's light, which `air_and_fog_at` gives before the exposure, takes it with the rest.
+
+#### The other surfaces
+
+`Fume_Params.others` chooses where a sample reads the other transparent surfaces' and the sprites' transmittance from the moments:
+
+- **`Each_Step`** reads `transmittance_at` at each step's depth, and multiplies the step's weight by it.
+- **`Each_Span`** reads it once for each span, at the span's mean depth, and multiplies the span's light and coverage by it when the span ends.
+
+The talk measured about 20% more for each sample when it read the other surfaces at every step. The two agree where the transmittance does not change along a span, as where no surface is near it. They differ where glass is inside the smoke. The levels choose between them in #720: Low and Medium take each span, and High and Ultra each step. Until then, the march takes High's, each step. The measurements are in [Cost](#cost).
+
+### Tests
+
+- `the_marchs_weights_add_up_to_one_minus_its_transmittance` runs an Odin port of the step and the span's end (`fume_march_step` and `fume_march_flush` in `fumes.odin`). It checks that a volume alone, and a volume behind glass, composite exactly, also for a ray that stops behind 99% of the volume.
+- `a_volume_in_fog_composites_as_the_fog_over_it_over_the_fogged_scene` checks a volume in a fog against the fog and the volume front to back, with each step a span of its own.
+- `the_spans_take_the_other_surfaces_as_each_step_does_where_they_are_even` checks that the two modes of [The other surfaces](#the-other-surfaces) agree.
+- `a_frames_occlusion_blends_between_its_blocks_middles` checks `format.fume_occlusion_at`.
+- `a_frame_with_fumes_marches_them_in_every_view` checks that the march reads the exposure in each view, and does not in the overdraw view.
+
+### Cost
+
+**The setup.** These are `editorctl timing` medians of 9 profile summaries.
+- The scene is the glass scene, at 1280×720 on an RTX 5090, in the editor.
+- The camera looks along +z at the puff, which is half a meter of the sample's `puff.fume` at a scale of 0.5, inside the red glass. The vertical field of view is 60°.
+- The puff covers about 1% of the screen from 9 m, 6% from 3.5 m, and 29% from 1.6 m.
+
+| Coverage | Render scale | Low | Medium | High | Ultra |
+|---|--:|--:|--:|--:|--:|
+| 1% | 100% | 0.123 ms | 0.227 ms | 0.083 ms | 0.083 ms |
+| 1% | 50% | 0.121 ms | 0.196 ms | 0.079 ms | 0.079 ms |
+| 6% | 100% | 0.196 ms | 0.323 ms | 0.111 ms | 0.127 ms |
+| 6% | 50% | 0.123 ms | 0.206 ms | 0.081 ms | 0.081 ms |
+| 29% | 100% | 0.403 ms | 0.602 ms | 0.319 ms | 0.318 ms |
+| 29% | 50% | 0.209 ms | 0.339 ms | 0.122 ms | 0.121 ms |
+
+- **The pixels.** A small puff takes about 0.08 ms at High and Ultra at either render scale. So its time is likely the length of its few waves, not their count. Above that floor, the time grows with the covered pixels, as the talk found, though not exactly in proportion:
+  - At a render scale of 50%, a quarter of the pixels, the 29% view takes 2.6 times less at High and Ultra, and 1.9 times less at Low.
+  - From 6% to 29% at High, about 5 times the pixels, the time above the floor grows about 8 times.
+- **The shadows.** The lookups of the shadow maps at each sample are most of the difference between the levels.
+  - Medium, with the virtual shadow map, is the slowest: about twice High.
+  - Low, with the cascades, is about 1.3 times High.
+  - At High and Ultra, the sun and the lamps have channels of the traced mask, so a sample looks up no shadow map for them (#719).
+- **Against #713.** In #713's measurements, the unlit march took 0.05 to 0.11 ms for the same puff at Ultra. The composite still takes 0.012 ms.
+- **The other surfaces, each step against each span,** at a render scale of 100%:
+
+  | Coverage | Level | Each step | Each span |
+  |---|---|--:|--:|
+  | 6% | Low | 0.196 ms | 0.191 ms |
+  | 6% | High | 0.111 ms | 0.114 ms |
+  | 29% | Low | 0.403 ms | 0.398 ms |
+  | 29% | High | 0.319 ms | 0.296 ms |
+
+  The difference is within the spread of the summaries, at most 7%, not the talk's 20%. In this scene, most pixels have no other surface in front of the puff, so `transmittance_at` answers at once, and a sample's light costs far more than the lookup. #720 chooses the mode of each level with these numbers.
 
 ## The composite
 
@@ -174,7 +285,7 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
 | Glass inside smoke | Both at once. | As exact as the moments are. |
 
 - **Sorted and additive surfaces** draw after the composite, so they are in front of every volume.
-- **The test.** `the_marchs_weights_add_up_to_one_minus_its_transmittance` runs an Odin port of the step (`fume_march_step` in `fumes.odin`). It checks the first two cases, also for a ray that stops behind 99% of the volume.
+- **The tests** of the first two cases, and of a volume in fog, are in [Tests](#tests).
 
 ### Other views and modes
 
@@ -194,7 +305,14 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 
 ## Limits
 
-- **A flat light.** A sample's light is its albedo, so nothing lights or shadows a volume yet, and the fog does not dim it (#714).
+- **No shadows of the volumes.** A volume shadows neither itself nor the world. Only the baked occlusion dims the inside of a volume, and only its ambient light (#715).
+- **The traced lights are not shadowed.** At High and up with `Ray_Query`, the sun and the first lights have a channel of the traced mask and no shadow map, so the world does not shadow them at a sample (#719).
+- **The world probes' light is the pixel's.** With the world probes, a volume takes the GI's light at the opaque surface behind it, not its own (#719).
+- **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, a dense puff in front of the horizon showed a step of about 10% in its ambient light there.
+- **Each sample lights itself.** Each sample loops over every directional light and its own cluster's lights, with their shadow maps. One list for each wave is #717, and a light shared where the smoke is dense is #718.
+- **No emission** (#725).
+- **The occlusion does not follow the entity's scale.** A volume at a scale of 2 is twice as dense across, and its occlusion is still the one at a scale of 1.
+- **The fog of a span is at its mean depth.** Within a span of 16 m, every step takes the fog at the span's mean depth. That is exact for a span of one step.
 - **One volume a wave.** Where volumes overlap, a wave marches the one that its lanes enter first, and draws nothing of the others (#717). The choice is the wave's, so where it changes from one wave to the next, it can show the blocks of the waves.
 - **No velocities.** A moving volume leaves what temporal AA's clip lets through. Without temporal AA, the march's grain is a fixed pattern.
 - **Always behind some surfaces.** Sorted and additive surfaces are always in front of a volume.
