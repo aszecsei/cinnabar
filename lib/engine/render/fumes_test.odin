@@ -1,9 +1,11 @@
 package render
 
 import "core:math"
+import "core:math/linalg"
 import "core:testing"
 
 import format "cinnabar:engine/asset/format"
+import "cinnabar:engine/ecs"
 
 // A sequence of 4 frames at 2 frames a second, so each frame shows for half a second and the sequence lasts 2.
 @(test)
@@ -144,4 +146,51 @@ a_box_sets_the_tiles_that_it_covers :: proc(t: ^testing.T) {
 	for i := 0; i < len(bits); i += FUME_TILE_WORDS {
 		testing.expect(t, bits[i] & 1 == 1)
 	}
+}
+
+// A record maps the corner lattice point of its frame's grid to 0, and a voxel along the fume's x to 1 along the grid's
+// x, under a pose that is turned and scaled unevenly, relative to a camera elsewhere.
+@(test)
+a_fume_record_maps_the_world_to_its_frames_grid :: proc(t: ^testing.T) {
+	camera := ecs.position_offset({}, {10, -3, 7})
+	pose := ecs.Transform {
+		position = ecs.position_offset({}, {1, 2, 3}),
+		rotation = linalg.quaternion_angle_axis_f32(math.PI / 2, {0, 1, 0}),
+		scale    = {2, 1, 0.5},
+	}
+	s := Fume_Shown {
+		pose = pose,
+		frame = {origin = {4, -8, 16}, bounds_min = {1, -2, 4}, bounds_max = {2, 0, 5}},
+		voxel = 0.25,
+	}
+	record, ok := fume_record(s, camera)
+	testing.expect(t, ok)
+	// A place in the fume's space, in meters, relative to the camera, and that place in the frame's grid.
+	world :: proc(pose: ecs.Transform, camera: ecs.World_Position, local: [3]f32) -> [3]f32 {
+		return(
+			ecs.position_sub(pose.position, camera) +
+			linalg.quaternion128_mul_vector3(pose.rotation, local * pose.scale) \
+		)
+	}
+	grid :: proc(record: Fume_Record, p: [3]f32) -> (v: [3]f32) {
+		for k in 0 ..< 3 {
+			v[k] = linalg.dot(record.to_grid[k].xyz, p) + record.to_grid[k].w
+		}
+		return
+	}
+	corner := [3]f32{4, -8, 16} * 0.25
+	near :: proc(a, b: [3]f32) -> bool {
+		return linalg.length(a - b) < 1e-4
+	}
+	testing.expectf(
+		t,
+		near(grid(record, world(pose, camera, corner)), 0),
+		"%v",
+		grid(record, world(pose, camera, corner)),
+	)
+	testing.expect(t, near(grid(record, world(pose, camera, corner + {0.25, 0, 0})), {1, 0, 0}))
+	testing.expect(t, near(grid(record, world(pose, camera, corner + {0, 0, 0.25})), {0, 0, 1}))
+	testing.expect(t, near(record.grid_min, {0, 0, 0}) && near(record.grid_max, {4, 8, 4}))
+	// The march steps by the voxel along the smallest scale, in meters of the world.
+	testing.expect_value(t, record.voxel, 0.125)
 }

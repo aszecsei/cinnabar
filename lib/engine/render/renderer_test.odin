@@ -2579,29 +2579,55 @@ particles_step_once_a_frame_and_every_view_draws_them :: proc(t: ^testing.T) {
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
-// write_test_fume writes a fume of one frame to the rig's cache: a group whose bricks 0 and 2 have density, a meter
-// across and half a meter deep. A broken fume's checksum is not its block's. It gives the frame's decompressed size.
+// Test_Fume is what a test fume's frame is: whole, a block whose checksum is not its own, or larger than a frame may be.
 @(private = "file")
-write_test_fume :: proc(t: ^testing.T, rig: ^Rig, guid: format.Guid, broken: bool) -> u32 {
+Test_Fume :: enum {
+	Whole,
+	Broken,
+	Huge,
+}
+
+// write_test_fume writes a fume of one frame to the rig's cache: a group whose bricks 0 and 2 have density, a meter
+// across and half a meter deep, or a huge frame of 16 x 16 x 16 full groups, whose block is not read. It gives the
+// frame's decompressed size, and the blob in temporary memory.
+@(private = "file")
+write_test_fume :: proc(
+	t: ^testing.T,
+	rig: ^Rig,
+	guid: format.Guid,
+	kind: Test_Fume,
+) -> (
+	size: u32,
+	blob: []byte,
+) {
 	record := format.Fume_Frame {
 		brick_count = 2,
 		extent      = {1, 1, 1},
 		bounds_max  = {1, 1, 0.5},
 	}
+	if kind == .Huge {
+		record.extent, record.brick_count = {16, 16, 16}, 16 * 16 * 16 * 32
+	}
 	l := format.fume_frame_layout(record.extent, record.brick_count)
 	record.size = u32(l.size)
 	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
 	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
-	block := make([]byte, l.size, context.temp_allocator)
-	group := format.Fume_Group{0b101, 0}
-	mem.copy(&block[l.groups], &group, size_of(group))
-	block[l.bricks + format.FUME_BRICK_BYTES] = 0xf0
-	ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
-	mem.copy(&block[l.ranges], &ranges, size_of(ranges))
-	compressed := lz4.compress(block, make([]byte, lz4.bound(len(block)), context.temp_allocator))
-	testing.expect(t, compressed != nil)
-	record.checksum = hash.fnv32a(compressed) + (broken ? 1 : 0)
-	blob := format.fume_write(
+	compressed := []byte{1, 2, 3, 4}
+	if kind != .Huge {
+		block := make([]byte, l.size, context.temp_allocator)
+		group := format.Fume_Group{0b101, 0}
+		mem.copy(&block[l.groups], &group, size_of(group))
+		block[l.bricks + format.FUME_BRICK_BYTES] = 0xf0
+		ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
+		mem.copy(&block[l.ranges], &ranges, size_of(ranges))
+		compressed = lz4.compress(
+			block,
+			make([]byte, lz4.bound(len(block)), context.temp_allocator),
+		)
+		testing.expect(t, compressed != nil)
+	}
+	record.checksum = hash.fnv32a(compressed) + (kind == .Broken ? 1 : 0)
+	blob = format.fume_write(
 		{
 			guid = guid,
 			key = 1,
@@ -2628,7 +2654,7 @@ write_test_fume :: proc(t: ^testing.T, rig: ^Rig, guid: format.Guid, broken: boo
 		) ==
 		nil,
 	)
-	return record.size
+	return record.size, blob
 }
 
 // fume_sequence_count is how many sequences the renderers ask for.
@@ -2641,8 +2667,9 @@ fume_sequence_count :: proc(r: ^Renderer) -> (count: int) {
 }
 
 // Two renderers of one fume share one sequence, whose frame the first frame copies into the pool and every view of the
-// next frame draws. When the last renderer goes, so do the sequence's ranges and its asset. A frame whose block is not
-// the one that its table names refuses its sequence, which is logged once.
+// next frame draws. A new version of the blob places it again. When the last renderer goes, so do the sequence's ranges
+// and its asset. A frame whose block is not the one that its table names, or that is larger than a frame may be,
+// refuses its sequence, which is logged once.
 @(test)
 a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: proc(
 	t: ^testing.T,
@@ -2660,7 +2687,12 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 		0  = 0x46,
 		15 = 0x01,
 	}
-	size := write_test_fume(t, rig, guid, false)
+	size, blob := write_test_fume(t, rig, guid, .Whole)
+	stats := Fume_Stats {
+		frames   = 1,
+		bytes    = u64(size + 15) / 16 * 16,
+		capacity = FUME_POOL_BYTES,
+	}
 	renderers: [2]ecs.Entity
 	for &e, i in renderers {
 		e = ecs.spawn(rig.w)
@@ -2717,21 +2749,26 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 	testing.expect_value(
 		t,
 		fume_stats(r),
-		Fume_Stats{frames = 0, bytes = u64(size + 15) / 16 * 16, capacity = FUME_POOL_BYTES},
+		Fume_Stats{bytes = stats.bytes, capacity = FUME_POOL_BYTES},
 	)
 	forget_problems(rig)
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, fume_sequence_count(r), 1)
-	testing.expect_value(
-		t,
-		fume_stats(r),
-		Fume_Stats{frames = 1, bytes = u64(size + 15) / 16 * 16, capacity = FUME_POOL_BYTES},
-	)
+	testing.expect_value(t, fume_stats(r), stats)
 	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect(t, record_a.passes["fume copy"] == 0 && record_b.passes["fume copy"] == 0)
 	testing.expect_value(t, record_a.fumes, 2)
 	testing.expect_value(t, record_b.fumes, 2)
+
+	// A new version of the blob, as a recook gives, places the sequence again: the old version's range goes back, and
+	// the frame copies again and draws from the frame after.
+	testing.expect(t, asset.set_live(&rig.assets, guid, blob))
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
+	testing.expect_value(t, fume_stats(r), stats)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.fumes, 2)
 
 	// With one renderer gone, the other keeps the sequence; with both, it goes.
 	ecs.despawn(rig.w, renderers[0])
@@ -2746,21 +2783,29 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 	testing.expect(t, !loaded, "the sequence kept its asset")
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 
-	// A broken frame refuses its sequence once, and draws nothing. Only a new version of its blob tries it again, not
-	// another sequence that gives back its ranges.
-	broken := format.Guid {
-		0  = 0x46,
-		15 = 0x02,
-	}
-	write_test_fume(t, rig, broken, true)
+	// A broken frame, and a frame larger than a frame may be, refuse their sequences once, and draw nothing. Only a new
+	// version of a blob tries it again, not another sequence that gives back its ranges, and they keep no other sequence
+	// from copying.
+	broken, huge := format.Guid {
+			0  = 0x46,
+			15 = 0x02,
+		}, format.Guid {
+			0  = 0x46,
+			15 = 0x03,
+		}
+	write_test_fume(t, rig, broken, .Broken)
+	huge_size, _ := write_test_fume(t, rig, huge, .Huge)
+	testing.expect(t, huge_size > MAX_FUME_FRAME_BYTES)
 	pose := ecs.Transform {
 		position = ecs.position_offset({}, {0, 0, 5}),
 		rotation = 1,
 		scale    = 1,
 	}
-	e := ecs.spawn(rig.w)
-	ecs.add(rig.w, e, pose)
-	ecs.add(rig.w, e, Fume_Renderer{fume = broken})
+	for refused in ([]format.Guid{broken, huge}) {
+		e := ecs.spawn(rig.w)
+		ecs.add(rig.w, e, pose)
+		ecs.add(rig.w, e, Fume_Renderer{fume = refused})
+	}
 	for _ in 0 ..< 3 {
 		testing.expect(t, draw_frame(r, rig.w, desc))
 		testing.expect_value(t, record_a.fumes, 0)
@@ -2777,13 +2822,12 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 	for _ in 0 ..< 2 {
 		testing.expect(t, draw_frame(r, rig.w, desc))
 	}
+	problems := strings.join(rig.record.problems[:], "\n", context.temp_allocator)
 	testing.expectf(
 		t,
-		len(rig.record.problems) == 1 &&
-		strings.contains(
-			rig.record.problems[0],
-			"game/fumes/test.fume has a frame, 0, that is not",
-		),
+		len(rig.record.problems) == 2 &&
+		strings.contains(problems, "test.fume has a frame, 0, that is not the one") &&
+		strings.contains(problems, "MiB, which is more than the 8 MiB that a frame may have"),
 		"problems: %v",
 		rig.record.problems,
 	)

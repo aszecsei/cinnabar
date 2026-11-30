@@ -34,6 +34,9 @@ FUME_POOL_BYTES :: 256 * mem.Megabyte
 FUME_POOL_ALIGN :: 16
 // The decompressed bytes that a frame copies into the pool at most. A frame larger than this copies alone.
 FUME_COPY_BYTES :: 4 * mem.Megabyte
+// The largest frame, decompressed, that a sequence may have. A frame copies through the upload ring, which is 16 MiB a
+// frame on D3D12 and which the rest of the frame shares, so a sequence with a larger frame is refused.
+MAX_FUME_FRAME_BYTES :: 8 * mem.Megabyte
 // The most host time that a renderer that the editor plays steps by in a frame, in seconds.
 MAX_FUME_DELTA :: 0.1
 // A sequence's time is at most this many seconds, so that its frame's number is exact.
@@ -119,15 +122,15 @@ Sequence_Refused :: struct {
 // Fume_Refusal is why a sequence was refused, which decides what else tries it again.
 @(private)
 Fume_Refusal :: union #no_nil {
-	Refused_Broken,
+	Refused_Blob,
 	Refused_Not_Fitting,
 	Refused_Without_Pool,
 }
 
-// Refused_Broken is a blob that is not a fume's, or a frame whose block is not the one that its table names. Only a new
-// version can mend it.
+// Refused_Blob is a blob that cannot be used as it is: it is not a fume's, a frame is larger than MAX_FUME_FRAME_BYTES,
+// or a frame's block is not the one that its table names. Only a new version can mend it.
 @(private)
-Refused_Broken :: struct {}
+Refused_Blob :: struct {}
 
 // Refused_Not_Fitting is a sequence whose frames did not fit the pool's free ranges when Fumes.frees was frees. It is
 // tried again when a placed sequence gives back its ranges.
@@ -682,7 +685,7 @@ fume_sequence_blob :: proc(
 @(private = "file")
 fume_refusal_lapsed :: proc(fs: ^Fumes, reason: Fume_Refusal) -> bool {
 	switch r in reason {
-	case Refused_Broken:
+	case Refused_Blob:
 		return false
 	case Refused_Not_Fitting:
 		return r.frees != fs.frees
@@ -713,13 +716,27 @@ place_fume_sequence :: proc(
 			fs,
 			platform,
 			seq,
-			{version, Refused_Broken{}},
+			{version, Refused_Blob{}},
 			quiet,
 			data,
 			nil,
 			"is not a fume's blob",
 		)
 		return
+	}
+	for i in 0 ..< blob.frame_count {
+		size := format.fume_frame(data, blob, 0, i).size
+		if size > MAX_FUME_FRAME_BYTES {
+			reason := fmt.tprintf(
+				"has a frame, %d, of %.1f MiB, which is more than the %d MiB that a frame may have",
+				i,
+				f64(size) / mem.Megabyte,
+				MAX_FUME_FRAME_BYTES / mem.Megabyte,
+			)
+			refused := Sequence_Refused{version, Refused_Blob{}}
+			refuse_fume_sequence(fs, platform, seq, refused, quiet, data, blob, reason)
+			return
+		}
 	}
 	if fs.pool == {} {
 		fs.pool = platform.gpu_create_buffer(
@@ -967,7 +984,7 @@ add_fume_copy_pass :: proc(f: ^Frame, assets: ^asset.Assets) {
 			"has a frame, %d, that is not the one that its table names",
 			load.frame,
 		)
-		refused := Sequence_Refused{load.version, Refused_Broken{}}
+		refused := Sequence_Refused{load.version, Refused_Blob{}}
 		refuse_fume_sequence(fs, platform, seq, refused, false, data, blob, reason)
 	}
 	// A refused sequence's other frames have no ranges to copy into any more.
@@ -1130,7 +1147,7 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 }
 
 // fume_record is a shown renderer's record relative to a camera. A renderer whose scale is about 0 on an axis has none.
-@(private = "file")
+@(private)
 fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_Record, ok: bool) {
 	scale := s.pose.scale
 	if abs(scale.x) < 1e-6 || abs(scale.y) < 1e-6 || abs(scale.z) < 1e-6 || !(s.voxel > 0) {

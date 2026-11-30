@@ -159,9 +159,9 @@ debug_shown :: proc(e: ^Editor) -> bool {
 	return !active(e) || mode_of(e.session.mode) == .Edit
 }
 
-// playing is the Particle_Systems and the Sprite_Renderers that play while the world stands still, for render.Frame_Desc.playing: the editor's
-// selection, so a selected effect plays in Edit and while paused (see docs/rendering/particles.md#time). Without an
-// editor, none.
+// playing is the Particle_Systems, the Sprite_Renderers and the Fume_Renderers that play while the world stands still,
+// for render.Frame_Desc.playing: the editor's selection, so a selected effect plays in Edit and while paused (see
+// docs/rendering/particles.md#time and docs/rendering/fumes.md#time). Without an editor, none.
 playing :: proc(e: ^Editor) -> []ecs.Entity {
 	if !active(e) {
 		return nil

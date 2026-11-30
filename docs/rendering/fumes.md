@@ -68,9 +68,9 @@ One buffer, `FUME_POOL_BYTES` (256 MiB), holds the frames of the sequences that 
   | Reason | Tried again |
   |---|---|
   | Its frames do not fit the pool's free ranges. | When another sequence gives back its ranges. |
-  | Its blob is not a fume's, or a frame is not the one that its table names (see the copy, below). | Only with a new version. |
+  | Its blob is not a fume's, a frame is larger than `MAX_FUME_FRAME_BYTES` (8 MiB) decompressed, or a frame is not the one that its table names (see the copy, below). | Only with a new version. |
   | The pool could not be made. | After `RESIDENT_RETRY_FRAMES`, or once the pool is made for another sequence. |
-- **The copy.** The frame's own view has a `fume copy` pass. It copies the frames that wait for the pool, in the order of the sequences and their frames, up to `FUME_COPY_BYTES` (4 MiB) of decompressed bytes in a frame, and as many as the upload ring has room for. A larger frame copies alone. So a long sequence takes several frames to be whole.
+- **The copy.** The frame's own view has a `fume copy` pass. It copies the frames that wait for the pool, in the order of the sequences and their frames, up to `FUME_COPY_BYTES` (4 MiB) of decompressed bytes in a frame, and as many as the upload ring has room for. A larger frame copies alone. So a long sequence takes several frames to be whole. The ring is 16 MiB a frame on D3D12, and the rest of the frame shares it, so a sequence with a frame of more than `MAX_FUME_FRAME_BYTES` is refused when it is placed, rather than wait for room that never comes.
   - Each frame decompresses on the job threads into the upload ring.
   - Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`).
   - A frame that fails the checks refuses its sequence, which is logged once.
@@ -106,4 +106,5 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **Nothing draws** a volume yet. The march reads the records, the tiles and the pool.
 - **The first mip only.** The copy at half the resolution stays in the blob.
 - **Whole sequences.** A sequence takes a place for each of its frames, so the pool holds every frame of every sequence that is asked for.
+- **Frames of at most 8 MiB**, decompressed. A frame of a 256³ grid with 15% of its bricks occupied is about 2.5 MiB.
 - **A recook** shows nothing for the frame that copies the new version.
