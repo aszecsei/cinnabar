@@ -3007,6 +3007,109 @@ a_sequence_copies_over_frames_and_each_frame_draws_once_resident :: proc(t: ^tes
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
+// A frame whose fumes are the only transparency marches them in every view, between the moments pass, which runs with
+// no draws, and the composite. The overdraw view marches them with no composite, and without the march's pipeline
+// nothing of the transparency runs.
+@(test)
+a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	// The debug view's pipeline reads the overdraw view's count, without which the march there would be culled.
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.transparency_composite, &r.debug_view}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x06,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {0, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	extras := [1]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	TRANSPARENCY :: []string {
+		"transparent moments",
+		"fume march",
+		"transparent",
+		"transparency composite",
+	}
+
+	// The first frame copies the fume, which draws from the next.
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume march"], 0)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	for record in ([]^View_Record{&record_a, &record_b}) {
+		for name in TRANSPARENCY {
+			testing.expectf(t, record.passes[name] == 1, "%s: %d", name, record.passes[name])
+		}
+	}
+
+	desc.debug_view = .Transparent_Overdraw
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(
+		t,
+		record_a.passes["transparent moments"] == 1 && record_a.passes["fume march"] == 1,
+	)
+	testing.expect(
+		t,
+		record_a.passes["transparent"] == 0 && record_a.passes["transparency composite"] == 0,
+	)
+
+	desc.debug_view = .Lit
+	platform.gpu_destroy_pipeline(r.fumes.march.pipeline)
+	r.fumes.march.pipeline = {}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.fumes, 1)
+	for name in TRANSPARENCY {
+		testing.expectf(
+			t,
+			record_a.passes[name] == 0,
+			"%s without the march: %d",
+			name,
+			record_a.passes[name],
+		)
+	}
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
 // With more probes than slots and two cameras far apart, the probes rank by the nearest of the views: each camera keeps
 // its nearest probes, and no frame moves a probe from one slot to another.
 @(test)

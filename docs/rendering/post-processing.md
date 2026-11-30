@@ -104,7 +104,7 @@ The editor shows what makes the frame in its viewport (see [Editor](../editor/vi
 | `Clouds` | `debug_view.hlsl` | The [clouds](clouds.md#passes)' history over black: their light, a texel for each block of pixels of the cloud buffer, and black without them | Yes |
 | `Entity_Ids` | `debug_view.hlsl` | Each entity in a color of its own | No |
 | `Luminance` | `debug_view.hlsl` | The scene's EV100 as heat colors, from -4 to 16 | No |
-| `Transparent_Overdraw` | `debug_view.hlsl` | The transparent layers at each pixel, sprites included, which the moments passes count, as heat colors from 1 to 8 | No |
+| `Transparent_Overdraw` | `debug_view.hlsl` | The transparent layers at each pixel, sprites and fumes included, which the moments passes and the fumes' march count, as heat colors from 1 to 8 | No |
 | `Meshlets`, `Lod_Depth` | The forward pass | The [mesh shader path](gpu-scene.md#mesh-shader-path)'s meshlets, and the [patch surfaces](surfaces.md#patches)' patches, each in a color of its own, and their levels of detail as heat colors up to 8, which an [impostor](gpu-scene.md#impostors) is | No |
 | `Emission` | The forward pass | The shading model's emission alone, of opaque and transparent surfaces (see [Materials](materials.md#shading-models)) | Yes |
 | `Quad_Overdraw` | The forward pass's quad counts, then `debug_view.hlsl` | The times that the forward pass shaded each 2x2 quad of the screen, as heat colors from 1 to 4, helper lanes included (see [Quad overdraw](lighting-and-shadows.md#quad-overdraw)) | No |

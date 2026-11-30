@@ -1,7 +1,7 @@
 // The upscalers' motion (see docs/rendering/anti-aliasing.md#fsr): the prepass's velocity, and where the prepass drew
 // nothing, the motion of the point at the pixel's depth with the camera, as temporal AA finds it. An upscaler takes a
 // motion for every pixel. With moment-based transparency, it also writes the upscalers' mask: how much the transparent
-// surfaces and sprites cover the pixel, 1 - e^-b0, as the composite blends them over the scene.
+// surfaces, the sprites and the fumes cover the pixel, 1 - e^-b0, as the composite blends them over the scene.
 #include "cinnabar.hlsli"
 
 // Matches Motion_Push in lib/engine/render/upscalers.odin. reproject maps a pixel's clip position in this frame,

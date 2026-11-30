@@ -995,7 +995,7 @@ draw_view :: proc(
 		store = desc.keep_ids || desc.debug_view == .Entity_Ids ? .Store : .Discard,
 	)
 	// The debug layer tests against the depth, the editor reads it, and so do the sky, the fog over the background, the
-	// transparent surfaces, the sprites, temporal AA, the exposure and the depth's debug view.
+	// transparent surfaces, the sprites, the fumes' march, temporal AA, the exposure and the depth's debug view.
 	keep_depth :=
 		desc.keep_ids ||
 		has_debug ||
@@ -1003,6 +1003,7 @@ draw_view :: proc(
 		draws_sky ||
 		has_transparency(f) ||
 		has_sprites(f) ||
+		has_fumes(f) ||
 		has_sheet_sprites(f) ||
 		reads_depth(f) ||
 		desc.debug_view == .Depth ||
@@ -1138,6 +1139,7 @@ sync_frame_pipelines :: proc(r: ^Renderer, mode: gpu.Output_Mode, sdr: bool) {
 	sync_sprite_pipelines(r, force)
 	sync_sheet_sprite_pipelines(r, force)
 	sync_particle_pipelines(r, force)
+	sync_fume_pipelines(r, force)
 	sync_reflection_probe_pipelines(r, force)
 	sync_compute_pipeline(&r.debug_view, r.platform, assets, {label = "debug view"}, force)
 	sync_compute_pipeline(

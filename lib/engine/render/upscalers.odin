@@ -11,8 +11,8 @@ import "cinnabar:core/gpu"
 // place, through the GPU interface's upscalers (see docs/gpu/upscalers.md#upscalers). Like temporal AA, it takes the
 // jittered scene and upscales it into a new scene at the frame's size, with its own history; it reads the prepass's
 // velocity, with the camera's motion where the prepass drew nothing, which the motion pass adds. The motion pass also
-// writes how much moment-based transparency and the sprites cover each pixel, which the upscaler takes as its reactive
-// and transparency masks, so what moves without velocity does not trail.
+// writes how much moment-based transparency, the sprites and the fumes cover each pixel, which the upscaler takes as its
+// reactive and transparency masks, so what moves without velocity does not trail.
 
 UPSCALE_MOTION_SHADER :: #load("../content/shaders/upscale_motion.hlsl.meta", string)
 

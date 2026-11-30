@@ -1591,11 +1591,11 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		time            = now,
 		valid           = true,
 	}
-	// The fog's injection, the voxel cones' and the sprite renderers' draw read the camera's constants, so they are
-	// written without draws too.
+	// The fog's injection, the voxel cones', the sprite renderers' draw and the fumes' march read the camera's
+	// constants, so they are written without draws too.
 	has_items := len(sf.items) > 0
 	voxels := f.gi != nil ? f.gi.voxel : nil
-	if !has_items && f.fog == nil && voxels == nil && !f.wants_sheet_sprites {
+	if !has_items && f.fog == nil && voxels == nil && !f.wants_sheet_sprites && f.fumes == nil {
 		return
 	}
 	// The atlas's cache views come after the shadow views (see Atlas_Frame), then the voxel cones' views (see Voxel_View),
