@@ -240,36 +240,39 @@ The talk measured about 20% more for each sample when it read the other surfaces
 
 **The setup.** These are `editorctl timing` medians of 9 profile summaries.
 - The scene is the glass scene, at 1280×720 on an RTX 5090, in the editor.
-- The camera looks along +z at the puff inside the red glass: the sample's `puff.fume`, a ball of radius 1.5 m, at a scale of 0.5, so 1.5 m across. The vertical field of view is 60°.
-- The camera is 9 m, 3.5 m or 1.6 m from the puff's middle. The coverage is the share of the screen that the ball's projection takes from there, about 1%, 6% and 29%, which was worked out, not measured.
+- The puff is the sample's `puff.fume`, a ball of radius 1.5 m, at a scale of 0.5, so 1.5 m across. It stands in the open between the moment-based side and the sorted side.
+- The camera looks along +z at the puff, from 9 m, 3.5 m or 1.6 m from its middle. The vertical field of view is 60°.
+- The coverage is the share of the screen that the ball's projection takes, about 1%, 6% and 29%. It was worked out, not measured.
 
 | Coverage | Render scale | Low | Medium | High | Ultra |
 |---|--:|--:|--:|--:|--:|
-| 1% | 100% | 0.123 ms | 0.227 ms | 0.083 ms | 0.083 ms |
-| 1% | 50% | 0.121 ms | 0.196 ms | 0.079 ms | 0.079 ms |
-| 6% | 100% | 0.196 ms | 0.323 ms | 0.111 ms | 0.127 ms |
-| 6% | 50% | 0.123 ms | 0.206 ms | 0.081 ms | 0.081 ms |
-| 29% | 100% | 0.403 ms | 0.602 ms | 0.319 ms | 0.318 ms |
-| 29% | 50% | 0.209 ms | 0.339 ms | 0.122 ms | 0.121 ms |
+| 1% | 100% | 0.119 ms | 0.247 ms | 0.079 ms | 0.078 ms |
+| 1% | 50% | 0.116 ms | 0.192 ms | 0.075 ms | 0.074 ms |
+| 6% | 100% | 0.193 ms | 0.328 ms | 0.101 ms | 0.104 ms |
+| 6% | 50% | 0.119 ms | 0.213 ms | 0.077 ms | 0.077 ms |
+| 29% | 100% | 0.435 ms | 0.699 ms | 0.330 ms | 0.338 ms |
+| 29% | 50% | 0.228 ms | 0.383 ms | 0.127 ms | 0.127 ms |
 
-- **The pixels.** A small puff takes about 0.08 ms at High and Ultra at either render scale. So its time is likely the length of its few waves, not their count. Above that floor, the time grows with the covered pixels, as the talk found, though not exactly in proportion:
+- **The pixels.** A small puff takes about 0.08 ms at High and Ultra at either render scale. So its time is likely the length of its few waves, not their count. Above that floor, the time grows with the covered pixels, but not in proportion:
   - At a render scale of 50%, a quarter of the pixels, the 29% view takes 2.6 times less at High and Ultra, and 1.9 times less at Low.
-  - From 6% to 29% at High, about 5 times the pixels, the time above the floor grows about 8 times.
+  - From 6% to 29% at High, about 5 times the pixels, the time grows from 0.10 to 0.33 ms.
 - **The shadows.** The lookups of the shadow maps at each sample are most of the difference between the levels.
   - Medium, with the virtual shadow map, is the slowest: about twice High.
   - Low, with the cascades, is about 1.3 times High.
   - At High and Ultra, the sun and the lamps have channels of the traced mask, so a sample looks up no shadow map for them (#719).
-- **Against #713.** In #713's measurements, the unlit march took 0.05 to 0.11 ms for the same puff at Ultra. The composite still takes 0.012 ms.
-- **The other surfaces, each step against each span,** at a render scale of 100%:
+- **Against #713.** In #713's measurements, the unlit march took 0.05 to 0.11 ms for the puff at Ultra. The composite still takes 0.012 ms.
+- **The other surfaces, each step against each span,** at a render scale of 100%. The side view looks along +x at the puff from 2.8 m, through the moment-based red and green glass, which covers about half of it.
 
-  | Coverage | Level | Each step | Each span |
+  | View | Level | Each step | Each span |
   |---|---|--:|--:|
-  | 6% | Low | 0.196 ms | 0.191 ms |
-  | 6% | High | 0.111 ms | 0.114 ms |
-  | 29% | Low | 0.403 ms | 0.398 ms |
-  | 29% | High | 0.319 ms | 0.296 ms |
+  | 6% | Low | 0.193 ms | 0.191 ms |
+  | 6% | High | 0.101 ms | 0.101 ms |
+  | 29% | Low | 0.435 ms | 0.435 ms |
+  | 29% | High | 0.330 ms | 0.346 ms |
+  | Side, through glass | Low | 0.304 ms | 0.300 ms |
+  | Side, through glass | High | 0.237 ms | 0.254 ms |
 
-  The difference is within the spread of the summaries, at most 7%, not the talk's 20%. In this scene, most pixels have no other surface in front of the puff, so `transmittance_at` answers at once, and a sample's light costs far more than the lookup. #720 chooses the mode of each level with these numbers.
+  Each span is no faster: the difference is within the spread of the summaries, at most 7% either way, not the talk's 20%. A sample's light costs far more than the lookup, and `transmittance_at` answers at once where no surface is in front. In the side view, the two modes' images differ by at most 7 of 255. #720 chooses the mode of each level with these numbers.
 
 ## The composite
 
@@ -296,7 +299,7 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
 - **The view model** writes its depth with its own projection, `view_model_near / z` (see [View model](layers-and-output.md#view-model)). The march reads every pixel's depth with the camera's projection, as a sprite's test does. So on the view model's pixels, it reads `z × near / view_model_near`:
   - **Without a `view_model_near` of the camera's own,** that is the view model's own depth. A volume in front of the view model draws over it, and a volume behind it does not.
   - **With a nearer `view_model_near`,** the march reads the view model as farther than it is, by `near / view_model_near`. So a volume up to that far behind it draws over it as well.
-  - **The check.** In the glass scene, a temporary `View_Model` cube 1 m from the camera stood in front of the puff, which starts 1.25 m away. With the camera's near plane of 0.05, the overdraw view counted no volume on the cube's pixels. With a `view_model_near` of 0.01, the march read the cube 5 m away, and counted the puff there.
+  - **The check.** In the glass scene, with the puff where #713 placed it, a temporary `View_Model` cube 1 m from the camera stood in front of the puff, which starts 1.25 m away. With the camera's near plane of 0.05, the overdraw view counted no volume on the cube's pixels. With a `view_model_near` of 0.01, the march read the cube 5 m away, and counted the puff there.
   - **Glass differs.** The transparent surfaces test the view model's stencil bit, so they never draw over it. The march and the sprites do not test it.
 
 ## Views
