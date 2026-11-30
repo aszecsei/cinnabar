@@ -91,7 +91,7 @@ Decompressed, a frame's block is its groups, its bricks, their ranges and its oc
 - **Ranges.** Each brick has 2 bytes in an array beside the bricks, at the brick's index: its minimum and its maximum, a byte each, on a square-root scale of the sequence's largest density. A byte `b` is `(b / 255)²` of the largest.
   - A sample is `lerp(min, max, code / 15)` times the largest.
   - The cooker rounds the minimum down and the maximum up, so the range holds every sample, and gives each sample its nearest code. A sample of 0 in a brick decodes to 0.
-- **Occlusion.** One byte for each block of 8×8×8 bricks (2×2×4 groups), x fastest: the mean transmittance from the block to the outside of the frame's grid, at the fume's own extinction, from 0 to 255 (see [The cook](#the-cook)). The march raises it to the power of the component's `density`, and blends it between the blocks' middles (see [Rendering: The baked occlusion](../../rendering/fumes.md#the-baked-occlusion)).
+- **Occlusion.** One byte for each block of 8×8×8 bricks (2×2×4 groups), x fastest: the mean transmittance from the block to the outside of the frame's grid, at the fume's own extinction, from 0 to 255 (see [The cook](#the-cook)). The march blends it between the blocks' middles, then raises the blend to the power of the component's `density` (see [Rendering: The baked occlusion](../../rendering/fumes.md#the-baked-occlusion)).
 
 `fume_view` checks the header, the counts, and that each frame's block is inside the blob with the sizes and offsets that its counts give. After LZ4, `fume_frame_parts` checks that each group's `first` counts the bricks before it, and that they add up to the frame's bricks. `fume_brick_at` and `fume_sample` read a brick as the march does.
 

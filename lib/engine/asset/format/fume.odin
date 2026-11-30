@@ -323,13 +323,20 @@ fume_sample :: proc "contextless" (brick: Fume_Brick, range: Fume_Range, x, y, z
 
 // fume_occlusion_at is a frame's baked occlusion at v, in voxels from the corner lattice point of its grid, from 0 to 1,
 // as the march blends it before it raises it to the renderer's density: each block's byte stands at the block's middle,
-// and the lookup is trilinear between the 8 around v, which the blocks at the grid's edges are held at.
+// and the lookup is trilinear between the 8 around v, which the blocks at the grid's edges are held at. A frame without
+// density has no blocks and occludes nothing, so it is 1, and so are parts with fewer bytes than the frame's blocks.
 fume_occlusion_at :: proc "contextless" (
 	parts: Fume_Frame_Parts,
 	f: Fume_Frame,
 	v: [3]f32,
 ) -> f32 {
 	blocks := fume_block_extent(f.extent)
+	if blocks.x == 0 ||
+	   blocks.y == 0 ||
+	   blocks.z == 0 ||
+	   u64(len(parts.occlusion)) < fume_group_count(blocks) {
+		return 1
+	}
 	size := FUME_BLOCK_GROUPS * FUME_GROUP_VOXELS
 	low, high: [3]u32
 	t: [3]f32

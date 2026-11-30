@@ -1869,6 +1869,14 @@ run_virtual_pool_clear :: proc(ctx: ^Pass_Context) {
 	}
 }
 
+// virtual_marks_volume is whether the frame's mark also marks through the view's frustum. Those pages are for what has
+// no prepass: the fog, the transparent surfaces, the sprites and the fumes. Every caster over them draws, so a frame
+// without them marks none.
+@(private)
+virtual_marks_volume :: proc(f: ^Frame) -> bool {
+	return f.fog != nil || has_transparency(f) || has_sprites(f) || has_fumes(f)
+}
+
 @(private = "file")
 run_virtual_mark :: proc(ctx: ^Pass_Context) {
 	f := (^Frame)(ctx.data)
@@ -1900,9 +1908,7 @@ run_virtual_mark :: proc(ctx: ^Pass_Context) {
 	gpu.cmd_push_constants(ctx.cb, &push)
 	groups := (f.size + VIRTUAL_MARK_GROUP_SIZE - 1) / VIRTUAL_MARK_GROUP_SIZE
 	gpu.cmd_dispatch(ctx.cb, {groups.x, groups.y, 1})
-	// The volume mark's pages are for what has no prepass: the fog, the transparent surfaces, the sprites and the fumes.
-	// Every caster over them draws, so a frame without them marks none.
-	if f.fog != nil || has_transparency(f) || has_sprites(f) || has_fumes(f) {
+	if virtual_marks_volume(f) {
 		push.phase = u32(Mark_Phase.Volume)
 		gpu.cmd_push_constants(ctx.cb, &push)
 		grid := VIRTUAL_VOLUME_GRID

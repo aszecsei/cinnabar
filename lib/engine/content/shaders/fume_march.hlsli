@@ -28,8 +28,9 @@ struct Fume_March_Push {
 	uint noise_slice;
 	uint moments_zeroth;
 	uint moments;
-	uint light;
+	// On 8 bytes, as Fume_March_Push asserts, so it does not cross a 16-byte register.
 	uint2 size;
+	uint light;
 	float step;
 	uint steps;
 	uint others;

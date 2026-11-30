@@ -1342,14 +1342,16 @@ Fume_March_Push :: struct {
 	noise_slice:    u32,
 	moments_zeroth: u32,
 	moments:        u32,
-	light:          u32,
 	size:           [2]u32,
+	light:          u32,
 	step:           f32,
 	steps:          u32,
 	others:         Fume_Others,
 }
 
 #assert(size_of(Fume_March_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
+// HLSL moves a uint2 that would cross a 16-byte register to the next one, and Odin does not, so size stays on 8 bytes.
+#assert(offset_of(Fume_March_Push, size) % 8 == 0)
 
 // Fume_March_Frame is the march's data, in frame memory: the frame, the light that it writes, 0 in the overdraw view,
 // and the blue noise, 0 until it is resident.

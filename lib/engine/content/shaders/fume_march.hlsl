@@ -77,14 +77,17 @@ float fume_shadow(Light_Record light, Light reaching, float3 p, float depth) {
 // fume_sample_light is the light that a sample at p, relative to the camera, at view depth depth, scatters toward the
 // camera for each unit of its opacity: its albedo times every directional light and its cluster's punctual and area
 // lights, through the phase and their shadow maps, as the fog's injection takes them, and the ray's ambient light
-// through the occlusion. toward is the direction toward the camera.
+// through the occlusion. toward is the direction toward the camera. A light that reaches the sample with no light, such
+// as a sun that the cloud shadow hides, takes no shadow lookups.
 float3 fume_sample_light(Fume_Record r, float3 p, float depth, float3 toward, float3 ambient, float occlusion) {
 	float3 direct = 0;
 	for (uint i = 0; i < frame.directional_count; i++) {
 		Light_Record l = load_light(i);
 		Light reaching = light_falloff(l, p);
-		float phase = henyey_greenstein(r.anisotropy, dot(-reaching.direction, toward));
-		direct += reaching.color * phase * fume_shadow(l, reaching, p, depth);
+		if (any(reaching.color > 0)) {
+			float phase = henyey_greenstein(r.anisotropy, dot(-reaching.direction, toward));
+			direct += reaching.color * phase * fume_shadow(l, reaching, p, depth);
+		}
 	}
 	if (frame.clustered != 0) {
 		uint2 range = cn_buffer(frame.clusters).Load2(cluster_at(p, depth) * 8);
