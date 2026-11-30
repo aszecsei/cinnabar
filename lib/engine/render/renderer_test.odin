@@ -3162,10 +3162,10 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
-// A point light beside a fume and the sun get shadow views of it. The own view marches them on the compute queue, and
-// flags both lights, whose views its world pass reads. An extra view flags them as the own view's commit left them, and
-// marches nothing. A frame that fails leaves every view as it was, and the next marches the light that moved. A
-// renderer that does not cast leaves no views.
+// A fume that does not cast makes no atlas. Once it casts, a point light beside it and the sun get shadow views of it.
+// The own view marches them on the compute queue, and flags both lights, whose views its world pass reads. An extra
+// view flags them as the own view's commit left them, and marches nothing. A frame that fails leaves every view as it
+// was, and the next marches the light that moved. A renderer that stops casting leaves no views.
 @(test)
 a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
@@ -3239,10 +3239,15 @@ a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^te
 		return
 	}
 
-	// The first frame copies the fume, which the views march from the next.
-	testing.expect(t, draw_frame(r, rig.w, desc))
-	testing.expect_value(t, record_a.passes["fume shadows"], 0)
-	testing.expect_value(t, record_a.fume_lights, 0)
+	// The first frame copies the fume, which draws from the next.
+	ecs.get(rig.w, e, Fume_Renderer).cast_shadows = false
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+		testing.expect_value(t, record_a.passes["fume shadows"], 0)
+		testing.expect_value(t, record_a.fume_lights, 0)
+	}
+	testing.expect(t, r.fumes.shadows.zeroth == {}, "a fume that does not cast made the atlas")
+	ecs.get(rig.w, e, Fume_Renderer).cast_shadows = true
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
 	testing.expect(t, record_a.fume_shadows_compute, "the views march on the compute queue")
@@ -3276,6 +3281,64 @@ a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^te
 	testing.expect_value(t, record_a.fume_lights, 0)
 	testing.expect_value(t, record_a.passes["fume shadows"], 0)
 	testing.expect_value(t, r.fumes.shadows.slots, [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot{})
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// The sun's view of two fumes keeps its texels while the camera moves from nearer one to nearer the other: what the view
+// holds does not depend on which caster is nearer to the camera.
+@(test)
+a_sun_view_keeps_its_texels_as_the_camera_moves_between_its_casters :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.fumes.shadows.march, &r.transparency_composite}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x08,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	for x in ([]f32{-1, 1}) {
+		e := ecs.spawn(rig.w)
+		ecs.add(
+			rig.w,
+			e,
+			ecs.Transform{position = ecs.position_offset({}, {x, 0, 5}), rotation = 1, scale = 1},
+		)
+		ecs.add(rig.w, e, DEFAULT_FUME_RENDERER)
+		ecs.get(rig.w, e, Fume_Renderer).fume = guid
+	}
+	sun := ecs.spawn(rig.w)
+	ecs.add(rig.w, sun, ecs.TRANSFORM_IDENTITY)
+	ecs.add(rig.w, sun, Directional_Light{color = 1, intensity = 1})
+	record: View_Record
+	desc := Frame_Desc {
+		view = {
+			position = ecs.position_offset({}, {-0.6, 0, 0}),
+			rotation = 1,
+			projection = Perspective{1, 0.05},
+		},
+		size = {64, 32},
+		delta = 1.0 /
+		60,
+		hooks = RECORD_HOOKS,
+	}
+	desc.hooks.data = &record
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect_value(t, r.fumes.shadows.stats.marched, 1)
+	desc.view.position = ecs.position_offset({}, {0.6, 0, 0})
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record.fume_lights, 1)
+	testing.expect_value(t, record.passes["fume shadows"], 0)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 

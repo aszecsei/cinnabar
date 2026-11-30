@@ -394,8 +394,9 @@ float range_window(float distance2, float range) {
 // A punctual light falls off with the square of the distance, windowed to 0 at its range. The fog sees an area light as
 // a point light at its middle, whose light a quad or a disk sends out with the cosine of its face. The clouds shadow
 // the directional light that casts their shadow (see cloud_shadow.hlsli), and the fumes each light that has a view of
-// them (see fume_shadow.hlsli), so every pass that includes this file takes both.
-Light light_falloff(Light_Record l, float3 p) {
+// them (see fume_shadow.hlsli), so every pass that includes this file takes both. light_falloff_before_fumes is the
+// same without the fumes' shadow, which light_at looks up only for a surface that faces the light.
+Light light_falloff_before_fumes(Light_Record l, float3 p) {
 	Light light;
 	if (l.type == LIGHT_DIRECTIONAL) {
 		light.direction = -l.direction;
@@ -417,19 +418,28 @@ Light light_falloff(Light_Record l, float3 p) {
 		}
 		light.color = l.color * falloff;
 	}
+	return light;
+}
+
+Light light_falloff(Light_Record l, float3 p) {
+	Light light = light_falloff_before_fumes(l, p);
 	if (any(light.color > 0)) {
 		light.color *= fume_shadow(l, p);
 	}
 	return light;
 }
 
-// light_at is one light as it reaches a point, after its falloff and its shadow.
+// light_at is one light as it reaches a point, after its falloff and its shadows.
 Light light_at(Light_Record l, float3 p, float3 normal, float4 position) {
-	Light light = light_falloff(l, p);
+	Light light = light_falloff_before_fumes(l, p);
 	if (any(light.color > 0)) {
-		// A surface that faces away from the light is in its own shadow. Its shading would not clip that to nothing,
-		// because a normal map can tilt the shading normal toward the light.
-		light.color *= dot(normal, light.direction) > 0 ? light_shadow(l, p, normal, light.direction, position) : 0;
+		// A surface that faces away from the light is in its own shadow, and looks up no other. Its shading would not
+		// clip that to nothing, because a normal map can tilt the shading normal toward the light.
+		if (dot(normal, light.direction) > 0) {
+			light.color *= light_shadow(l, p, normal, light.direction, position) * fume_shadow(l, p);
+		} else {
+			light.color = 0;
+		}
 	}
 	return light;
 }

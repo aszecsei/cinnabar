@@ -1272,14 +1272,21 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 	f.fumes = draws
 }
 
+// fume_shown_drawable is whether a shown renderer has a volume to draw or to cast: a scale that is not about 0 on any
+// axis, and a voxel above 0. Written so that a scale or a voxel that is not a number has none either.
+@(private)
+fume_shown_drawable :: proc(s: Fume_Shown) -> bool {
+	scale := s.pose.scale
+	return abs(scale.x) >= 1e-6 && abs(scale.y) >= 1e-6 && abs(scale.z) >= 1e-6 && s.voxel > 0
+}
+
 // fume_record is a shown renderer's record relative to a camera. A renderer whose scale is about 0 on an axis has none.
 @(private)
 fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_Record, ok: bool) {
-	scale := s.pose.scale
-	// Written so that a scale or a voxel that is not a number has no record either.
-	if !(abs(scale.x) >= 1e-6 && abs(scale.y) >= 1e-6 && abs(scale.z) >= 1e-6 && s.voxel > 0) {
+	if !fume_shown_drawable(s) {
 		return
 	}
+	scale := s.pose.scale
 	at := ecs.position_sub(s.pose.position, camera)
 	origin := [3]f32{f32(s.frame.origin.x), f32(s.frame.origin.y), f32(s.frame.origin.z)}
 	// The fume's space is the pose's axes, scaled: a place in it is the dot of each axis with the place from the pose,

@@ -56,6 +56,10 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		uint count = (uint)ceil((end - start) / step);
 		for (uint k = 0; k < count; k++) {
 			float t0 = start + k * step;
+			// The count can round one step past the end, whose span would be below 0.
+			if (t0 >= end) {
+				break;
+			}
 			float span = min(step, end - t0);
 			float t = t0 + span * 0.5;
 			float tau = fume_density(pool, r, o + d * t) * r.extinction * span;

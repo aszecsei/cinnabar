@@ -605,7 +605,8 @@ fume_shadow_wants :: proc(
 	allocator := r.platform.frame_allocator
 	boxes := make([dynamic]Fume_Caster_Box, allocator)
 	for s, i in shown {
-		if !s.cast_shadows {
+		// A caster with no volume, as at a scale of about 0, would take a caster's place and widen a directional view.
+		if !s.cast_shadows || !fume_shown_drawable(s) {
 			continue
 		}
 		local, half := fume_local_box(s.bounds_min, s.bounds_max, s.pose.scale)
@@ -659,7 +660,8 @@ fume_shadow_wants :: proc(
 						),
 					)
 				}
-				if d > distance {
+				// Written so that a distance that is not a number is out of reach.
+				if !(d <= distance) {
 					continue
 				}
 			} else {
@@ -668,7 +670,7 @@ fume_shadow_wants :: proc(
 					box.half,
 					box.rotation,
 				)
-				if d > record.range {
+				if !(d <= record.range) {
 					continue
 				}
 			}
@@ -714,10 +716,16 @@ fume_shadow_wants :: proc(
 			// The cone's half angle is where the falloff reaches 0: cos = -offset / scale.
 			cone := math.acos(clamp(-record.spot_offset / record.spot_scale, -1, 1))
 			want.shape.kind, want.shape.forward = .Spot, forward
-			want.shape.scale = 1 / math.tan(min(cone, math.to_radians(f32(85))))
+			want.shape.scale = 1 / math.tan(clamp(cone, 1e-4, math.to_radians(f32(85))))
 		}
 		right, up, forward := want.shape.right, want.shape.up, want.shape.forward
-		for n in near_boxes[:min(len(near_boxes), FUME_SHADOW_CASTERS)] {
+		// The key keeps the nearest casters in their entities' order, so a camera that moves, and changes which caster is
+		// nearer to it, does not make a directional view due.
+		chosen := near_boxes[:min(len(near_boxes), FUME_SHADOW_CASTERS)]
+		slice.sort_by(chosen, proc(a, b: Near) -> bool {
+			return a.entity < b.entity
+		})
+		for n in chosen {
 			box := boxes[n.box]
 			s := shown[box.shown]
 			want.casters[want.count] = {
@@ -845,12 +853,11 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 		}
 	} else {
 		s.frame += 1
-		if !off &&
-		   f.world != nil &&
-		   len(f.world.fumes) > 0 &&
-		   pipeline_ready(platform, &s.march) &&
-		   ensure_fume_shadow_atlas(r, p) {
+		if !off && f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
 			sf.wants = fume_shadow_wants(f, f.world.fumes, p)
+			if len(sf.wants) > 0 && !ensure_fume_shadow_atlas(r, p) {
+				sf.wants = nil
+			}
 		}
 		sf.plan = fume_shadow_plan(&s.slots, p, sf.wants, s.frame, platform.frame_allocator)
 		on_executed(f.graph, commit_fume_shadows, sf)
@@ -874,13 +881,17 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 	}
 	ok: bool
 	if sf.views, ok = upload_bytes(platform, slice.to_bytes(records[:count])); !ok {
-		// Without the records, no light reads a view, nothing marches, and the own view's commit frees every slot.
+		// Without the records, no light reads a view and nothing marches. The own view's commit leaves the slots as the
+		// last frame left them, since their texels still hold their keys.
 		for &record in lf.records {
 			set_fume_shadow_view(&record, -1)
 		}
 		if !f.extra {
 			sf.wants, sf.marches = nil, nil
-			sf.plan = fume_shadow_plan(&s.slots, p, nil, s.frame, platform.frame_allocator)
+			sf.plan = {
+				next  = s.slots,
+				stats = s.stats,
+			}
 		}
 		return
 	}

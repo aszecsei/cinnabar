@@ -324,7 +324,9 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
   - The directional lights come first, in their order. Then come the others, by the light that they bring to the view, their brightest channel over their squared distance, as `assign_shadows` ranks them. At most `views` (24) lights have a view.
   - Whether the light casts the meshes' shadows does not count. `noShadows` turns the views off too.
   - The talk's shadows are on for every light, and its overlap test leaves 10 to 20.
-- **Casters.** A view marches at most `FUME_SHADOW_CASTERS` (8) casters, the nearest to the light first, and for a directional light the nearest to a view of the frame. A light that reaches more is logged once.
+- **Casters.** A view marches at most `FUME_SHADOW_CASTERS` (8) casters: the nearest to the light, and for a directional light the nearest to a view of the frame. A light that reaches more is logged once.
+  - A renderer with no volume to march, as at a scale of about 0, is not a caster.
+  - The key keeps the casters in their entities' order. So a camera that moves, and changes which caster is nearer to it, does not make the sun's view due.
 - **The sun has one view** for every caster within the shadows' distance, so volumes far apart share its texels (see #727).
 
 ### The atlas and its slots
@@ -350,6 +352,8 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
   2. Then the ready views, by their weight, 1 over their place in the order plus 1, times the frames since they marched. So the most important march most often, and the least important march too.
 - **A due view that does not march** keeps its old record and its old texels, and its light reads them. So its shadow is a few frames old, and in the right place for what it shows. A view without valid texels that does not march stays pending, and its light is not flagged.
 - **The commit.** The plan's slots become the state when the frame executes (`on_executed`). So a frame that fails leaves every slot as it was. A frame without views frees every slot in its commit: one without casters, without the shadow march's pipeline, or with `noShadows`.
+  - A frame whose views' records find no room in the upload ring flags no light and marches nothing. Its commit keeps every slot, whose texels still hold their keys.
+  - A view whose casters' records find no room does not march. It keeps its old texels where they were valid for it, and waits as pending otherwise (`demote_fume_shadow_march`).
 - **The other views** draw after the own view executes, so they read the atlas as its commit left it. If the own view fails, they read it as it was.
 - **How stale.** A playing volume changes its frame at its rate, so most of its views are due in most frames. The budget sets how far the least important views fall behind. With 24 views, all due in every frame, these are the most frames that a view's texels are old, from the plan's test:
 
@@ -379,12 +383,15 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
 `fume_shadow` (`fume_shadow.hlsli`) is the share of a light that reaches a point through the volumes:
 
 1. A light with a view has the view's index plus 1 in bits 16 to 23 of its record's `flags`, above the flags that exist. `Light_Record` keeps its 80 bytes. `begin_fume_shadows` flags the records before the lights are uploaded, as `begin_clouds` flags the sun's. A light without the bits takes 1.
-2. It finds the point's place in the view's slot and its depth (`fume_shadow_place` in `fume_shadow_view.hlsli`). A point outside the slot takes 1.
+2. It finds the point's place in the view's slot and its depth (`fume_shadow_place` in `fume_shadow_view.hlsli`). A point outside the slot takes 1. So does a point in front of a directional view's near side, where no caster is. The moments' bound at the near end is not quite 1 behind a thin, dense volume, so such a point would otherwise take a faint shadow at any distance toward the light.
 3. It takes one bilinear sample of the zeroth moment. Below `FUME_SHADOW_MIN`, the optical depth of an opacity of 0.001, the point's ray meets no smoke, and the lookup takes 1. Most points end here.
 4. It takes one bilinear sample of the four moments, and solves them at the point's depth (`transmittance_from`). A point past the far end clamps to 1, where the transmittance is that of the whole optical depth. So the ground behind a column of smoke is in its shadow at any distance inside the view.
 
 - **`transmittance_from`** (`moments.hlsli`) is the screen moments' solve, with its constants as arguments. `transmittance_at` gives it the screen's. The shadows' have names of their own, so that #723 can change them: `FUME_SHADOW_BIAS`, `FUME_SHADOW_BIAS_VECTOR` and `FUME_SHADOW_OVERESTIMATION`. For now they are the screen's: a bias of 5·10⁻⁷ toward `(0, 0.375, 0, 0.375)`, and an overestimation of 0.25, which the MBOIT paper uses throughout.
-- **Where.** `light_falloff` multiplies a flagged light's color by it, for every kind of light. `area_light_at`, which the forward pass takes for an area light in place of `light_falloff`, multiplies it at the light's middle. `Frame_Constants` holds the two textures, a clamping bilinear sampler, and the records' place in the upload ring.
+- **Where.** `light_falloff` multiplies a flagged light's color by it, for every kind of light.
+  - `light_at`, the forward pass's, looks it up only for a surface that faces the light, as it does the light's own shadow.
+  - `area_light_at`, which the forward pass takes for an area light in place of `light_falloff`, multiplies it at the light's middle.
+  - `Frame_Constants` holds the two textures, a clamping bilinear sampler, and the records' place in the upload ring.
 - **The filter.** The lookup samples `RGBA32_Float` bilinearly, with no comparison filter. The D3D12 backend makes its device at feature level 12_0, and Direct3D's format table for 12_0 requires filtering for `R32G32B32A32_FLOAT`. So every device that the backend accepts can filter it, and the lookup has no path with four loads. No other backend exists. A Vulkan or a Metal backend would need to check the format's linear filter (`VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT`, or the device's 32-bit float filtering), and weigh four loads where it is missing.
 
 ### Who reads it
@@ -418,7 +425,8 @@ The sun, the Lamp, the spinner's lamp and the Spot each have a view of the puff.
   - `a_view_whose_slot_moves_waits_as_pending_when_the_budget_leaves_it_out`;
   - `every_view_marches_within_a_wait_that_its_place_bounds`, which gives the table in [Updates](#updates);
   - `two_lights_of_one_entity_keep_a_view_each`.
-- `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas and no pass reads it before the march. A frame that fails leaves every slot as it was, the next marches the light that moved, and a renderer that does not cast leaves no views.
+- `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas and no pass reads it before the march. A fume that does not cast makes no atlas. A frame that fails leaves every slot as it was, the next marches the light that moved, and a renderer that stops casting leaves no views.
+- `a_sun_view_keeps_its_texels_as_the_camera_moves_between_its_casters` checks that the sun's view of two fumes does not march again when the camera moves from nearer one to nearer the other.
 
 ### The shadows' cost
 
@@ -468,7 +476,7 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **The sun has one view** for every volume within the shadows' distance, so volumes far apart share its texels (#727).
 - **Mirrors see no fume shadow.** A reflection probe's capture copies the lights without their shadow views.
 - **The shadow views take the casters' sequence boxes,** so a view around a sequence whose frames move far marches empty texels too.
-- **A thin, dense volume** in a view of a long range shadows a little in front of itself, as the moments' bound does. A volume across 1% of a light's range, at an optical depth of 6, lets 0.89 of the light through half its depth in front of it, and 0.69 at its near side.
+- **A thin, dense volume** in a view of a long range shadows a little in front of itself, between it and the light, as the moments' bound does. A volume across 1% of a light's range, at an optical depth of 6, lets 0.89 of the light through half its depth in front of it, and 0.69 at its near side. In front of a directional view's near side, it casts none.
 - **The traced lights are not shadowed.** At High and up with `Ray_Query`, the sun and the first lights have a channel of the traced mask and no shadow map, so the world does not shadow them at a sample (#719).
 - **The world probes' light is the pixel's.** With the world probes, a volume takes the GI's light at the opaque surface behind it, not its own (#719).
 - **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, with its ambient light alone, a dense puff in front of the horizon showed a step of about 10% there, in 8-bit values on the screen.
