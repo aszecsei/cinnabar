@@ -69,6 +69,13 @@ a_frames_pattern_names_a_file_for_each_number :: proc(t: ^testing.T) {
 	)
 	still := fume_frame_files("C:/game/fumes/still.fume", {"tiny.vdb", 0, 0})
 	testing.expect(t, slice.equal(still, []string{"C:/game/fumes/tiny.vdb"}), fmt.tprint(still))
+	// Backslashes and .. become the scan's clean paths, which the daemon's watch compares.
+	shared := fume_frame_files("C:/game/fumes/still.fume", {"..\\shared\\./tiny_##.vdb", 1, 1})
+	testing.expect(
+		t,
+		slice.equal(shared, []string{"C:/game/shared/tiny_01.vdb"}),
+		fmt.tprint(shared),
+	)
 }
 
 // A Z-up file's lattice point (x, y, z) is the fume's (-x, z, -y), and a Y-up file's is (-x, y, z), as a stage's axes
@@ -129,6 +136,7 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 			{"content/fumes/vector.fume", "fume 1\ngrid = velocity\nframes = blender_raw.vdb\n"},
 			{"content/fumes/corrupt.fume", "fume 1\nframes = corrupt.vdb\n"},
 			{"content/fumes/lfs.fume", "fume 1\nframes = lfs.vdb\n"},
+			{"content/fumes/fine.fume", "fume 1\nframes = tiny.vdb\nup = z\nvoxel = 0.00001\n"},
 		},
 	)
 	defer remove_tree(tree)
@@ -145,12 +153,13 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 	}
 
 	testing.expect_value(t, pass.cooked[.Fume], 5)
-	// The frame that is not there, the corrupt file and the LFS pointer are problems on the frames' line, and the grid
-	// that the file lacks on the grid's, or the frames' when the text does not set it.
+	// The frame that is not there, the corrupt file, the LFS pointer and a voxel that would resample the file far past
+	// FUME_MAX_GRID, which is refused before the resample, are problems on the frames' line, and the grid that the file
+	// lacks on the grid's, or the frames' when the text does not set it.
 	for c in ([]struct {
 			name: string,
 			line: int,
-		}{{"missing.fume", 2}, {"no_grid.fume", 4}, {"vector.fume", 2}, {"corrupt.fume", 2}, {"lfs.fume", 2}}) {
+		}{{"missing.fume", 2}, {"no_grid.fume", 4}, {"vector.fume", 2}, {"corrupt.fume", 2}, {"lfs.fume", 2}, {"fine.fume", 2}}) {
 		lines := fume_frames_problem_lines(pass, c.name)
 		testing.expectf(t, slice.equal(lines, []int{c.line}), "%s: %v", c.name, lines)
 	}

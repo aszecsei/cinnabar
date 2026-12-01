@@ -893,8 +893,9 @@ vet:
 
 lint:
     for p in {{packages}}; do odin check "$p" {{check_collections}} -no-entry-point -vet -vet-tabs -vet-style -strict-style -warnings-as-errors || exit 1; done
-    # The cooker again with OpenVDB, whose code the loop above leaves out, as it passes no OpenVDB define.
-    [ -z "{{openvdb_define}}" ] || odin check tools/cook {{check_collections}} -no-entry-point -vet -vet-tabs -vet-style -strict-style -warnings-as-errors {{openvdb_define}}
+    # The cooker again with OpenVDB's code, which the loop above leaves out. A check links nothing, so it needs no
+    # vendor/openvdb and runs in CI too.
+    odin check tools/cook {{check_collections}} -no-entry-point -vet -vet-tabs -vet-style -strict-style -warnings-as-errors -define:OPENVDB_VERSION=lint
 
 # Check that every docs/<path>.md#<section> link in the source, the justfile and the docs resolves to a heading
 docs-check:

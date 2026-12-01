@@ -122,7 +122,24 @@ Cn_Vdb_Grid *cn_vdb_grid(Cn_Vdb *vdb, const char *name, int32_t *status) {
 			fail(vdb, "no grid of that name");
 			return nullptr;
 		}
+		// The metadata first, so that a grid of another type, such as a large velocity grid, is refused before its
+		// voxels are read.
+		openvdb::GridBase::Ptr meta = vdb->file->readGridMetadata(name);
+		if (!meta) {
+			fail(vdb, "OpenVDB read no grid of that name");
+			return nullptr;
+		}
+		if (!meta->isType<openvdb::FloatGrid>() && !meta->isType<openvdb::HalfGrid>() &&
+			!meta->isType<openvdb::DoubleGrid>()) {
+			*status = CN_VDB_GRID_NOT_SCALAR;
+			vdb->error = "the grid of that name is a " + meta->valueType() + " grid, not a float grid";
+			return nullptr;
+		}
 		openvdb::GridBase::Ptr base = vdb->file->readGrid(name);
+		if (!base) {
+			fail(vdb, "OpenVDB read no grid of that name");
+			return nullptr;
+		}
 		Cn_Vdb_Grid *grid = nullptr;
 		if (auto f = openvdb::gridPtrCast<openvdb::FloatGrid>(base)) {
 			grid = keep(vdb, f);
@@ -190,6 +207,11 @@ void cn_vdb_read(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, const int32_t min[3], const int
 
 Cn_Vdb_Grid *cn_vdb_resample(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, double voxel) {
 	try {
+		// resampleToMatch rebuilds a level set's narrow band instead of sampling it, so the grid is taken as a plain
+		// field. The grid is this handle's own.
+		if (grid->grid->getGridClass() == openvdb::GRID_LEVEL_SET) {
+			grid->grid->setGridClass(openvdb::GRID_UNKNOWN);
+		}
 		auto target = openvdb::FloatGrid::create(0.0f);
 		target->setTransform(openvdb::math::Transform::createLinearTransform(voxel));
 		openvdb::tools::resampleToMatch<openvdb::tools::BoxSampler>(*grid->grid, *target);
@@ -200,11 +222,6 @@ Cn_Vdb_Grid *cn_vdb_resample(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, double voxel) {
 		fail(vdb, "OpenVDB failed");
 	}
 	return nullptr;
-}
-
-Cn_Vdb_String cn_vdb_version(void) {
-	static const std::string version = openvdb::getLibraryVersionString();
-	return string_of(version);
 }
 
 } // extern "C"

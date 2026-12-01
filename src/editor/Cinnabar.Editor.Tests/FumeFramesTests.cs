@@ -48,6 +48,34 @@ public sealed class FumeFramesTests
         Assert.NotNull(frames.Error);
     }
 
+    [Theory]
+    [InlineData("my smoke/a_0001.vdb", "my smoke/a_0002.vdb")]
+    [InlineData("a 0001.vdb", "a 0002.vdb")]
+    [InlineData("dir#1/a_0001.vdb", "dir#1/a_0002.vdb")]
+    [InlineData("a#_0001.vdb", "a#_0002.vdb")]
+    [InlineData("a_20260101120000.vdb", "a_20260101120001.vdb")]
+    public void PathsThatAFumeCannotNameAreAnError(string first, string second)
+    {
+        var frames = FumeFrames.Find(Files(first, second), Folder);
+        Assert.NotNull(frames.Error);
+    }
+
+    [Theory]
+    [InlineData("my cloud.vdb")]
+    [InlineData("smoke#1.vdb")]
+    public void AStillThatAFumeCannotNameIsAnError(string name)
+    {
+        Assert.NotNull(FumeFrames.Find(Files(name), Folder).Error);
+    }
+
+    [Fact]
+    public void MoreFramesThanAFumeHoldsAreAnError()
+    {
+        var names = Enumerable.Range(1, FumeFrames.MaxFrames + 1).Select(i => $"a_{i:D5}.vdb").ToArray();
+        Assert.NotNull(FumeFrames.Find(Files(names), Folder).Error);
+        Assert.Null(FumeFrames.Find(Files(names[..FumeFrames.MaxFrames]), Folder).Error);
+    }
+
     [Fact]
     public void FilesOutsideTheFolderAreAnError()
     {

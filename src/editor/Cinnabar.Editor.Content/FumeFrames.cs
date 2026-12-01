@@ -12,10 +12,14 @@ public sealed record FumeFrames(string Frames, string Name, string? Error)
 {
     static readonly Regex Numbered = new(@"^(?<stem>.*?)(?<digits>\d+)(?<rest>\D*)$", RegexOptions.CultureInvariant);
 
+    /// <summary>The most frames that a fume has, as the cooker's <c>FUME_MAX_FRAMES</c>.</summary>
+    public const int MaxFrames = 10000;
+
     /// <summary>
     /// The frames of files, each an absolute path, for a fume in the folder <paramref name="folder"/>. The files are in
     /// that folder or under it, all in one folder, and differ only in a run of digits of one width, which counts up by
-    /// one from the first to the last with none missing.
+    /// one from the first to the last with none missing. A fume's text splits its frames setting at spaces and gives #
+    /// to the frame's number, so a path with a space or a # in it, outside the number, makes no fume.
     /// </summary>
     public static FumeFrames Find(IReadOnlyList<string> files, string folder)
     {
@@ -36,7 +40,12 @@ public sealed record FumeFrames(string Frames, string Name, string? Error)
             {
                 return Fail($"{Path.GetFileName(file)} is not an OpenVDB file.");
             }
-            relative.Add(full[root.Length..].Replace('\\', '/'));
+            var path = full[root.Length..].Replace('\\', '/');
+            if (path.Any(char.IsWhiteSpace) || path.Contains('#'))
+            {
+                return Fail($"{path} has a space or a # in its path, which a fume's frames setting cannot name: rename it.");
+            }
+            relative.Add(path);
         }
         var dirs = relative.Select(r => r.Contains('/') ? r[..r.LastIndexOf('/')] : "").Distinct().ToList();
         if (dirs.Count > 1)
@@ -75,7 +84,15 @@ public sealed record FumeFrames(string Frames, string Name, string? Error)
             {
                 return Fail($"The frame numbers of {names[0]} and {name} have different widths: a fume pads each number to one width.");
             }
-            frames.Add((int.Parse(digits, System.Globalization.CultureInfo.InvariantCulture), name));
+            if (!int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number))
+            {
+                return Fail($"The frame number of {name} is too large.");
+            }
+            frames.Add((number, name));
+        }
+        if (frames.Count > MaxFrames)
+        {
+            return Fail($"A fume has at most {MaxFrames} frames, and these are {frames.Count}.");
         }
         frames.Sort((a, b) => a.Number.CompareTo(b.Number));
         for (var i = 1; i < frames.Count; i++)

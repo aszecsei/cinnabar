@@ -350,11 +350,14 @@ fume_problem_line :: proc(text: Fume_Text, p: Vdb_Problem) -> int {
 	return p.no_grid && text.grid_line > 0 ? text.grid_line : text.source_line
 }
 
-// fume_frame_files is the path of each of a fume's frames' files, beside the fume's.
+// fume_frame_files is the path of each of a fume's frames' files, beside the fume's. Each is clean, with forward
+// slashes, as the scan's paths are, so that the daemon's watch finds a frame that the text names with backslashes or
+// through `..`.
 fume_frame_files :: proc(fume_path: string, frames: Fume_Frames) -> []string {
 	paths := fume_frame_paths(frames, context.temp_allocator)
 	for &p in paths {
-		p = fmt.tprintf("%s/%s", filepath.dir(fume_path), p)
+		joined := fmt.tprintf("%s/%s", filepath.dir(fume_path), forward_slashes(p))
+		p = forward_slashes(filepath.clean(joined, context.temp_allocator) or_else joined)
 	}
 	return paths
 }
@@ -415,8 +418,11 @@ fume_measure_job :: proc(data: rawptr, index: int) {
 	cook := w.cooks[job.cook]
 	grid: Fume_Grid
 	grid, job.problem = fume_source_grid(cook, cook.voxel, job.frame, context.temp_allocator)
+	// An infinite sample would put every other one under the cutoff, and a NaN fails the comparison.
 	for s in grid.samples {
-		job.largest = max(job.largest, s)
+		if s > job.largest && !math.is_inf(s) {
+			job.largest = s
+		}
 	}
 }
 

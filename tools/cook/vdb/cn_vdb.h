@@ -52,12 +52,11 @@ void cn_vdb_transform(Cn_Vdb_Grid *grid, Cn_Vdb_Transform *transform);
 int32_t cn_vdb_active_box(Cn_Vdb_Grid *grid, int32_t min[3], int32_t max[3]);
 // The values of the box from min to max inclusive, x fastest, into out, which holds its volume.
 void cn_vdb_read(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, const int32_t min[3], const int32_t max[3], float *out);
-// The grid resampled by OpenVDB's BoxSampler, which is trilinear, onto a linear map of cubic voxels of that size in the file's units, whose index
-// 0 is at the file's origin. Where the voxel grows more than twice, OpenVDB halves the grid first, as many times as it
-// takes. Null, with the error set, on a failure.
+// The grid resampled by OpenVDB's BoxSampler, which is trilinear, onto a linear map of cubic voxels of that size in the
+// file's units, whose index 0 is at the file's origin. Where the voxel grows more than twice, OpenVDB halves the grid
+// first, as many times as it takes. A level set's values are sampled as a density's are, not rebuilt as a level set.
+// Null, with the error set, on a failure.
 Cn_Vdb_Grid *cn_vdb_resample(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, double voxel);
-// OpenVDB's version, such as "14.0.0".
-Cn_Vdb_String cn_vdb_version(void);
 
 #ifdef __cplusplus
 }

@@ -77,7 +77,6 @@ when OPENVDB_VERSION != "" {
 		cn_vdb_active_box :: proc(grid: ^Cn_Vdb_Grid, min, max: ^[3]i32) -> i32 ---
 		cn_vdb_read :: proc(vdb: ^Cn_Vdb, grid: ^Cn_Vdb_Grid, min, max: ^[3]i32, out: [^]f32) ---
 		cn_vdb_resample :: proc(vdb: ^Cn_Vdb, grid: ^Cn_Vdb_Grid, voxel: f64) -> ^Cn_Vdb_Grid ---
-		cn_vdb_version :: proc() -> Cn_Vdb_String ---
 	}
 
 	vdb_string :: proc(s: Cn_Vdb_String) -> string {
@@ -178,7 +177,19 @@ when OPENVDB_VERSION != "" {
 				false,
 			}
 		}
-		return f32(t.voxel.x * f64(text.scale)), nil
+		voxel = f32(t.voxel.x * f64(text.scale))
+		if !(voxel > 0) || math.is_inf(voxel) {
+			return 0, Vdb_Problem {
+				fmt.tprintf(
+					"%s's voxels are %v, which make no voxel at a scale of %v: set voxel",
+					path,
+					t.voxel,
+					text.scale,
+				),
+				false,
+			}
+		}
+		return voxel, nil
 	}
 
 	// vdb_frame_grid is a frame's grid in the fume's space at a voxel in meters: the file's own samples when its map lies
@@ -202,6 +213,12 @@ when OPENVDB_VERSION != "" {
 		file_voxel := f64(voxel) / f64(text.scale)
 		native := vdb_native(t)
 		if !native.ok || !vdb_same(native.voxel, file_voxel) {
+			// The resample makes the whole grid before the check below, so a voxel far too small for the file is
+			// refused from the file's box first.
+			if across, known := vdb_resampled_across(grid, t, file_voxel);
+			   known && across > FUME_MAX_GRID {
+				return {voxel = voxel}, vdb_too_large(path, across, voxel)
+			}
 			grid = cn_vdb_resample(vdb, grid, file_voxel)
 			if grid == nil {
 				return {
@@ -217,11 +234,14 @@ when OPENVDB_VERSION != "" {
 		if cn_vdb_active_box(grid, &low, &high) == 0 {
 			return {voxel = voxel}, nil
 		}
-		size := [3]int{int(high.x - low.x) + 1, int(high.y - low.y) + 1, int(high.z - low.z) + 1}
-		if max(size.x, size.y, size.z) > FUME_MAX_GRID {
-			return {
-				voxel = voxel,
-			}, Vdb_Problem{fmt.tprintf("%s is %d voxels across at a voxel of %v m, more than %d: make voxel larger", path, max(size.x, size.y, size.z), voxel, FUME_MAX_GRID), false}
+		// Widened before the subtraction, which a box at the ends of i32 would overflow.
+		size := [3]int {
+			int(high.x) - int(low.x) + 1,
+			int(high.y) - int(low.y) + 1,
+			int(high.z) - int(low.z) + 1,
+		}
+		if across := max(size.x, size.y, size.z); across > FUME_MAX_GRID {
+			return {voxel = voxel}, vdb_too_large(path, across, voxel)
 		}
 		file_samples := make([]f32, size.x * size.y * size.z, context.temp_allocator)
 		cn_vdb_read(vdb, grid, &low, &high, raw_data(file_samples))
@@ -233,9 +253,56 @@ when OPENVDB_VERSION != "" {
 		return vdb_to_fume(file_samples, low + native.offset, size, voxel, text.up, allocator), nil
 	}
 
-	// vdb_version is OpenVDB's version, as the library gives it.
-	vdb_version :: proc() -> string {
-		return vdb_string(cn_vdb_version())
+	// vdb_resampled_across is about how many voxels across a grid's active box is at a voxel in the file's units, from
+	// the box's corners on a linear map, or known false on another map, whose resample the later check catches.
+	@(private = "file")
+	vdb_resampled_across :: proc(
+		grid: ^Cn_Vdb_Grid,
+		t: Cn_Vdb_Transform,
+		file_voxel: f64,
+	) -> (
+		across: int,
+		known: bool,
+	) {
+		low, high: [3]i32
+		if t.linear == 0 || cn_vdb_active_box(grid, &low, &high) == 0 {
+			return
+		}
+		m := t.index_to_file
+		lowest := [3]f64{max(f64), max(f64), max(f64)}
+		highest := [3]f64{min(f64), min(f64), min(f64)}
+		for corner in 0 ..< 8 {
+			index: [3]f64
+			for r in 0 ..< 3 {
+				index[r] = corner & (1 << uint(r)) != 0 ? f64(high[r]) + 1 : f64(low[r])
+			}
+			for col in 0 ..< 3 {
+				p :=
+					index[0] * m[col] + index[1] * m[4 + col] + index[2] * m[8 + col] + m[12 + col]
+				lowest[col] = min(lowest[col], p)
+				highest[col] = max(highest[col], p)
+			}
+		}
+		widest :=
+			max(highest.x - lowest.x, highest.y - lowest.y, highest.z - lowest.z) / file_voxel
+		if !(widest < f64(max(i32))) {
+			return int(max(i32)), true
+		}
+		return int(math.ceil(widest)), true
+	}
+
+	@(private = "file")
+	vdb_too_large :: proc(path: string, across: int, voxel: f32) -> Vdb_Problem {
+		return {
+			fmt.tprintf(
+				"%s is %d voxels across at a voxel of %v m, more than %d: make voxel larger",
+				path,
+				across,
+				voxel,
+				FUME_MAX_GRID,
+			),
+			false,
+		}
 	}
 } else {
 	vdb_frame_voxel :: proc(
@@ -258,10 +325,6 @@ when OPENVDB_VERSION != "" {
 		problem: Maybe(Vdb_Problem),
 	) {
 		return {voxel = voxel}, Vdb_Problem{VDB_NOT_BUILT, false}
-	}
-
-	vdb_version :: proc() -> string {
-		return ""
 	}
 }
 
