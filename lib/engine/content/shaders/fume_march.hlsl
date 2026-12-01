@@ -1,11 +1,13 @@
 // The fumes' march (see docs/rendering/fumes.md#the-march): after the moments pass and the sprites' moments, a thread
-// for each pixel marches its ray from the near plane to its opaque surface through a volume of its tile. Each sample is
-// lit by the frame's lights with their shadow maps and by the ambient light through the volume's baked occlusion (see
-// docs/rendering/fumes.md#the-light). It is dimmed by the volume in front of it, exactly, by the other transparent
+// for each pixel marches its ray from the near plane to its opaque surface through up to 4 volumes of its tile, the ones
+// that its wave's lanes enter first, through the segments of the ray between their entries and exits (see
+// docs/rendering/fumes.md#the-waves-volumes). Each sample is lit by the frame's directional lights and the wave's list of
+// lights, with their shadow maps, and by the ambient light through the volumes' baked occlusion (see
+// docs/rendering/fumes.md#the-light). It is dimmed by the volumes in front of it, exactly, by the other transparent
 // surfaces and sprites in front of it, from their moments, and by the air and the fog, which a ray reads once a span.
-// The march adds the volume's optical depth and its moments to theirs, and writes its light, pre-exposed, and its
-// coverage for the composite. A wave marches the volume that its lanes enter first, and every lane of a wave takes the
-// same steps. In the overdraw view, a pixel adds 1 for the volume when its ray finds density there, and writes no light.
+// The march adds the volumes' optical depth and its moments to theirs, and writes its light, pre-exposed, and its
+// coverage for the composite. Every lane of a wave takes the same steps. In the overdraw view, a pixel adds 1 for each
+// volume in which its ray finds density, and writes no light.
 #include "fume_march.hlsli"
 
 // Fume_Ray is a pixel's ray relative to the camera, through the jittered pixel's center: from origin along direction,
@@ -73,10 +75,11 @@ float fume_world_shadow(Light_Record light, Light reaching, float3 p, float dept
 	return map_shadow(light, p, 0, reaching.direction, depth);
 }
 
-// The wave's light list (see docs/rendering/fumes.md#the-waves-lights): FUME_LIGHTS indices of lights for each wave of
-// a group, at the group index of the wave's first lane. Every lane of a wave stores the same indices and reads its own
-// stores, so the list needs no barrier, and its waves can be of any size.
-groupshared uint wave_lights[64][FUME_LIGHTS];
+// The wave's light list (see docs/rendering/fumes.md#the-waves-lights): a copy for each thread of the group, in the
+// column of its group index. Every lane of a wave stores the same indices, each in its own column, and reads only its
+// own, so no lane reads another's stores: the list needs no barrier, holds also where the lanes diverge, and its waves
+// can be of any size. Neighboring lanes are in neighboring words, so they are in different banks.
+groupshared uint wave_lights[FUME_LIGHTS][64];
 
 // Fume_Look is what a sample's volumes give its light, each the mean of theirs weighted by their extinction there: the
 // albedo, Henyey and Greenstein's g, and the baked occlusion.
@@ -99,24 +102,24 @@ float3 fume_light_one(Light_Record l, float g, float3 p, float depth, float3 tow
 
 // fume_sample_light is the light that a sample at p, relative to the camera, at view depth depth, scatters toward the
 // camera for each unit of its opacity: its albedo times every directional light and the first count lights of the
-// wave's list at slot, through the phase and their shadow maps, as the fog's injection takes them, and the ambient light
+// wave's list in column, through the phase and their shadow maps, as the fog's injection takes them, and the ambient light
 // through the occlusion. toward is the direction toward the camera. A light of the list that does not reach the sample
 // gives nothing.
-float3 fume_sample_light(Fume_Look look, float3 p, float depth, float3 toward, float3 ambient, uint slot, uint count) {
+float3 fume_sample_light(Fume_Look look, float3 p, float depth, float3 toward, float3 ambient, uint column, uint count) {
 	float3 direct = 0;
 	for (uint i = 0; i < frame.directional_count; i++) {
 		direct += fume_light_one(load_light(i), look.anisotropy, p, depth, toward);
 	}
 	for (uint j = 0; j < count; j++) {
-		direct += fume_light_one(load_light(wave_lights[slot][j]), look.anisotropy, p, depth, toward);
+		direct += fume_light_one(load_light(wave_lights[j][column]), look.anisotropy, p, depth, toward);
 	}
 	return look.albedo * (direct + ambient * look.occlusion);
 }
 
-// gather_wave_lights fills the wave's list at slot with the lights of a cluster tile's slices from first to last, in
+// gather_wave_lights fills the lane's copy of the wave's list, in column, with the lights of a cluster tile's slices from first to last, in
 // their order, each once, up to FUME_LIGHTS, and gives their count. Every argument is the wave's, so every lane takes the
 // same loop.
-uint gather_wave_lights(uint slot, uint2 tile, uint first, uint last) {
+uint gather_wave_lights(uint column, uint2 tile, uint first, uint last) {
 	if (frame.clustered == 0) {
 		return 0;
 	}
@@ -129,10 +132,10 @@ uint gather_wave_lights(uint slot, uint2 tile, uint first, uint last) {
 			uint light = indices.Load((range.x + j) * 4);
 			bool seen = false;
 			for (uint q = 0; q < count; q++) {
-				seen = seen || wave_lights[slot][q] == light;
+				seen = seen || wave_lights[q][column] == light;
 			}
 			if (!seen) {
-				wave_lights[slot][count] = light;
+				wave_lights[count][column] = light;
 				count++;
 			}
 		}
@@ -188,7 +191,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 	float4 nearest = FAR_AWAY;
 	uint chosen = 0;
 	uint count = 0;
-	for (uint w = 0; w < FUME_TILE_WORDS; w++) {
+	[unroll] for (uint w = 0; w < FUME_TILE_WORDS; w++) {
 		uint word = bits[w];
 		while (word != 0) {
 			uint index = w * 32 + firstbitlow(word);
@@ -198,14 +201,12 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 			if (entry >= nearest.w) {
 				continue;
 			}
-			// Its place among the nearest, after those at the same entry, which pushes the farthest out.
+			// Its place among the nearest, after those at the same entry, which pushes the farthest out. Each place
+			// takes the one before it, the entry or its own, with no index.
 			uint at = (nearest.x <= entry ? 1 : 0) + (nearest.y <= entry ? 1 : 0) + (nearest.z <= entry ? 1 : 0);
-			[unroll] for (uint j = FUME_WAVE_VOLUMES - 1; j > 0; j--) {
-				if (j > at) {
-					nearest[j] = nearest[j - 1];
-				}
-			}
-			nearest[at] = entry;
+			uint4 place = uint4(0, 1, 2, 3);
+			float4 before = float4(FAR_AWAY, nearest.xyz);
+			nearest = select(place > at, before, select(place == at, entry, nearest));
 			uint below = at == 0 ? 0 : chosen & ((1u << (8 * at)) - 1);
 			chosen = below | ((chosen & ~below) << 8) | (index << (8 * at));
 			count = min(count + 1, FUME_WAVE_VOLUMES);
@@ -232,16 +233,17 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 		bool in_it = hit.x < hit.y;
 		float entry = WaveActiveMin(in_it ? hit.x : FAR_AWAY);
 		float exit = WaveActiveMax(in_it ? hit.y : -FAR_AWAY);
+		bool4 this_one = uint4(0, 1, 2, 3) == k;
 		if (entry < exit) {
-			entries[k] = entry;
-			exits[k] = exit;
+			entries = select(this_one, entry, entries);
+			exits = select(this_one, exit, exits);
 		}
 		if (in_it) {
 			lane_start = min(lane_start, hit.x);
 			lane_end = max(lane_end, hit.y);
 			inside_mask |= 1u << k;
 		}
-		voxels[k] = r.voxel;
+		voxels = select(this_one, r.voxel, voxels);
 	}
 	bool inside = inside_mask != 0;
 	Fume_Segments segments = fume_segments(entries, exits);
@@ -251,12 +253,14 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 	float first = FAR_AWAY;
 	float last = -FAR_AWAY;
 	[unroll] for (uint s = 0; s < FUME_SEGMENTS; s++) {
-		uint mask = segments.masks[s];
+		uint mask = fume_segment_mask(segments, s);
 		if (mask != 0) {
-			total += (segments.bounds[s + 1] - segments.bounds[s]) / segment_base(mask, voxels);
+			float a = fume_segment_bound(segments, s);
+			float b = fume_segment_bound(segments, s + 1);
+			total += (b - a) / segment_base(mask, voxels);
 			marched++;
-			first = min(first, segments.bounds[s]);
-			last = max(last, segments.bounds[s + 1]);
+			first = min(first, a);
+			last = max(last, b);
 		}
 	}
 	if (marched == 0) {
@@ -288,9 +292,8 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 	if (inside && gi && !overdraw) {
 		gi_light = cn_texture(push.gi_diffuse).Load(int3(pixel, 0)).rgb;
 	}
-	uint slot = WaveReadLaneFirst(group_index);
 	uint lights = 0;
-	if (!overdraw) {
+	if (!overdraw && frame.clustered != 0) {
 		// The group is in one cluster tile, and the wave's rays cross the slices between its lanes' nearest view depth at
 		// the first segment and their farthest at the last.
 		uint2 cluster_tile = min(group.xy * 8 / CLUSTER_TILE, uint2(frame.cluster_columns, frame.cluster_rows) - 1);
@@ -298,7 +301,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 		float far_depth = WaveActiveMax(ray.depth_start + last * ray.depth_per_meter);
 		uint near_slice = uint(clamp(slice_of(frame.projection, near_depth, frame.slice_scale, frame.slice_bias), 0, CLUSTER_SLICES - 1));
 		uint far_slice = uint(clamp(slice_of(frame.projection, far_depth, frame.slice_scale, frame.slice_bias), 0, CLUSTER_SLICES - 1));
-		lights = gather_wave_lights(slot, cluster_tile, near_slice, far_slice);
+		lights = gather_wave_lights(group_index, cluster_tile, near_slice, far_slice);
 	}
 
 	Fume_March m = fume_march_start();
@@ -309,17 +312,17 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 	// found density in each volume that it is inside, does nothing in the steps that are left, and the march ends when no
 	// lane does anything. The segments' steps add up to at most push.steps.
 	for (uint g = 0; g < FUME_SEGMENTS && !done; g++) {
-		uint mask = segments.masks[g];
+		uint mask = fume_segment_mask(segments, g);
 		if (mask == 0) {
 			continue;
 		}
-		float a = segments.bounds[g];
-		float length = segments.bounds[g + 1] - a;
+		float a = fume_segment_bound(segments, g);
+		float length = fume_segment_bound(segments, g + 1) - a;
 		uint n = fume_segment_steps(length, segment_base(mask, voxels), ratio);
 		float step = length / float(n);
 		for (uint i = 0; i < n; i++) {
 			float t = a + (float(i) + jitter) * step;
-			bool alive = inside && t < lane_end && m.own > FUME_MIN_TRANSMITTANCE && !(overdraw && found == inside_mask);
+			bool alive = inside && t < lane_end && m.own > FUME_MIN_TRANSMITTANCE && !(overdraw && (found & inside_mask) == inside_mask);
 			if (!WaveActiveAnyTrue(alive)) {
 				done = true;
 				break;
@@ -365,7 +368,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 			// Most pixels have no other surfaces, which transmittance_at answers at once.
 			float others = push.others == FUME_OTHERS_EACH_STEP ? transmittance_at(b0_before, moments_before, z) : 1;
 			float3 ambient = gi ? gi_light : ambient_scattered(frame.ambient, look.anisotropy, toward);
-			float3 light = fume_sample_light(look, p, depth, toward, ambient, slot, lights);
+			float3 light = fume_sample_light(look, p, depth, toward, ambient, group_index, lights);
 			fume_march_step(m, sigma * step, z, t, others, light);
 		}
 	}

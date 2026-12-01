@@ -515,21 +515,27 @@ the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray :: proc(t: ^testing
 		g := [3]u32{u32(v.x / size.x), u32(v.y / size.y), u32(v.z / size.z)}
 		return groups[g.x + extent.x * (g.y + extent.y * g.z)].mask != 0
 	}
+	// A ray, and where its opaque surface stops it, along it: 0 for none.
 	Ray :: struct {
 		origin, direction: [3]f32,
+		t_far:             f32,
 	}
 	rays := []Ray {
 		// Along x through the middle of group (1, 1, 1) and (3, 1, 1), which has none.
-		{{-10, 24, 12}, {8, 0, 0}},
+		{{-10, 24, 12}, {8, 0, 0}, 0},
 		// Diagonal, through several.
-		{{-5, -3, -2}, {7, 5, 2}},
-		{{90, 70, 30}, {-6, -4.5, -2.2}},
+		{{-5, -3, -2}, {7, 5, 2}, 0},
+		{{90, 70, 30}, {-6, -4.5, -2.2}, 0},
 		// Through no group with bricks.
-		{{-10, 40, 4}, {8, 0, 0}},
+		{{-10, 40, 4}, {8, 0, 0}, 0},
 		// Straight down z through (4, 3, *).
-		{{70, 50, 40}, {0, 0, -3}},
+		{{70, 50, 40}, {0, 0, -3}, 0},
 		// From inside the box.
-		{{20, 20, 10}, {-2, -2, -1}},
+		{{20, 20, 10}, {-2, -2, -1}, 0},
+		// The first ray, stopped by a surface in the empty group behind (1, 1, 1), at x = 40, and in the empty group in
+		// front of it, at x = 12, where it has no hit.
+		{{-10, 24, 12}, {8, 0, 0}, 6.25},
+		{{-10, 24, 12}, {8, 0, 0}, 2.75},
 	}
 	for ray in rays {
 		// The ray's hit with the box, as fume_ray_box gives it.
@@ -543,6 +549,9 @@ the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray :: proc(t: ^testing
 			low, high = max(low, min(a, b)), min(high, max(a, b))
 		}
 		low = max(low, 0)
+		if ray.t_far > 0 {
+			high = min(high, ray.t_far)
+		}
 		tight := fume_occupied_hit(groups, extent, ray.origin, ray.direction, {low, high})
 		// Each point along the ray at a fine step: the first and the last in a group with bricks.
 		first, last := f32(3e38), f32(-3e38)

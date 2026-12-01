@@ -21,8 +21,8 @@ import "cinnabar:engine/ecs"
 // that it shows. The frames of the sequences that the renderers ask for take ranges of one pool, which a pass copies
 // them into from their blobs. Each view writes a record for each renderer that it draws, relative to its camera, and
 // sets the record's bit in the screen tiles that the shown frame's box covers. Between the moments pass and the
-// transparent pass, a compute pass marches each pixel's ray through a volume of its tile, lights each sample, adds the
-// volume's optical depth and moments to the moments, and gives its light to the transparency composite (see
+// transparent pass, a compute pass marches each pixel's ray through up to 4 volumes of its tile, lights each sample,
+// adds the volumes' optical depth and moments to the moments, and gives their light to the transparency composite (see
 // docs/rendering/fumes.md#the-march).
 
 FUME_MARCH_SHADER :: #load("../content/shaders/fume_march.hlsl.meta", string)
@@ -1544,7 +1544,8 @@ FUME_SEGMENTS :: 2 * FUME_WAVE_VOLUMES - 1
 
 // Fume_Segments cut a wave's ray at its volumes' entries and exits: segment i is from bounds[i] to bounds[i + 1], and
 // inside the volumes of the bits of masks[i]. A segment whose mask is 0 is a gap, and one whose ends are equal has no
-// length. Matches Fume_Segments in fume_march.hlsli.
+// length. Fume_Segments in fume_march.hlsli holds the same, with the bounds in two vectors and the masks 4 bits each of
+// one word, which fume_segment_bound and fume_segment_mask read.
 Fume_Segments :: struct {
 	bounds: [FUME_SEGMENTS + 1]f32,
 	masks:  [FUME_SEGMENTS]u32,

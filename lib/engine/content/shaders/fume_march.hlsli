@@ -61,13 +61,26 @@ static const uint FUME_LIGHTS = 16;
 // The segments of a wave's ray: between each two of its volumes' sorted entries and exits.
 static const uint FUME_SEGMENTS = 2 * FUME_WAVE_VOLUMES - 1;
 
-// Fume_Segments cut a wave's ray at its volumes' entries and exits: segment i is from bounds[i] to bounds[i + 1], and
-// inside the volumes of the bits of masks[i]. A segment whose mask is 0 is a gap, and one whose ends are equal has no
-// length. As Fume_Segments in lib/engine/render/fumes.odin has it.
+// Fume_Segments cut a wave's ray at its volumes' entries and exits: segment i is from bound i to bound i + 1, and inside
+// the volumes of the bits of mask i. A segment whose mask is 0 is a gap, and one whose ends are equal has no length. The
+// bounds are first and last, 4 each, and the masks 4 bits each of masks, since DXC puts an array or a vector that a
+// variable indexes in memory, and fume_segment_bound and fume_segment_mask read them with no index. As Fume_Segments in
+// lib/engine/render/fumes.odin has it.
 struct Fume_Segments {
-	float bounds[FUME_SEGMENTS + 1];
-	uint masks[FUME_SEGMENTS];
+	float4 first;
+	float4 last;
+	uint masks;
 };
+
+float fume_segment_bound(Fume_Segments s, uint i) {
+	float4 half_bounds = i < 4 ? s.first : s.last;
+	uint j = i & 3;
+	return j == 0 ? half_bounds.x : (j == 1 ? half_bounds.y : (j == 2 ? half_bounds.z : half_bounds.w));
+}
+
+uint fume_segment_mask(Fume_Segments s, uint i) {
+	return (s.masks >> (4 * i)) & 0xf;
+}
 
 #define FUME_EXCHANGE(a, b) { float low = min(v[a], v[b]); v[b] = max(v[a], v[b]); v[a] = low; }
 
@@ -75,7 +88,7 @@ struct Fume_Segments {
 // sort of 8, 19 exchanges, and gives each segment the volumes whose entry is at or before its start and whose exit is at
 // or after its end. A volume that the wave does not march has an entry and an exit of FAR_AWAY, so its segments have no
 // length. The masks come from the bounds and not from the sort's order, so ends that touch give the same masks in any
-// order. As fume_segments in lib/engine/render/fumes.odin has it.
+// order. Every index is a constant. As fume_segments in lib/engine/render/fumes.odin has it.
 Fume_Segments fume_segments(float4 entries, float4 exits) {
 	float v[8] = {entries.x, entries.y, entries.z, entries.w, exits.x, exits.y, exits.z, exits.w};
 	FUME_EXCHANGE(0, 1) FUME_EXCHANGE(2, 3) FUME_EXCHANGE(4, 5) FUME_EXCHANGE(6, 7)
@@ -85,17 +98,14 @@ Fume_Segments fume_segments(float4 entries, float4 exits) {
 	FUME_EXCHANGE(2, 4) FUME_EXCHANGE(3, 5)
 	FUME_EXCHANGE(1, 2) FUME_EXCHANGE(3, 4) FUME_EXCHANGE(5, 6)
 	Fume_Segments s;
-	[unroll] for (uint i = 0; i < FUME_SEGMENTS + 1; i++) {
-		s.bounds[i] = v[i];
-	}
+	s.first = float4(v[0], v[1], v[2], v[3]);
+	s.last = float4(v[4], v[5], v[6], v[7]);
+	s.masks = 0;
+	bool4 marched = entries < exits;
 	[unroll] for (uint j = 0; j < FUME_SEGMENTS; j++) {
-		uint mask = 0;
-		[unroll] for (uint k = 0; k < FUME_WAVE_VOLUMES; k++) {
-			if (entries[k] < exits[k] && entries[k] <= v[j] && exits[k] >= v[j + 1]) {
-				mask |= 1u << k;
-			}
-		}
-		s.masks[j] = v[j] < v[j + 1] ? mask : 0;
+		bool4 inside = and(and(marched, entries <= v[j]), exits >= v[j + 1]);
+		uint mask = (inside.x ? 1u : 0u) | (inside.y ? 2u : 0u) | (inside.z ? 4u : 0u) | (inside.w ? 8u : 0u);
+		s.masks |= (v[j] < v[j + 1] ? mask : 0u) << (4 * j);
 	}
 	return s;
 }

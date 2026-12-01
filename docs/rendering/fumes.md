@@ -133,6 +133,7 @@ A wave marches up to `FUME_WAVE_VOLUMES` (4) volumes, through the segments of it
 
 1. **Hits.** For each bit of the tile, each lane cuts its ray with that volume's box, in the grid of its shown frame (`to_grid`). It clips the result to the near plane and the opaque depth.
 2. **Four volumes.** The wave keeps the 4 volumes whose entries are the nearest of its lanes' (`WaveActiveMin`), the nearest first. A fifth is left out of this wave. The talk has the same limit. A record's index is below 64, so the four indices are one word, a byte each.
+   - **No index into a vector.** DXC puts an array or a vector that a variable indexes in memory, as an `alloca`. So the march finds and keeps the four, their bounds and the segments with masks and selects, and every index is a constant. The walk moves along a mask of its axes for the same reason.
 3. **The occupancy walk** (`fume_occupied_hit` in `fume_common.hlsli`). Each lane tightens its hit with each of the four to the groups of bricks:
    - From its entry, it walks the groups along its ray by Amanatides and Woo's traversal, until a group has a brick. A group's mask word is 0 when it has none.
    - From its exit, it walks back the same way, to the last such group.
@@ -196,9 +197,9 @@ At the end, the thread ends its last span, and multiplies its light by the expos
 
 ### The light
 
-A sample's light, for each unit of its opacity, is the record's albedo times the light that the sample scatters toward the camera (`fume_sample_light` in `fume_march.hlsl`):
+A sample's light, for each unit of its opacity, is its [look](#the-waves-volumes)'s albedo times the light that the sample scatters toward the camera (`fume_sample_light` in `fume_march.hlsl`). Where volumes overlap, the look is their mean, weighted by their extinction at the sample:
 
-- **Each light**, through Henyey and Greenstein's phase with the asset's `anisotropy` (`henyey_greenstein` in `material_lighting.hlsli`, which the fog's injection shares), through the world's shadows, and through the volumes' [shadow views](#shadows), which `light_falloff` takes, so a sample is in the shadow of the volume in front of it toward the light.
+- **Each light**, through Henyey and Greenstein's phase with the look's anisotropy, the asset's `anisotropy` for one volume (`henyey_greenstein` in `material_lighting.hlsli`, which the fog's injection shares), through the world's shadows, and through the volumes' [shadow views](#shadows), which `light_falloff` takes, so a sample is in the shadow of the volume in front of it toward the light.
   - Every directional light, through `light_falloff`, which darkens the sun by the [cloud shadow](clouds.md#shadow).
   - The punctual and area lights of the [wave's list](#the-waves-lights). An area light is a point light at its middle, as the fog sees it.
 - **The ambient light**, through the [baked occlusion](#the-baked-occlusion).
@@ -211,8 +212,8 @@ The direction toward the camera and the GI's light are the same at each sample o
 The wave gathers the punctual and area lights once, at its start, into one list of at most `FUME_LIGHTS` (16) (`gather_wave_lights`).
 
 - **The clusters.** A group of 8 × 8 pixels is inside one cluster tile of 64. The wave takes the slices between its lanes' nearest view depth at its first segment's entry and their farthest view depth at its last segment's exit, through `slice_of`. Each depth comes from the lane's own ray, since the view depth of a meter along a ray differs from lane to lane.
-- **The list** has the lights of those clusters in their order, nearest slice first, each once. Past 16, the next lights are left out.
-- **Where it is.** The group has 64 lists of 16 indices in `groupshared` memory, one for each of its threads. A wave uses the list at its first lane's index in the group. Every lane of the wave stores the same indices and reads its own stores. So the list needs no barrier, and the wave can be of any size.
+- **The list** has the lights of those clusters in their order, nearest slice first, each once. Past 16, the next lights are left out. The slices include the gaps between the wave's volumes, so a light that reaches only a gap takes a place in the list too.
+- **Where it is.** Each thread has its own copy of the list, in its column of a `groupshared` table of 16 rows and 64 columns, at its index in the group. Every lane of the wave stores the same indices in its own column, and reads only its own column. So no lane reads another lane's stores: the list needs no barrier, it holds where the lanes diverge, and the wave can be of any size. Neighboring lanes use neighboring words, which are in different banks.
 - **Each sample** walks every directional light, and then the list. `light_falloff` gives nothing past a light's range, so a light of another slice adds nothing at a sample that it does not reach.
 - **The talk's clusters** hold bitmasks, which its lanes OR together (Drobot 2017). Cinnabar's hold ranges of an index list, so the wave gathers them into its own list.
 
@@ -278,7 +279,7 @@ The talk measured about 20% more for each sample when it read the other surfaces
 - `a_frame_with_fumes_marches_them_in_every_view` checks that the march reads the exposure in each view, and does not in the overdraw view.
 - `the_segments_of_four_intervals_are_their_sorted_ends_with_the_intervals_inside` runs an Odin port of the segments (`fume_segments` in `fumes.odin`), with the same 19 exchanges. Four intervals apart, touching, nested and crossing, two that are the same, and two with the other two not marched, each in all 24 orders: the bounds are the 8 ends in order, and each segment's mask has the intervals that hold its middle.
 - `the_segments_steps_cover_them_within_the_levels_steps` checks `fume_step_ratio` and `fume_segment_steps`: each segment's steps cover it, none is longer than its base step times the ratio, and the segments take at most the level's steps.
-- `the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray` runs an Odin port of the walk (`fume_occupied_hit`) on a grid of 5 × 4 × 3 groups, four with bricks. Along six rays, also from inside the box and along an axis, the tightened hit holds every point of a group with bricks, and its ends are within a fine step of the first and the last such point. A ray through no such group has no hit.
+- `the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray` runs an Odin port of the walk (`fume_occupied_hit`) on a grid of 5 × 4 × 3 groups, four with bricks. Along eight rays, also from inside the box, along an axis and stopped by an opaque surface in an empty group, the tightened hit holds every point of a group with bricks, and its ends are within a fine step of the first and the last such point. A ray through no such group has no hit.
 
 ### Cost
 
@@ -320,7 +321,7 @@ The talk measured about 20% more for each sample when it read the other surfaces
 
 **The wave's volumes and lights.** These were measured at 1280 × 720 on an RTX 5090, with `editorctl timing` medians of 9 profile summaries.
 
-- **From the glass scene's Camera,** in the Game view, the march takes 0.431 ms at Low and 0.347 ms at High, against 0.362 ms and 0.328 ms with one volume a wave and each sample's cluster, measured in the same session. The puff is one volume, so the segments, the walk and the list are extra work there.
+- **From the glass scene's Camera,** in the Game view, the march takes 0.415 ms at Low and 0.352 ms at High, against 0.362 ms and 0.328 ms with one volume a wave and each sample's cluster. The puff is one volume, so the walk and the segments are extra work there. Each sample's cluster in place of the list takes 0.434 and 0.363 ms, so the list is not what Low adds.
 - **In heavy local light,** in the fumes sample (see [The wave's volumes](#the-waves-volumes)): four puffs that overlap, and 16 point lights, each of whose ranges reaches every puff. Each light has a [shadow view](#shadows) of the volumes, so a sample solves the moments for each light that reaches it. Against each sample's own cluster, through a temporary switch:
 
   | View | Level | Each sample's cluster | The wave's list |
@@ -330,7 +331,7 @@ The talk measured about 20% more for each sample when it read the other surfaces
   | From 5.5 m, the sample's Camera | Low | 2.51 ms | 2.36 ms |
   | From 5.5 m | High | 2.53 ms | 2.38 ms |
 
-  The list is about 6% faster. Most of the time is the 16 lights' lookups at each sample, which a list does not make fewer. Each sample's cluster has the lights that reach its cluster, and the list has those of every slice that the wave crosses, so the list can be longer than a sample's cluster. The two images differ by at most 6 of 255, the frames' noise. The shared light (#718) lights one sample for a block of pixels where the smoke is dense.
+  The list is about 6% faster. With each lane's own copy of the list and no index into a vector, the march from 2.6 m takes 5.08 ms at Low and 5.06 ms at High. Most of the time is the 16 lights' lookups at each sample, which a list does not make fewer. Each sample's cluster has the lights that reach its cluster, and the list has those of every slice that the wave crosses, so the list can be longer than a sample's cluster. The two images differ by at most 6 of 255, the frames' noise. The shared light (#718) lights one sample for a block of pixels where the smoke is dense.
 - **The occupancy walk** changed the time by less than the summaries' spread there, 5.20 against 5.37 ms at Low from 2.6 m, since each puff fills most of its box.
 
 ## The composite
@@ -538,7 +539,7 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **The world probes' light is the pixel's.** With the world probes, a volume takes the GI's light at the opaque surface behind it, not its own (#719).
 - **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, with its ambient light alone, a dense puff in front of the horizon showed a step of about 10% there, in 8-bit values on the screen.
 - **Each sample lights itself.** Each sample loops over every directional light and the wave's list, with their shadow maps. A light shared where the smoke is dense is #718.
-- **16 lights a wave.** A wave's list holds at most `FUME_LIGHTS` (16) punctual and area lights, nearest slice first. Past that, the farther lights do not light the wave's samples.
+- **16 lights a wave.** A wave's list holds at most `FUME_LIGHTS` (16) punctual and area lights, nearest slice first. Past that, the farther lights do not light the wave's samples. The list's slices include the gaps between volumes, so lights that reach only a gap can take places that a farther volume's lights need.
 - **No emission** (#725).
 - **The occlusion does not follow the entity's scale.** A volume at a scale of 2 is twice as dense across, and its occlusion is still the one at a scale of 1.
 - **The fog of a span is at its mean depth.** Within a span of 16 m, every step takes the fog at the span's mean depth. That is exact for a span of one step.

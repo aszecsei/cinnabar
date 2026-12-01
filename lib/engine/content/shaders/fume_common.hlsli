@@ -147,12 +147,15 @@ float fume_walk(ByteAddressBuffer pool, Fume_Record f, float3 start, float3 dire
 		if (fume_group_occupied(pool, f, g)) {
 			return s;
 		}
-		// The axis whose face the ray crosses first, x on a tie.
-		uint axis = cross_at.x <= cross_at.y ? (cross_at.x <= cross_at.z ? 0 : 2) : (cross_at.y <= cross_at.z ? 1 : 2);
-		s = cross_at[axis];
-		g[axis] += step[axis];
-		cross_at[axis] += delta[axis];
-		if (g[axis] < 0 || g[axis] > last[axis]) {
+		// The axis whose face the ray crosses first, x on a tie and then y. It is a mask, not an index, since DXC puts a
+		// vector that a variable indexes in memory.
+		bool x_first = cross_at.x <= cross_at.y && cross_at.x <= cross_at.z;
+		bool y_first = !x_first && cross_at.y <= cross_at.z;
+		bool3 move = bool3(x_first, y_first, !x_first && !y_first);
+		s = x_first ? cross_at.x : (y_first ? cross_at.y : cross_at.z);
+		g += select(move, step, 0);
+		cross_at += select(move, delta, 0);
+		if (any(g < 0) || any(g > last)) {
 			break;
 		}
 	}
