@@ -191,14 +191,15 @@ With the world probes, a hash table of cells in world space keeps the light at t
   - and its cell's light is at most `GI_CACHE_MAX_AGE` (30) frames old.
 
   It then writes the hit's light, times the glass that the ray crossed, a surface of its point and its normal, which ReSTIR GI's temporal pass reads, and `HIT_BIN_RESOLVED` as its bin. The binning, hit shading, the light pass and the screen pass skip it (see [Hit shading](ray-scene.md#hit-shading)).
-- **Requests.** A hit that passes the tests up to the check is lit as before when its cell is new or holds another cell's surface, and when its cell's surface is older than `GI_CACHE_SURFACE_AGE` (240) frames; then it asks for the cell's surface. The frame's first such hit of each cell, by a compare-and-swap of the cell's claim, gives the cell its surface once it is shaded (`<client> cache capture`). A hit whose cell's light is older than the limit is lit as before too. A hit that its cell can light, now or once the cell's light is new enough, marks the cell used.
+- **Requests.** A hit that passes the tests up to the check is lit as before when its cell is new or holds another cell's surface, and when its cell's surface is older than `GI_CACHE_SURFACE_AGE` (240) frames; then it asks for the cell's surface. The frame's first such hit of each cell, by a compare-and-swap of the cell's claim, gives the cell its surface once it is shaded (`<client> cache capture`). A cell that takes its surface again, when it is old, keeps its point and its normal, and takes only the material, so its light does not step to another point's, as across a shadow's edge. A hit whose cell's light is older than the limit is lit as before too. A hit that its cell can light, now or once the cell's light is new enough, marks the cell used.
 - **The refresh.** Once a frame, after the world probes' update, `GI_CACHE_PARAMS`'s `budget` of cells are lit again through the hits' light passes (`add_cache_refresh`):
   - **Scan, select, emit.** A thread for each slot counts the cells used this frame or the frame before by priority: a new cell, whose surface has no light, first, then by the age of its light, at most 30 frames. One thread finds the lowest priority that the budget reaches, and the slots list the cells to light, those of that priority while the budget lasts (`cache_bucket`, `cache_threshold`; the CPU mirror is tested in `the_refresh_takes_new_cells_first_then_the_oldest_within_its_budget`).
   - **Build.** Each listed cell becomes a hit of a ray along its normal, 1/256 of its cell off its surface, the precision of its point, so that its shadow rays start in front of it, on a white diffuse surface. A cell that the camera has left by more than its level's reach unwraps to another cell, which its check tells, and is skipped.
   - **Light.** The hits' light pass, `gi cache light`, lights them with a new choice of lights each frame and without the screen's light, which is toward the camera.
   - **Store.** Each cell's light is the mean of its last `GI_CACHE_MEAN` (4) refreshes, so a cell that a picked light lights is not a single choice.
-- **Levels** (`GI_CACHE_PARAMS`): 131 072 slots and a budget of 4096 cells at Low, 262 144 and 8192 at Medium, 524 288 and 16 384 at High, and 1 048 576 and 32 768 at Ultra.
-- **Memory.** A slot takes 48 bytes: 6 MiB at Low, 12 at Medium, 24 at High and 48 at Ultra, each [view](frame.md#views)'s own, made for its level the first time it runs at it and emptied then. The refresh's batch takes 84 bytes a cell, shared, and each hit-shading batch 8 bytes a ray for the cells that its rays asked for.
+- **Levels** (`GI_CACHE_PARAMS`): 131 072 slots and a budget of 4096 cells at Low, 262 144 and 8192 at Medium, 524 288 and 16 384 at High, and 524 288 and 32 768 at Ultra. In Sponza, a frame's rays use about 40 000 to 50 000 cells at High, and about 160 000 slots hold a cell at High and at Ultra, so Ultra's table is as large as High's.
+- **Memory.** A slot takes 48 bytes: 6 MiB at Low, 12 at Medium and 24 at High and Ultra, each [view](frame.md#views)'s own, made for its level the first time it runs at it and emptied then. The refresh's batch takes 84 bytes a cell, shared, and each hit-shading batch 8 bytes a ray for the cells that its rays asked for.
+- **Limits.** A cell's light is its surface's point's, so a shadow's edge or a contact shadow within a cell is lost, and a cell's surface stands for every surface in it with the same normal's bin: a metal trim on a wall that a cell's wall surface stands for takes the wall's light, and a dim emitter that is not listed, beside a surface that a cell holds, loses its emission. A cell's light is up to `GI_CACHE_MAX_AGE` frames old, and the mean of four refreshes, so a change of the light reaches the hits that read it a little later. A material's change reaches a cell when a hit takes its surface again, within `GI_CACHE_SURFACE_AGE` frames. Only front faces read it, so a two-sided surface's back is always shaded. In Sponza, a cell's light differs from the light of a hit that reads it by 46% on the mean, and it made the split cascades' diffuse light 1% to 3% darker (see [Measured](#measured)).
 
 ### Emitters in the cache
 
@@ -208,13 +209,57 @@ The world probes' hit irradiance leaves out each listed emitter that a probe's r
 - **A cell whose surface emits** at least `EMITTER_MIN_LUMINANCE` (1e-3), the least that the emitters' discovery lists, is never read and never lit. Its surface may be a listed emitter's, given before the submesh was listed, or in a view that runs no emitters.
 - **So a hit that reads a cell** takes no listed emitter's emission, and the update takes nothing out for it. Its light holds the emitters' light that reached its cell: the picked light's, once, through the direct light, and their light after a bounce, through the probes' hit irradiance, which leaves out only what the probes' rays saw of them directly. That is what the light pass gives the hit without the cache.
 - **The split cascades, ReSTIR GI and the traced reflections** keep the emitters' light along their rays: a ray that hits a listed emitter is shaded and lit as before, with its emission.
-- **Checked** in mygame's Cornell box, whose ceiling panel is a listed emitter: ⟨TBD⟩.
+- **Checked** in mygame's Cornell box, whose ceiling panel is a listed emitter, from the scene's camera in the Game view at High with `Ray_Traced` reflections at High, a `Manual` exposure of 1 added for the measurement, 2 stops brighter, `noTemporalAa` and `noClouds`, by changing the cache's shader in the running editor between hits that read their cells and hits that read none, twice each. Each number is the linear mean of 8 screenshots. An emitter counted twice would brighten the box; it is a little darker with the cache:
+
+  | View | Cells read | None read |
+  |---|---|---|
+  | Lit, split cascades | 0.1447, 0.1447 | 0.1451, 0.1450 |
+  | `Gi_Diffuse`, split cascades | 0.1148, 0.1145 | 0.1155, 0.1152 |
+  | Lit, ReSTIR GI | 0.1313, 0.1314 | 0.1317, 0.1316 |
+  | `Gi_Diffuse`, ReSTIR GI | 0.1180, 0.1180 | 0.1184, 0.1184 |
 
 ### Measured
 
-⟨TBD⟩
+Measured in Intel's Sponza with its curtains on an RTX 5090, in the editor's scene view at 1280 × 720, at the poses of [the clamp's effect](#world-probes), with a `Manual` exposure of 4 added for the measurement, 2 stops brighter, `noTemporalAa` and `noClouds`. Each run opens a fresh editor, waits 60 s and visits every pose twice before it measures; the first pose was lit differently from run to run without that. Two runs before this change, two after.
 
-- **Limits.** A cell's light is its surface's point's, so a shadow's edge or a contact shadow within a cell is lost, and a cell's surface stands for every surface in it with the same normal's bin: a metal trim on a wall that a cell's wall surface stands for takes the wall's light, and a dim emitter that is not listed, beside a surface that a cell holds, loses its emission. A cell's light is up to `GI_CACHE_MAX_AGE` frames old, and the mean of four refreshes, so a change of the light reaches the hits that read it a little later. A material's change reaches a cell when a hit takes its surface again, within `GI_CACHE_SURFACE_AGE` frames. Only front faces read it, so a two-sided surface's back is always shaded.
+- **Which hits read it.** A debug host's counters, at the nave's pose with the split cascades at High, of 953 000 rays a frame: 313 000 hit a front face of a submesh that is neither translucent nor listed, 181 000 of those have a cone as wide as their cell, 124 000 of those are not on the screen, and 114 000 read their cell; 8 000 are glossy at their angle, and about 300 find their cell's light too old. A frame's rays use 40 000 to 50 000 cells, so the budget of 16 384 lights each about every 3 frames. With ReSTIR GI at Ultra, of 2.37 million rays, 584 000 reach their cell's lookup and 358 000 read it; 225 000 are glossy at their angle.
+- **Cost.** GPU milliseconds at the nave's pose, the median of 9 quarter-second summaries, with `Ray_Traced` reflections at the preset's level. Hit shading is the binning's four passes and the shading of the world probes', the split cascades' or ReSTIR GI's and the traced reflections' batches; the hits' light is their light and screen passes.
+
+  | ms, before → after (two runs each) | High, split cascades | Ultra, ReSTIR GI | Ultra, split cascades |
+  |---|---|---|---|
+  | Hit shading, with the binning | 0.800, 0.813 → 0.654, 0.676 | 1.376, 1.448 → 0.784, 0.821 | 2.597, 2.736 → 1.888, 1.913 |
+  | The hits' light and screen | 0.330, 0.331 → 0.254, 0.253 | 0.764, 0.753 → 0.613, 0.592 | 0.712, 0.722 → 0.562, 0.561 |
+  | The cache's passes | 0.203, 0.211 | 0.348, 0.363 | 0.332, 0.337 |
+  | Their sum | 1.131, 1.144 → 1.111, 1.140 | 2.140, 2.201 → 1.746, 1.776 | 3.309, 3.457 → 2.782, 2.811 |
+  | GPU frame | 3.069, 3.124 → 3.256, 3.225 | 5.110, 5.223 → 4.898, 4.880 | 5.207, 5.320 → 5.233, 5.169 |
+
+  The cache's passes are its lookups and captures for each client, 0.06 to 0.20 ms, the most for ReSTIR GI's lookup of a ray for each pixel, 0.13 ms; the scan and the emit over the slots, 0.04 to 0.05 ms; and the refresh's light, 0.05 ms, and its build, select and store, 0.02 ms. At Ultra the hits that read the cache take with them most of the binning's atomics, which cost the most there. At High the passes cost about what they save, and the frame is 0.1 to 0.2 ms longer; at Ultra the passes save 0.4 to 0.6 ms, and ReSTIR GI's frame is 0.2 to 0.3 ms shorter, but the split cascades' frame is not, whose compute work runs beside the graphics queue's.
+- **Stability.** In 8-bit codes, from `flickerstat` over 40 screenshots of a still view, 12 s after the view was set, with the linear mean of every eighth:
+
+  | Pose, view | Spread p99 | Step p99 | Step p99.9 | Step max | Mean, linear |
+  |---|---|---|---|---|---|
+  | Nave, lit | 0.47, 0.47 → 0.47, 0.47 | 1.07, 1.07 → 1.21, 1.14 | 4.49, 4.72 → 4.79, 4.72 | 26.5, 27.5 → 24.4, 27.5 | 0.002997, 0.002983 → 0.002978, 0.002977 (−0.4%) |
+  | Nave, `Gi_Diffuse` | 0.90, 0.87 → 0.87, 0.93 | 2.07, 2.79 → 2.72, 2.79 | 4.28, 4.72 → 4.28, 4.79 | 35.0, 27.9 → 36.7, 27.9 | 0.006323, 0.006287 → 0.006222, 0.006219 (−1.3%) |
+  | Lantern, lit | 0.38, 0.36 → 0.37, 0.37 | 0.93, 0.93 → 0.93, 0.93 | 1.00, 1.00 → 1.00, 1.00 | 9.1, 12.2 → 10.9, 13.0 | 0.000059, 0.000059 → 0.000061, 0.000060 (+2.5%) |
+  | Lantern, `Gi_Diffuse` | 0.68, 0.59 → 0.57, 0.61 | 2.00, 2.00 → 2.00, 2.00 | 2.93, 2.79 → 2.79, 3.00 | 3.1, 3.1 → 3.0, 3.1 | 0.000330, 0.000330 → 0.000333, 0.000330 (+0.5%) |
+  | Curtains, lit | 0.46, 0.45 → 0.45, 0.46 | 1.00, 1.00 → 1.00, 1.00 | 1.93, 1.93 → 1.93, 2.00 | 18.7, 18.7 → 14.0, 18.0 | 0.000723, 0.000723 → 0.000705, 0.000700 (−2.8%) |
+  | Curtains, `Gi_Diffuse` | 0.60, 0.60 → 0.66, 0.61 | 1.72, 2.00 → 2.00, 1.79 | 2.28, 3.00 → 4.00, 2.72 | 5.1, 5.8 → 7.7, 5.6 | 0.006820, 0.006786 → 0.006631, 0.006601 (−2.7%) |
+  | Gallery, lit | 0.45, 0.46 → 0.45, 0.46 | 1.00, 1.00 → 1.00, 1.00 | 2.07, 2.79 → 2.07, 2.79 | 25.1, 25.9 → 24.7, 25.9 | 0.000630, 0.000630 → 0.000628, 0.000625 (−0.6%) |
+  | Gallery, `Gi_Diffuse` | 0.67, 0.68 → 0.71, 0.74 | 1.93, 2.00 → 1.93, 1.93 | 3.07, 3.14 → 3.14, 3.79 | 27.7, 34.1 → 37.7, 29.8 | 0.002970, 0.002969 → 0.002942, 0.002925 (−1.2%) |
+
+  The lit views are as they were. The `Gi_Diffuse` views' spread moves within the runs' own range, but for the gallery's, 0.71 and 0.74 against 0.67 and 0.68. In one editor, with the cache's shader changed between hits that read cells and hits that read none, twice each, the curtains' `Gi_Diffuse` p99 spread was 0.69 and 0.60 with the cache against 0.72 and 0.64 without, and the gallery's 0.75 and 0.69 against 0.67 and 0.69. A cell that took its surface again took its point and normal too, before; its light stepped to another point's, and the lit views' spread was 0.47 to 0.53 at the nave; now it keeps them.
+- **Brightness.** The `Gi_Diffuse` views are 1.2% to 2.7% darker at the nave, the curtains and the gallery, and the curtains' lit view 2.8%. Letting only the world probes or only the split cascades read the cache, in one editor at the curtains, put it all on the split cascades: 0.4% darker with the probes alone, 2.5% with the split cascades alone. A shadow mode, in which each hit that would read its cell is shaded and lit as before and compared with its cell, found the split cascades' hits there 1.0% to 1.8% darker by their cells, with a mean difference of 46% for each hit: a cell's light is its point's, and a point stands for its cell poorly where shadows and folds vary within it. At the nave's pose, the cells were 1.2% brighter than the hits. The lit scene, which the screen's hits read, feeds the difference back into the next frames.
+- **Accuracy.** Against Cycles, with `just reference`'s view 3 stops brighter, at High with `Ray_Traced` reflections at High, the mean of 8 screenshots in luminance, two runs each in a fresh editor: the reference room +0.181 and +0.182 stops with the split cascades before, +0.181 and +0.181 after, and +0.161 and +0.161 with ReSTIR GI before and +0.161 and +0.162 after; the metal scene −1.392 and −1.391 before and −1.394 and −1.394 after with the split cascades, and −1.008 and −1.008 before and −1.012 and −1.013 after with ReSTIR GI.
+- **Lag.** In the reference room, after `sunYaw` turns the sun by 0.15 rad, the lit view's mean difference from where it settles, in codes, 3 stops brighter, two runs each:
+
+  | Seconds after the turn | 0.5 | 0.9 | 1.5 | 2.9 | 5.9 |
+  |---|---|---|---|---|---|
+  | Split cascades, before | 3.28, 3.29 | 2.91, 2.97 | 2.37, 2.42 | 1.67, 1.66 | 0.80, 0.85 |
+  | Split cascades, after | 3.31, 3.37 | 2.99, 3.05 | 2.48, 2.50 | 1.82, 1.82 | 0.87, 0.94 |
+  | ReSTIR GI, before | 4.21, 4.23 | 3.79, 3.80 | 3.05, 3.04 | 2.08, 2.08 | 1.21, 1.22 |
+  | ReSTIR GI, after | 4.26, 4.28 | 3.80, 3.82 | 3.20, 3.21 | 2.25, 2.24 | 1.31, 1.35 |
+
+  The light follows a turn of the sun about as fast; a cell's light is up to `GI_CACHE_MAX_AGE` frames old and the mean of its last four refreshes, so the difference stays a little larger after a few seconds.
 
 ## Split cascades
 
