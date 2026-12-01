@@ -693,3 +693,43 @@ the_decision_templates_are_good_once_they_name_a_blackboard :: proc(t: ^testing.
 		testing.expectf(t, len(problems) == 0, "%s: %v", text, problems)
 	}
 }
+
+// New Fume sends the frames that it found from the files that the author picked, and the fume cooks from them.
+@(test)
+the_fume_template_names_its_frames :: proc(t: ^testing.T) {
+	when OPENVDB_VERSION == "" {
+		return
+	}
+	o := ops_open(
+		t,
+		{
+			{
+				"content/fumes/tiny/tiny_0001.vdb",
+				#load("testdata/fumes/tiny/tiny_0001.vdb", string),
+			},
+			{
+				"content/fumes/tiny/tiny_0002.vdb",
+				#load("testdata/fumes/tiny/tiny_0002.vdb", string),
+			},
+		},
+	)
+	defer ops_close(&o)
+	result := operate(
+		&o,
+		cook_link.Create_Asset {
+			template = .Fume,
+			root = "game",
+			folder = "fumes",
+			name = "tiny",
+			frames = "tiny/tiny_####.vdb 1 2",
+		},
+	)
+	testing.expectf(t, result.error == "" && len(result.guids) == 1, "%v", result)
+	if len(result.guids) != 1 {
+		return
+	}
+	fume := o.index.assets[result.guids[0]]
+	testing.expect_value(t, fume.kind, cook_link.Asset_Kind.Fume)
+	testing.expect_value(t, fume.path, "fumes/tiny.fume")
+	testing.expect_value(t, fume.status, cook_link.Asset_Status.Current)
+}

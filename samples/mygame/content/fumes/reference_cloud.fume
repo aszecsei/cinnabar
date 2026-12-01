@@ -1,0 +1,4 @@
+fume 1
+# Frame 90 of the smoke grenade as a still, for the fumes reference scene (see docs/rendering/reference-scenes.md#the-fumes-scene).
+frames = smoke_grenade/smoke_grenade_0090.vdb
+up = z

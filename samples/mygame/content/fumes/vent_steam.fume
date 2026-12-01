@@ -1,0 +1,7 @@
+fume 1
+# Steam from a vent, in 1.4 cm voxels that the cook resamples to 3 cm, made in Blender (Mantaflow).
+frames = vent_steam/vent_steam_####.vdb 1 120
+up = z
+end = loop
+voxel = 0.03
+albedo = 0.95

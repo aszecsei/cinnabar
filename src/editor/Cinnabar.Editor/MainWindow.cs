@@ -76,6 +76,7 @@ public sealed class MainWindow : Window
         shell.SaveAsRequested += () => _ = PickSaveAs();
         shell.RestoreOffered += () => _ = OfferRestore();
         shell.Content.NewAssetRequested += template => _ = AskNewAsset(template);
+        shell.Content.NewFumeRequested += () => _ = PickNewFume();
         shell.MakePrefabRequested += name => _ = AskMakePrefab(name);
         shell.MakeVariantRequested += name => _ = AskMakeVariant(name);
         shell.Content.RenameRequested += item => _ = AskRename(item);
@@ -434,6 +435,40 @@ public sealed class MainWindow : Window
         if (name != null)
         {
             await _shell.Content.Create(template, name);
+        }
+    }
+
+    // New Fume: the OpenVDB files are not assets, so the content browser does not show them, and the author picks them
+    // here instead. Their names give the frames setting and the fume's name (see docs/content/kinds/fumes.md#new-fume).
+    async Task PickNewFume()
+    {
+        if (_shell.Content.Folder is not { } folder || folder.Directory(_shell.Assets) is not { } dir)
+        {
+            return;
+        }
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "New Fume: pick its OpenVDB frames",
+            AllowMultiple = true,
+            FileTypeFilter = [new FilePickerFileType("OpenVDB files") { Patterns = ["*.vdb"] }],
+            SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(dir),
+        });
+        var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+        if (paths.Count == 0)
+        {
+            return;
+        }
+        var frames = FumeFrames.Find(paths, dir);
+        if (frames.Error is { } error)
+        {
+            await Dialogs.Ask(this, "New Fume", error, "OK");
+            return;
+        }
+        var extension = _shell.Assets.ExtensionOf(Link.Cook.AssetKind.Fume);
+        var name = await Dialogs.AskName(this, "New Fume", $"Name the new fume of {frames.Frames} in {folder.Display}.", ContentBrowser.FreeName(dir, frames.Name, extension), "Create");
+        if (name != null)
+        {
+            await _shell.Content.Create(Link.Cook.AssetTemplate.Fume, name, frames.Frames);
         }
     }
 

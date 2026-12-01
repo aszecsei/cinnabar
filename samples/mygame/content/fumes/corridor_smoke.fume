@@ -1,0 +1,4 @@
+fume 1
+# Smoke with wisps and holes, made in Blender (Mantaflow).
+frames = corridor_smoke.vdb
+up = z

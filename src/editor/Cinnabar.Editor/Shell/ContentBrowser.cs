@@ -150,6 +150,11 @@ public sealed class ContentBrowser
 
     public void RequestNewAsset(AssetTemplate? template) => NewAssetRequested?.Invoke(template);
 
+    /// <summary>Asks for the OpenVDB files of a new fume, which the window picks (see docs/content/kinds/fumes.md#new-fume).</summary>
+    public event Action? NewFumeRequested;
+
+    public void RequestNewFume() => NewFumeRequested?.Invoke();
+
     public void RequestRename(ContentItem item) => RenameRequested?.Invoke(item);
 
     /// <summary>Renames the one selected asset.</summary>
@@ -189,6 +194,7 @@ public sealed class ContentBrowser
             AssetTemplate.SpriteSheet => "new_sprite_sheet",
             AssetTemplate.Blackboard => "new_blackboard",
             AssetTemplate.Cutscene => "new_cutscene",
+            AssetTemplate.Fume => "new_fume",
             AssetTemplate.DecisionBehaviorTree or AssetTemplate.DecisionUtility or AssetTemplate.DecisionGoap or AssetTemplate.DecisionHtn => "new_decision",
             _ => "new_folder",
         };
@@ -209,6 +215,7 @@ public sealed class ContentBrowser
             AssetTemplate.SpriteSheet => assets.ExtensionOf(AssetKind.SpriteSheet),
             AssetTemplate.Blackboard => assets.ExtensionOf(AssetKind.Blackboard),
             AssetTemplate.Cutscene => assets.ExtensionOf(AssetKind.Cutscene),
+            AssetTemplate.Fume => assets.ExtensionOf(AssetKind.Fume),
             AssetTemplate.DecisionBehaviorTree or AssetTemplate.DecisionUtility or AssetTemplate.DecisionGoap or AssetTemplate.DecisionHtn => assets.ExtensionOf(AssetKind.Decision),
             null => "",
             _ => assets.ExtensionOf(AssetKind.Script),
@@ -230,8 +237,11 @@ public sealed class ContentBrowser
         }
     }
 
-    /// <summary>Makes an asset from a template, or a folder for null, in the content browser's folder.</summary>
-    public async Task<bool> Create(AssetTemplate? template, string name)
+    /// <summary>
+    /// Makes an asset from a template, or a folder for null, in the content browser's folder. A fume's template takes the
+    /// value of its frames setting.
+    /// </summary>
+    public async Task<bool> Create(AssetTemplate? template, string name, string frames = "")
     {
         if (Folder is not { } folder)
         {
@@ -239,7 +249,7 @@ public sealed class ContentBrowser
         }
         if (template is { } t)
         {
-            var result = await Operate(new CreateAsset(t, folder.Root, folder.Path, name));
+            var result = await Operate(new CreateAsset(t, folder.Root, folder.Path, name, frames));
             if (result is { Guids: [var guid, ..] })
             {
                 Reveal(new ContentItem(guid, null));
@@ -261,7 +271,7 @@ public sealed class ContentBrowser
     /// shows nor opens it. Returns its GUID, or null when the daemon refuses, with the reason in <see cref="OperationFailed"/>.
     /// </summary>
     public async Task<string?> CreateIn(AssetTemplate template, ContentFolder folder, string name) =>
-        await Operate(new CreateAsset(template, folder.Root, folder.Path, name)) is { Guids: [var guid, ..] } ? guid : null;
+        await Operate(new CreateAsset(template, folder.Root, folder.Path, name, "")) is { Guids: [var guid, ..] } ? guid : null;
 
     public async Task<bool> Rename(ContentItem item, string name)
     {

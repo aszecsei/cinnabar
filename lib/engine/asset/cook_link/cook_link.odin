@@ -344,6 +344,8 @@ Asset_Template :: enum u8 {
 	Decision_Htn,
 	// A cutscene of 10 s at 30 frames a second, with no bindings and an empty camera cut track.
 	Cutscene,
+	// A fume that plays the OpenVDB frames that Create_Asset.frames names.
+	Fume,
 }
 
 // Makes an asset from a template in a folder, with a new .meta file. The result has its GUID.
@@ -353,6 +355,9 @@ Create_Asset :: struct {
 	// The folder's path in the root, or "" for the root.
 	folder:   string,
 	name:     string,
+	// For a fume, the value of its frames setting, such as `smoke/smoke_####.vdb 1 120`, which the editor finds from
+	// the files that the author picks. Other templates leave it empty.
+	frames:   string,
 }
 
 // Makes a folder. Its parent must exist.

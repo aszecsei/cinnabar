@@ -2,7 +2,7 @@
 
 A reference scene is a scene of the sample with a path traced image of the same view: Blender's Cycles, with the same geometry, materials, sun and camera. `tools/refdiff` compares the engine's image with it in linear light, so the global illumination can be tuned toward a known answer instead of toward what looks right (`samples/mygame/reference/`, `tools/refdiff`).
 
-**In this document:** [The reference room](#the-reference-room) · [The metal scene](#the-metal-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
+**In this document:** [The reference room](#the-reference-room) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
 
 ## The reference room
 
@@ -28,6 +28,26 @@ The Blender file's camera is a custom one with depth of field at f/2.8. The refe
 - **The volume** is the room's: a black `Environment` with no ambient light, `Manual` exposure of 2, and AgX.
 
 With the floor on the screen, as in a first framing from farther back, the rays from the wall took the floor's light from the lit scene, which is the copper as the camera sees it. The wall was then 2.1 to 2.6 stops brighter than Cycles, with Filter Glossy on, before the first version of #701's change, which lit the specular lobe as if diffuse, and after it alike, in one run at Ultra. So a reference that measures the hits' light keeps the surfaces whose light it measures off the screen ([#705](https://github.com/aszecsei/cinnabar/issues/705)).
+
+## The fumes scene
+
+`scenes/reference_fumes.scene`, from `samples/mygame/reference/fumes/reference.blend`, which `build_reference.py` there builds (`blender --background --factory-startup --python build_reference.py -- reference.blend <puff.grid>`). It shows how far the fumes' march, which scatters the light once, is from a path tracer, which scatters it many times ([#716](https://github.com/aszecsei/cinnabar/issues/716)). It is not a test that passes or fails.
+
+- **The volumes.** The sample's puff (`fumes/puff.fume`, a radius of 1.5 m, extinction 8, albedo 0.85 and anisotropy 0.3) at (-1.8, 1.6, 0.5) in the scene, and frame 90 of the smoke grenade as a still (`fumes/reference_cloud.fume`, extinction 8, albedo 0.8 and anisotropy 0.2) at (1.6, 0, 0). Cycles reads the cloud from the export itself, `fumes/smoke_grenade/smoke_grenade_0090.vdb`, with Blender's own axes, so a turn or a mirror of the cooker's axes would show. The puff has no file: `puff.grid` is its frame as the cooker makes it, which `cook fume-grid` writes, and the script writes it as `puff.vdb` with Blender's `openvdb` module, so Cycles renders the cooker's own noise. Cooked back from `puff.vdb` with `up = z`, the puff is the same to the last bit.
+- **The material.** Each volume scatters `albedo × extinction × density` and absorbs `(1 - albedo) × extinction × density` of the grid's `density`, with Henyey and Greenstein's g as its anisotropy, as the march does. Cycles takes 64 volume bounces, at a step of a quarter voxel.
+- **The floor** is 8 m square and 10 cm thick, its top at y = 0: the engine's 1 m box (`meshes/reference_fumes_floor.mesh`) scaled, with `reference_metal_wall`, 0.8 grey of roughness 0.5.
+- **The lights.** A sun of 1 W/m², with an angle of 0.526°, travels along (0.503, -0.704, 0.503) in the scene, so each volume's shadow falls on the floor behind it to the right. A `Point_Light` of intensity 2 W/sr and range 30 m is at (-0.6, 1.2, -1.2), between the camera and the puff. Blender's point light gives its power over the whole sphere, so its power is 4π × 2 W, with no radius and no soft falloff.
+- **The camera** is at (0, 1.4, -7.5) and looks at (0, 1.2, 0), with a lens of 35 mm on a sensor 36 mm wide, a `vertical_fov` of 0.5632 radians.
+- **The volume** is the room's: a black `Environment` with no ambient light, `Manual` exposure of 2, and AgX.
+
+`just reference fumes High` at 1280 × 720 on an RTX 5090, the mean of 8 screenshots, by the regions of `refdiff`'s 8 × 4 grid:
+
+| | Mean | Puff (row 2, columns 2 to 4) | Cloud (row 2, columns 6 and 7, and row 3, column 6) | Floor (row 4) |
+|---|--:|--:|--:|--:|
+| Against Cycles, 64 volume bounces | -0.12 stops | -1.68 to -1.88 | -1.34, -1.51 and -1.61 | -0.03 to +0.21 |
+| Against Cycles, no volume bounces, its cloud moved by the cook's half voxel | +0.17 stops | +0.17 to +0.20 | +0.03, -0.07 and +0.22 | +0.13 to +0.21 |
+
+Against Cycles with no volume bounces, which scatters the light once in the volumes as the march does, every region is within 0.26 stops, and the pixels' p90 is 0.30 stops. So the units of the density, the extinction and the lights agree, and the volumes' 1.3 to 1.9 stops against the full render are the light that scatters more than once, which the march leaves out ([#728](https://github.com/aszecsei/cinnabar/issues/728)). That control moves Cycles' cloud by half a voxel along each of Blender's axes, -2.3 cm, as the cook moves it (see [Content: OpenVDB](../content/kinds/fumes.md#openvdb)): without the move, the faint top of the cloud, at a luminance of 0.0006, is 0.61 stops darker, and the rest the same. The volumes' shapes and the shadows that they cast are in the same places in both images. The control's images are not kept: the `.blend` with `scene.cycles.volume_bounces = 0`, and the cloud moved, renders them.
 
 ## Comparing
 
@@ -73,6 +93,8 @@ It changes the scene in memory only, and does not save the `.blend`.
 - **The mesh** is `reference_room.gltf` and its `.bin`, the room's object (`Cube.001`) alone, with +Y up. The room's copy in `models/` then had its mesh and materials renamed `Room`, `Wall` and `Blue` by hand, which name its slots.
 - **The arguments** after the output folder are the samples, 4096 by default, the object to export, `Cube.001` by default, and the glTF's name, `reference_room` by default. The metal scene's are `4096 Metal_Scene reference_metal`.
 - **`--factory-startup`** keeps Blender's add-ons out, which can fail to load in the background.
+
+The fumes scene's `build_reference.py` writes its volumes and the `.blend`, and `room/render_reference.py` renders it with `Floor` as its object, whose glTF the scene does not use: it places the engine's 1 m box (`meshes/reference_fumes_floor.mesh`).
 
 A new reference is a folder of its own with these files, a model, materials and a scene made as the room's are, and `just reference <name>`.
 

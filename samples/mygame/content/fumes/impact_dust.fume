@@ -1,0 +1,5 @@
+fume 1
+# A burst of dust from an impact, made in Blender (Mantaflow), which ends empty.
+frames = impact_dust/impact_dust_####.vdb 1 48
+up = z
+end = clear

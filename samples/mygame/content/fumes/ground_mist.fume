@@ -1,0 +1,5 @@
+fume 1
+# A flat mist over the ground, 7.8 m across and 0.8 m high, made in Blender (Mantaflow).
+frames = ground_mist.vdb
+up = z
+albedo = 0.9

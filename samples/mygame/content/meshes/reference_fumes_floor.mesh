@@ -1,0 +1,33 @@
+mesh 1
+v 0 0 0
+v 1 0 0
+v 1 0 1
+v 0 0 1
+v 0 1 0
+v 1 1 0
+v 1 1 1
+v 0 1 1
+f 0 0 1 2 3
+map 1 0 0 0 0 -1 1 1 0 0 0
+f 0 4 7 6 5
+map 1 0 0 0 0 -1 1 1 0 0 0
+f 0 0 4 5 1
+map 1 0 0 0 -1 0 1 1 0 0 0
+f 0 2 6 7 3
+map 1 0 0 0 -1 0 1 1 0 0 0
+f 0 3 7 4 0
+map 0 0 1 0 -1 0 1 1 0 0 0
+f 0 1 5 6 2
+map 0 0 1 0 -1 0 1 1 0 0 0
+e 0 1 sharp
+e 1 2 sharp
+e 2 3 sharp
+e 3 0 sharp
+e 4 5 sharp
+e 5 6 sharp
+e 6 7 sharp
+e 7 4 sharp
+e 0 4 sharp
+e 1 5 sharp
+e 2 6 sharp
+e 3 7 sharp
