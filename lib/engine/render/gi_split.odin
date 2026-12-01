@@ -871,16 +871,19 @@ add_gi_split_passes :: proc(f: ^Frame) -> bool {
 	declare_translucency_reads(f, p)
 	write(g, p, sf.hits)
 	write(g, p, sf.transmit)
-	shaded := add_hit_shading(
-		f,
-		reservation,
-		{hits = sf.hits, surfaces = sf.surfaces, count = ray_count, transmit = sf.transmit},
-		.Compute,
-	)
 	// The split's rays repeat every SPLIT_RAY_CYCLE frames, so the lights that their hits pick repeat with them, and a
 	// still view's probes settle on fixed choices.
 	inputs := new_clone(pf.hit_light, f.renderer.platform.frame_allocator)
 	inputs.seed = s.frame % SPLIT_RAY_CYCLE
+	batch := Hit_Batch {
+		hits     = sf.hits,
+		surfaces = sf.surfaces,
+		count    = ray_count,
+		transmit = sf.transmit,
+	}
+	add_cache_lookup(f, inputs, reservation, batch, sf.rays, "gi split")
+	shaded := add_hit_shading(f, reservation, batch, .Compute)
+	add_cache_capture(f, inputs, reservation, shaded, "gi split")
 	add_hit_light_passes(f, inputs, "gi split", shaded, sf.rays)
 	p = add_compute_pass(
 		g,

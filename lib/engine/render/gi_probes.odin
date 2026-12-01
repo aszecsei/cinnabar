@@ -217,7 +217,8 @@ Gi_Probe_Frame :: struct {
 // Hit_Light_Inputs are what lights a batch of hits beside the frame constants (see add_hit_light_passes): the probe grid,
 // whose probes' light the hits take, with its textures and states, which are 0 for a grid of no levels; the frame's
 // light grid, whose punctual lights the hits pick from after every directional light, the lights that each hit weighs
-// before it picks one, and the seed of its choices; and a lit scene of last frame, for the hits that the screen shows.
+// before it picks one, and the seed of its choices; a lit scene of last frame, for the hits that the screen shows; and
+// the frame's radiance cache, whose cells light the hits that read them before hit shading, or nil (see gi_cache.odin).
 @(private)
 Hit_Light_Inputs :: struct {
 	grid:           gpu.Upload,
@@ -230,6 +231,7 @@ Hit_Light_Inputs :: struct {
 	seed:           u32,
 	emitters:       ^Gi_Emitter_Frame,
 	lit:            History,
+	cache:          ^Gi_Cache_Frame,
 }
 
 gi_probes_init :: proc(p: ^Gi_Probes) {
@@ -629,6 +631,7 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 		seed           = p.frame,
 		emitters       = f.emitters,
 		lit            = lit,
+		cache          = begin_gi_cache(f, settings.level),
 	}
 	ray_count := u32(len(pf.jobs)) * params.rays
 
@@ -667,12 +670,15 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 	declare_translucency_reads(f, pass)
 	write(g, pass, pf.hits)
 	write(g, pass, pf.transmit)
-	shaded := add_hit_shading(
-		f,
-		reservation,
-		{hits = pf.hits, surfaces = pf.surfaces, count = ray_count, transmit = pf.transmit},
-		.Compute,
-	)
+	batch := Hit_Batch {
+		hits     = pf.hits,
+		surfaces = pf.surfaces,
+		count    = ray_count,
+		transmit = pf.transmit,
+	}
+	add_cache_lookup(f, &pf.hit_light, reservation, batch, pf.rays, "gi probe")
+	shaded := add_hit_shading(f, reservation, batch, .Compute)
+	add_cache_capture(f, &pf.hit_light, reservation, shaded, "gi probe")
 	add_hit_light_passes(f, &pf.hit_light, "gi probe", shaded, pf.rays)
 	pass = add_compute_pass(
 		g,
@@ -692,14 +698,17 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 	write(g, pass, pf.irradiance)
 	write(g, pass, pf.irradiance_hit)
 	write(g, pass, pf.states)
+	// The cache's cells are lit with the probes' newest hit irradiance, before the other clients read them.
+	add_cache_refresh(f, &pf.hit_light)
 	return pf
 }
 
 // add_hit_light_passes lights a batch of hits after its hit shading, into a float4 for each ray in rays: the hits'
 // light (gi_probe_light.hlsl), then, with a lit scene of last frame, the light there of the hits that the screen shows
 // and whose specular albedo is less than their diffuse albedo (gi_probe_screen.hlsl), in a pass of its own. The world
-// probes' rays, the split cascades' and the traced reflections' take their light so. It takes the batch that
-// add_hit_shading shaded this frame, so it never reads old surfaces.
+// probes' rays, the split cascades' and the traced reflections' take their light so, and the radiance cache's cells. It
+// takes the batch that add_hit_shading shaded this frame, or the cache's refresh built, so it never reads old surfaces.
+// Both passes skip a hit that the cache resolved, which has its light already.
 @(private)
 add_hit_light_passes :: proc(
 	f: ^Frame,
@@ -781,8 +790,9 @@ hit_emitters :: proc(inputs: ^Hit_Light_Inputs) -> bool {
 }
 
 // hit_light_inputs are what lights a client's hits other than the probes' own: the frame's world probes where they run,
-// and otherwise a grid of no levels, whose hits take the ambient light; the frame's light grid, with the lights that
-// each hit weighs and the seed of its choices; and a lit scene of last frame. ok is false when an upload fails.
+// with their radiance cache, and otherwise a grid of no levels, whose hits take the ambient light, and no cache; the
+// frame's light grid, with the lights that each hit weighs and the seed of its choices; and a lit scene of last frame.
+// ok is false when an upload fails.
 @(private)
 hit_light_inputs :: proc(
 	f: ^Frame,
@@ -806,6 +816,7 @@ hit_light_inputs :: proc(
 		pf := f.gi.probes
 		inputs.grid, inputs.radiance, inputs.irradiance, inputs.irradiance_hit, inputs.states =
 			pf.upload, pf.radiance, pf.irradiance, pf.irradiance_hit, pf.states
+		inputs.cache = pf.hit_light.cache
 		return inputs, true
 	}
 	inputs.grid = platform.gpu_upload(size_of(Probe_Grid), 16) or_return

@@ -508,16 +508,18 @@ add_gi_restir_passes :: proc(f: ^Frame) -> bool {
 
 	add_restir_guide(rf, guide_upload, run_restir_pass, restir_step(rf, .Guide))
 	add_restir_trace(rf)
-	shaded := add_hit_shading(
-		f,
-		reservation,
-		{hits = rf.hits, surfaces = rf.surfaces, count = ray_count, transmit = rf.transmit},
-		.Compute,
-		"gi restir",
-	)
 	// Each frame's choices of lights are new, so the reservoirs gather many of them.
 	inputs := new_clone(pf.hit_light, platform.frame_allocator)
 	inputs.seed = s.frame
+	batch := Hit_Batch {
+		hits     = rf.hits,
+		surfaces = rf.surfaces,
+		count    = ray_count,
+		transmit = rf.transmit,
+	}
+	add_cache_lookup(f, inputs, reservation, batch, rf.rays, "gi restir")
+	shaded := add_hit_shading(f, reservation, batch, .Compute, "gi restir")
+	add_cache_capture(f, inputs, reservation, shaded, "gi restir")
 	add_hit_light_passes(f, inputs, "gi restir", shaded, rf.rays)
 
 	p := add_compute_pass(

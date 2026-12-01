@@ -5,7 +5,8 @@
 //   it in its bin.
 //   Offsets: one thread gives each bin its first ray in the order and its dispatch's arguments.
 //   Scatter: a thread for each ray writes it into its bin's range of the order.
-// Each bin's material then evaluates its rays with one indirect dispatch (see material_hit.hlsli).
+// Each bin's material then evaluates its rays with one indirect dispatch (see material_hit.hlsli). A miss, and a hit that
+// the radiance cache resolved, which needs no surface, are in no bin.
 #include "ray_scene.hlsli"
 
 // Matches Hit_Bin_Constants in lib/engine/render/ray_scene.odin. The hit table is in the upload ring, at these offsets
@@ -62,7 +63,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	}
 	RWByteAddressBuffer hits = cn_rw_buffer(constants.hits);
 	Hit_Record hit = hits.Load<Hit_Record>(ray * sizeof(Hit_Record));
-	if (hit_missed(hit)) {
+	if (hit_missed(hit) || hit_resolved(hit)) {
 		return;
 	}
 	if (constants.phase == PHASE_COUNT) {

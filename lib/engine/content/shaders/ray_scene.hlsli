@@ -29,7 +29,9 @@ static const uint HIT_SLOT_MASK = HIT_FRONT - 1;
 // Matches Hit_Record in lib/engine/render/ray_scene.odin: one ray's hit. barycentrics are the hit's second and third
 // corners' weights as unorm16, and direction the ray's, folded into the octahedron as snorm16. cone_width is how wide
 // the ray's cone is at the hit, which picks the textures' levels; 0 samples their finest. The binning writes bin and
-// entry, the hit's submesh in the frame's Hit_Submesh records.
+// entry, the hit's submesh in the frame's Hit_Submesh records, except for a hit that is resolved already: one whose
+// light the radiance cache gave before hit shading (see gi_cache.hlsl), whose bin is HIT_BIN_RESOLVED. The binning, hit
+// shading and the hits' light passes skip it.
 struct Hit_Record {
 	uint instance;
 	uint primitive;
@@ -40,6 +42,8 @@ struct Hit_Record {
 	uint bin;
 	uint entry;
 };
+
+static const uint HIT_BIN_RESOLVED = ~0u;
 
 // Hit_Surface's flags, in the high byte of albedo. A fallback surface's material was not evaluated: a translucent one,
 // outside the GI's emitters' batch, or one whose hit pipeline is not ready. A cutout is a masked material's hole, which rays do not pass through. A
@@ -173,6 +177,10 @@ bool hit_missed(Hit_Record hit) {
 	return hit.instance == HIT_MISS;
 }
 
+bool hit_resolved(Hit_Record hit) {
+	return hit.bin == HIT_BIN_RESOLVED;
+}
+
 void store_hit(uint hits, uint ray, Hit_Record hit) {
 	cn_rw_buffer(hits).Store<Hit_Record>(ray * sizeof(Hit_Record), hit);
 }
@@ -226,6 +234,16 @@ float3 hit_specular(Hit_Surface s) {
 
 float hit_roughness(Hit_Surface s) {
 	return float(s.specular_roughness >> 24) / 255.0;
+}
+
+// hit_environment is Karis's analytic fit of the environment BRDF at a roughness and an n·v, with the constants of the
+// Lit model's shade_indirect (lit.hlsli), which gives a hit its specular albedo: the scale of F0 and the bias.
+float2 hit_environment(float roughness, float n_v) {
+	const float4 c0 = float4(-1, -0.0275, -0.572, 0.022);
+	const float4 c1 = float4(1, 0.0425, 1.04, -0.04);
+	float4 r = roughness * c0 + c1;
+	float a004 = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
+	return float2(-1.04, 1.04) * a004 + r.zw;
 }
 
 // pack_hit_surface gives a surface as hit shading writes it.
