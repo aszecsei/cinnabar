@@ -1,0 +1,5 @@
+fume 1
+# A smoke grenade's cloud, growing to about 3 m, made in Blender (Mantaflow).
+frames = smoke_grenade/smoke_grenade_####.vdb 1 150
+up = z
+end = hold

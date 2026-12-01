@@ -14,7 +14,7 @@ albedo = 0.85 0.85 0.85
 anisotropy = 0.3
 ```
 
-**In this document:** [The text](#the-text) · [The puff](#the-puff) · [The blob](#the-blob) · [The cook](#the-cook) · [How much memory](#how-much-memory) · [Where it differs from Smolder](#where-it-differs-from-smolder)
+**In this document:** [The text](#the-text) · [OpenVDB](#openvdb) · [New Fume](#new-fume) · [The puff](#the-puff) · [The blob](#the-blob) · [The cook](#the-cook) · [How much memory](#how-much-memory) · [Where it differs from Smolder](#where-it-differs-from-smolder)
 
 ## The text
 
@@ -25,14 +25,14 @@ anisotropy = 0.3
 
 | Setting | Values | Default |
 |---|---|---|
-| `frames` | A path beside the file, with a run of `#` for the digits of the frame's number, then the first and the last number: `frames = smoke/smoke_####.vdb 1 120` names `smoke/smoke_0001.vdb` to `smoke/smoke_0120.vdb`. A path without `#` is one still frame, with no numbers. At most 10,000 frames. The cooker does not read OpenVDB files yet, so a fume with `frames` is a problem on its line. | none |
+| `frames` | A path beside the file, with a run of `#` for the digits of the frame's number, then the first and the last number: `frames = smoke/smoke_####.vdb 1 120` names `smoke/smoke_0001.vdb` to `smoke/smoke_0120.vdb`. A path without `#` is one still frame, with no numbers. At most 10,000 frames. The cooker reads them with OpenVDB (see [OpenVDB](#openvdb)). | none |
 | `source` | `puff <radius> <seed>`: a ball of noise that the cooker makes, in place of `frames` (see [The puff](#the-puff)). | none |
-| `grid` | The name of the frames' float grid. | `density` |
+| `grid` | The name of the frames' float grid: a float, half or double grid. | `density` |
 | `rate` | Frames a second, above 0. | 30 |
 | `end` | What the sequence shows after its last frame: `loop` to the first; `hold` the last; or `clear`, nothing, for a burst such as an explosion. | `loop` |
 | `scale` | Meters for each unit of the frames' files, above 0. | 1 |
 | `up` | The frames' up axis, `y` or `z`. | `y` |
-| `voxel` | The size of a voxel in meters. 0 keeps the source's. | 0 |
+| `voxel` | The size of a voxel in meters, which OpenVDB resamples the frames to. 0 keeps the source's. | 0 |
 | `threshold` | A density below this share of the sequence's largest is empty. From 0 to below 1. | 0.004 |
 | `mips` | 1, or 2 for a copy at half the resolution as well. | 2 |
 | `extinction` | The optical depth of a meter at a density of 1. | 8 |
@@ -46,15 +46,78 @@ anisotropy = 0.3
   - a line without `=`, an unknown setting, or a setting given twice;
   - a value that is not one that the setting takes, or that is out of its range;
   - both `frames` and `source`, which names the second; or neither, which names line 1;
-  - a `frames` path with two runs of `#`, numbers without `#` or `#` without numbers, a first number below 0 or after the last, more than 10,000 frames, or a last number with more digits than its `#`s.
+  - a `frames` path with two runs of `#`, numbers without `#` or `#` without numbers, a first number below 0 or after the last, more than 10,000 frames, or a last number with more digits than its `#`s;
+  - a frame's file that is not there, that is not an OpenVDB file, or that is a Git LFS pointer, on the `frames` line, which names the file;
+  - a file with no float grid of the `grid` name, on the `grid` line, or on the `frames` line when the text does not set `grid`;
+  - a frame over 512 voxels across at the voxel, and, with `voxel` at 0, a first frame whose voxels are not cubes or whose map is not linear, on the `frames` line;
+  - `frames` in a cooker built without OpenVDB, on its line.
 
   A fume with a problem keeps its old blob, so the running game keeps the last good version.
-- **The cache key** covers the cooker version, the layout, the source path, the source and the GUID.
-- **The editor** opens a fume in the script editor. It is among the effects in the content browser.
+- **The cache key** covers the cooker version, the layout, the source path, the source and the GUID, and for frames OpenVDB's version and every frame file's bytes.
+- **The editor** opens a fume in the script editor. It is among the effects in the content browser. **New Fume** makes one from OpenVDB files (see [New Fume](#new-fume)).
+
+## OpenVDB
+
+The cooker reads `frames` with OpenVDB 14's core library, through `tools/cook/vdb`, a small C interface (`cn_vdb.h`) that `tools/cook/vdb.odin` binds. The runtime never reads a `.vdb` file.
+
+```
+fume 1
+frames = smoke/smoke_####.vdb 1 120
+grid = density
+up = z          # Blender's exports; Houdini's and EmberGen's are y
+end = loop
+```
+
+- **The read.** For each frame, the cooker opens the file, takes the float grid named `grid`, and reads the box of its active voxels as floats. A half or a double grid reads as floats. A vector grid, such as `velocity`, is not a float grid. The file can hold other grids: Blender writes `density`, `flame`, `shadow`, `temperature` and `velocity` in each frame, and `shadow` is -1 everywhere, so the cooker takes a grid by its name, never by its size. Blosc and zip files read alike.
+- **The lattice.** A file's voxel `i` is at its map's translation plus `i` voxels. When the map is linear, with cubic voxels along the axes, and its voxel times `scale` is the cook's voxel, the file's voxel `i` is the fume's lattice point `i` plus the translation in whole voxels, rounded. So a frame cooks with the file's samples as they are, and the whole volume moves by under half a voxel, by the same for every frame on one lattice. Otherwise OpenVDB resamples the grid with a box filter onto cubic voxels of the cook's size, whose lattice starts at the file's origin: when `voxel` is set, when the map is rotated or its voxels are not cubes, and for the copy at half the resolution, as the talk's packer does.
+- **The voxel.** With `voxel` at 0, mip 0's voxel is the first frame's voxel times `scale`. A first frame whose map is not linear, or whose voxels are not cubes, is then a problem: set `voxel`.
+- **The axes** are a stage's (see [Stages](stages.md#stages)): a Y-up file's x mirrors, as glTF's axes do, and a Z-up file's (x, y, z) is the fume's (-x, z, -y). Each lattice point goes to a lattice point, so no sample moves between them.
+- **Errors.** `cn_vdb.cpp` catches OpenVDB's exceptions and gives each as the handle's error. It finds a file that is not there, and one that does not start with OpenVDB's magic number, before OpenVDB opens it: the cooker's test runner stops a test at any C++ exception, a caught one too.
+- **`cook fume-grid <fume> <out> [frame]`** writes a frame's grid at mip 0 as the cook reads it, on the engine's axes, for a path tracer's scene (see [Reference scenes](../../rendering/reference-scenes.md#the-fumes-scene)).
+
+### The build
+
+- **The submodules.** OpenVDB (`vendor/openvdb`, v14.0.0) and oneTBB (`vendor/tbb`, v2022.3.0) are under Apache-2.0, and zlib (`vendor/zlib`, v1.3.1) under the zlib license. None needs an opt-in, as NRD's license does. OpenVDB has Blosc, LZ4 and its half float inside it. It needs TBB, and zlib for the files that Houdini and Blender write with zip. `just update-openvdb <tag>` moves its pin.
+- **`just openvdb`** builds `tools/cook/vdb/CMakeLists.txt` into `build/obj/openvdb`, with the static CRT that Odin links. OpenVDB's CMake project reads `CMAKE_SOURCE_DIR` as its own, so oneTBB and OpenVDB are external projects, each installed into `build/obj/openvdb/prefix` before the next one configures. zlib is compiled from its sources, since its own CMake project renames `zconf.h` in the submodule. OpenVDB is built static, its core only, without Zstd. `cn_vdb.lib` is in `build/obj/openvdb/out`. A clean build takes about two minutes.
+- **`cook` and `test` depend on it**, and pass `-define:OPENVDB_VERSION=<tag>`, which goes into the key of a fume with frames. Only the cooker links OpenVDB. The SDK copies the three licenses into `licenses/`.
+- **A cooker built without it.** Without `vendor/openvdb` checked out, `just openvdb` builds nothing and the define is left out, so `OPENVDB_VERSION` is `""`. That cooker cooks a `source`, and `frames` is a problem on its line.
+
+### Watching the frames
+
+A frame's file is not an asset: it has no GUID and no `.meta` file, as a shader's include has none, and the saved index keeps no source for it. A fume names each of its frames' files as an input, with its size and time, as a model names its buffers. So the daemon, which watches the content roots, puts a fume in its pass when one of its frames changes, and a new export from EmberGen cooks again. A changed `.vdb` file does not make the pass look at the shaders and materials, as another file that is not an asset does (`is_frame_file` in `tools/cook/scan.odin`). A frame outside the content roots is not watched, and only a pass over everything looks at it again.
+
+### Git LFS
+
+The sample's frames are in Git LFS (`.gitattributes`), as its fumes' frames are about 100 MB. `just install` fetches them. A frame that LFS has not fetched is a small text file, which is a problem on the `frames` line that says to run `git lfs pull`. The cooker's fixtures in `tools/cook/testdata/fumes` are small, and its tests load them at compile time, so they stay in Git.
+
+### The sample's frames
+
+`samples/mygame/content/fumes` has frames made in Blender 5.3 with Mantaflow, which stand in for EmberGen's and Houdini's: `impact_dust` (48 frames, `end = clear`), `smoke_grenade` (150, `hold`), `chimney_plume` and `vent_steam` (120 each, `loop`, `vent_steam` resampled from 1.4 cm to 3 cm), `campfire` (60, with flame, temperature and velocity grids beside its density), and the stills `dust_shaft`, `ground_mist` and `corridor_smoke`. The exports are in meters, Z up and in the world's space, pruned at 0.001, with Blosc. `tools/cook/testdata/fumes/blender_raw.vdb` is a frame of Blender's own cache, with five grids, zip, and a map of the voxel size alone.
+
+| Fume | Frames | Voxel | Files | Cooked, with its copy |
+|---|--:|--:|--:|--:|
+| `impact_dust` | 48 | 3.1 cm | 0.7 MB | 166 KB |
+| `smoke_grenade` | 150 | 4.7 cm | 11 MB | 4.6 MB |
+| `chimney_plume` | 120 | 5.5 cm | 11 MB | 3.9 MB |
+| `vent_steam` | 120 | 3 cm | 26 MB | 1.1 MB |
+| `campfire` | 60 | 3.1 cm | 56 MB | 4.7 MB |
+| `dust_shaft` | 1 | 4.2 cm | 1.5 MB | 474 KB |
+| `ground_mist` | 1 | 6.3 cm | 0.5 MB | 236 KB |
+| `corridor_smoke` | 1 | 6.3 cm | 0.2 MB | 81 KB |
+
+A second `just fumes` finds them current in 0.25 s, without opening a file.
+
+## New Fume
+
+**New Fume**, in the Environment tab's New Asset group and the content browser's New menu, makes a fume from OpenVDB files. The files are not assets, so the content browser does not show them, and New Fume opens a file picker in its folder instead.
+
+- **The pattern.** The picked files are in the content browser's folder or under it, all in one folder, and differ only in their last run of digits, of one width, from the first number to the last with none missing. `smoke/smoke_0001.vdb` to `smoke/smoke_0120.vdb` give `frames = smoke/smoke_####.vdb 1 120`. One file is a still. Files of other names or in other folders, numbers of different widths and a missing frame are each an error that says which (`FumeFrames` in `Cinnabar.Editor.Content`).
+- **The name** starts as the files' name without the number, such as `smoke`.
+- **The text** is the `Fume` template of `Create_Asset`, with the frames, `grid = density`, `rate = 30`, `end = loop` and `up = y`, and a comment that Blender's exports need `up = z`.
 
 ## The puff
 
-`source = puff <radius> <seed>` is a fume that the cooker makes, with no files. It is one frame: a ball of the radius, in meters, filled with four octaves of value noise from the seed, which falls off to 0 toward the ball's edge. The engine's default fume (`lib/engine/content/fumes/default.fume`), the tests and every phase before the cooker reads OpenVDB use it.
+`source = puff <radius> <seed>` is a fume that the cooker makes, with no files. It is one frame: a ball of the radius, in meters, filled with four octaves of value noise from the seed, which falls off to 0 toward the ball's edge. The engine's default fume (`lib/engine/content/fumes/default.fume`) and the tests use it, as can a cooker built without OpenVDB.
 
 - **The voxel** is the radius over 32 when `voxel` is 0, so the ball is 65 voxels across.
 - **The noise is a function of the place in meters**, not of the voxel. So the copy at half the resolution samples the same puff at every other point of the first, and holds no density above the first's largest.
@@ -98,12 +161,12 @@ Decompressed, a frame's block is its groups, its bricks, their ranges and its oc
 ## The cook
 
 1. **The text.** The cooker parses it and reports its problems.
-2. **The source.** A puff fills its ball with noise (see [The puff](#the-puff)).
+2. **The source.** A puff fills its ball with noise (see [The puff](#the-puff)). A frame is read from its file, on the engine's axes (see [OpenVDB](#openvdb)). The key of a fume with frames comes from the files' bytes first, so a current fume opens none of them.
 3. **The largest density.** One job for each frame finds its largest density. The sequence's is their largest.
 4. **The threshold.** Each sample below `threshold` of the largest is 0.
 5. **Bricks.** The grid covers the groups of the bricks that hold a sample above 0. A sample on a brick's face is in both bricks that share it. Each brick with a sample above 0 is kept, with its range and codes. An empty brick beside a kept one has only samples of 0, so the kept brick's border is 0 as well, and the lookup is the same from both sides.
 6. **Occlusion.** For each block, 64 rays start at uniform random points in the block, go in uniform random directions, and step a voxel at a time to the edge of the frame's grid (Smolder, p. 60). The randomness comes from the frame and the mip, so a cook gives the same blob.
-7. **The half-resolution copy.** With `mips = 2`, each frame cooks again at twice the voxel size. A puff is made again at that size.
+7. **The half-resolution copy.** With `mips = 2`, each frame cooks again at twice the voxel size. A puff is made again at that size, and OpenVDB resamples a frame's file to it.
 8. **The blob.** Each frame of each mip is one LZ4 block.
 
 - **Jobs.** Each frame of each mip cooks as a job on `parallel_for`, the full resolution first, as the loose textures do, with its cap on threads by memory. Each job counts itself done for the progress, and keeps its block on the heap until the fume's blob is written.

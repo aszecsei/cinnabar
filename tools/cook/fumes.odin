@@ -4,6 +4,9 @@ import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:math"
+import "core:mem"
+import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -16,7 +19,19 @@ import "cinnabar:engine/random"
 // makes, with how they play and look (see docs/content/kinds/fumes.md#fumes). The cooker cuts each frame into sparse
 // bricks of 4-bit density, bakes its occlusion, makes a copy at half the resolution, and writes a Fume blob with an LZ4
 // block for each frame of each mip.
-FUME_COOK_VERSION :: "fumes 1"
+FUME_COOK_VERSION :: "fumes 2"
+
+// FUME_TEMPLATE is the text of a new fume, with %s for its frames, which New Fume finds from the files that the author
+// picks (see docs/content/kinds/fumes.md#new-fume).
+FUME_TEMPLATE :: `fume 1
+# OpenVDB frames, how they play and how they look (see docs/content/kinds/fumes.md).
+frames = %s
+grid = density
+rate = 30
+end = loop
+# Houdini and EmberGen export Y up. Blender exports Z up: set up = z for its files.
+up = y
+`
 
 // A puff's voxel, when its fume sets none, is its radius over this.
 PUFF_VOXELS_PER_RADIUS :: 32
@@ -66,8 +81,9 @@ Fume_Text :: struct {
 	source:      Fume_Source,
 	// The line that gave the source, which a problem with it names.
 	source_line: int,
-	// The name of the float grid that the frames' files hold.
+	// The name of the float grid that the frames' files hold, and the line that set it, or 0.
 	grid:        string,
+	grid_line:   int,
 	rate:        f32,
 	end:         format.Fume_End,
 	// Meters for each unit of the files, and their up axis.
@@ -138,14 +154,51 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 			continue
 		}
 		key := text_key(c, a^)
+		// The frames' files go into the key, and become the asset's inputs, which a daemon's pass looks at, before any
+		// is opened: a fume that is current opens none.
+		frame_paths: []string
+		if frames, is_frames := text.source.(Fume_Frames); is_frames {
+			frame_paths = fume_frame_files(a.path, frames)
+			frames_ok: bool
+			key, frames_ok = fume_frames_key(key, a, frame_paths, text.source_line, &pass.problems)
+			if !frames_ok {
+				settle(pass, i, .Failed)
+				ok = false
+				continue
+			}
+		}
 		output := fmt.tprintf("%s/%s.blob", out_dir, guid_text(a.meta.guid))
 		if cooked_key(output, .Fume, c.layout) == key && !pass.force[a.meta.guid] {
 			settle(pass, i, .Current)
 			continue
 		}
+		if len(frame_paths) > 0 {
+			problem: Maybe(Vdb_Problem)
+			voxel, problem = vdb_frame_voxel(frame_paths[0], text)
+			if p, failed := problem.?; failed {
+				report_error(
+					&pass.problems,
+					a.path,
+					fume_problem_line(text, p),
+					0,
+					"%s",
+					p.message,
+				)
+				settle(pass, i, .Failed)
+				ok = false
+				continue
+			}
+		}
 		append(
 			&work.cooks,
-			Fume_Cook{asset = i, text = text, key = key, output = output, voxel = voxel},
+			Fume_Cook {
+				asset = i,
+				text = text,
+				key = key,
+				output = output,
+				voxel = voxel,
+				frame_paths = frame_paths,
+			},
 		)
 	}
 	if len(work.cooks) == 0 {
@@ -178,11 +231,20 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 	for job in measures {
 		cook := &work.cooks[job.cook]
 		cook.density_max = max(cook.density_max, job.largest)
+		fume_job_failed(pass, cook, job)
 	}
 	work.jobs = encodes[:]
 	parallel_for(len(work.jobs), &work, fume_encode_job)
+	for job in encodes {
+		fume_job_failed(pass, &work.cooks[job.cook], job)
+	}
 
 	for &cook, i in work.cooks {
+		if cook.failed {
+			settle(pass, cook.asset, .Failed)
+			ok = false
+			continue
+		}
 		frame_count := fume_frame_count(cook.text)
 		entries := make(
 			[]format.Fume_Frame_Entry,
@@ -246,10 +308,15 @@ Fume_Cook :: struct {
 	output:      string,
 	voxel:       f32,
 	density_max: f32,
+	// The path of each frame's file, for frames.
+	frame_paths: []string,
+	// Whether a job found a problem with a frame's file, which the encodes then skip.
+	failed:      bool,
 }
 
 // Fume_Job is one frame of one mip of a fume. An encode keeps its block on the heap, as parallel_for frees each call's
-// temp allocator, until the pass has written the fume's blob and frees it.
+// temp allocator, until the pass has written the fume's blob and frees it. A problem with the frame's file is on the
+// heap too.
 @(private = "file")
 Fume_Job :: struct {
 	cook:    int,
@@ -258,6 +325,78 @@ Fume_Job :: struct {
 	largest: f32,
 	entry:   format.Fume_Frame_Entry,
 	ok:      bool,
+	problem: Maybe(Vdb_Problem),
+}
+
+// fume_job_failed reports the problem that a job found with its frame's file, the first of a fume's only, as one
+// broken export is likely to break each of its frames alike.
+@(private = "file")
+fume_job_failed :: proc(pass: ^Pass, cook: ^Fume_Cook, job: Fume_Job) {
+	p, failed := job.problem.?
+	if !failed {
+		return
+	}
+	if !cook.failed {
+		a := pass.assets[cook.asset]
+		report_error(&pass.problems, a.path, fume_problem_line(cook.text, p), 0, "%s", p.message)
+	}
+	cook.failed = true
+	delete(p.message, runtime.heap_allocator())
+}
+
+// fume_problem_line is the line that a problem with a frame's file names: the grid's for a grid that the file lacks,
+// when the text sets it, and the frames' otherwise.
+fume_problem_line :: proc(text: Fume_Text, p: Vdb_Problem) -> int {
+	return p.no_grid && text.grid_line > 0 ? text.grid_line : text.source_line
+}
+
+// fume_frame_files is the path of each of a fume's frames' files, beside the fume's.
+fume_frame_files :: proc(fume_path: string, frames: Fume_Frames) -> []string {
+	paths := fume_frame_paths(frames, context.temp_allocator)
+	for &p in paths {
+		p = fmt.tprintf("%s/%s", filepath.dir(fume_path), p)
+	}
+	return paths
+}
+
+// fume_frames_key adds OpenVDB's version and each frame file's bytes to a fume's key, and makes each file one of the
+// asset's inputs. A file that cannot be read, or that is a Git LFS pointer, is a problem on the frames' line.
+fume_frames_key :: proc(
+	text_key: u64,
+	a: ^Asset_Source,
+	paths: []string,
+	line: int,
+	problems: ^Problems,
+) -> (
+	u64,
+	bool,
+) {
+	key := hash.fnv64a(transmute([]byte)fmt.tprintf("openvdb %s\x00", OPENVDB_VERSION), text_key)
+	clear(&a.inputs)
+	for path in paths {
+		if size, modified, stamped := file_stamp(path); stamped {
+			append(&a.inputs, Input_Stamp{path, size, modified})
+		}
+		bytes, err := os.read_entire_file(path, context.allocator)
+		defer delete(bytes)
+		if err != nil {
+			report_error(problems, a.path, line, 0, "cannot read the frame %s: %v", path, err)
+			return key, false
+		}
+		if strings.has_prefix(string(bytes), LFS_POINTER) {
+			report_error(
+				problems,
+				a.path,
+				line,
+				0,
+				"the frame %s is a Git LFS pointer, not its file: run `git lfs pull`",
+				path,
+			)
+			return key, false
+		}
+		key = hash.fnv64a(bytes, key)
+	}
+	return key, true
 }
 
 // Fume_Work is the jobs of one of parallel_for's calls. They change only their own jobs and the pass's progress.
@@ -274,7 +413,8 @@ fume_measure_job :: proc(data: rawptr, index: int) {
 	job := &w.jobs[index]
 	defer step_advance(w.pass)
 	cook := w.cooks[job.cook]
-	grid := fume_source_grid(cook.text, cook.voxel, job.frame, 0, context.temp_allocator)
+	grid: Fume_Grid
+	grid, job.problem = fume_source_grid(cook, cook.voxel, job.frame, context.temp_allocator)
 	for s in grid.samples {
 		job.largest = max(job.largest, s)
 	}
@@ -286,8 +426,15 @@ fume_encode_job :: proc(data: rawptr, index: int) {
 	job := &w.jobs[index]
 	defer step_advance(w.pass)
 	cook := w.cooks[job.cook]
+	if cook.failed {
+		return
+	}
 	voxel := cook.voxel * f32(u32(1) << u32(job.mip))
-	grid := fume_source_grid(cook.text, voxel, job.frame, job.mip, context.temp_allocator)
+	grid: Fume_Grid
+	grid, job.problem = fume_source_grid(cook, voxel, job.frame, context.temp_allocator)
+	if job.problem != nil {
+		return
+	}
 	seed := u64(job.frame) << 8 | u64(job.mip)
 	job.entry, job.ok = fume_encode_frame(
 		grid,
@@ -310,8 +457,8 @@ fume_frame_count :: proc(text: Fume_Text) -> int {
 	return 0
 }
 
-// fume_plan checks what a good fume's text asks of the cook before its jobs start, and gives its voxel at mip 0. Its
-// problem is on the line of the source.
+// fume_plan checks what a good fume's text asks of the cook before its jobs start, and gives a puff's voxel at mip 0.
+// Its problem is on the line of the source.
 fume_plan :: proc(text: Fume_Text) -> (voxel: f32, problem: string) {
 	switch s in text.source {
 	case Fume_Puff:
@@ -330,22 +477,36 @@ fume_plan :: proc(text: Fume_Text) -> (voxel: f32, problem: string) {
 		}
 		return voxel, ""
 	case Fume_Frames:
-		return 0, "this cooker reads no OpenVDB frames yet: use `source = puff <radius> <seed>`"
+		// The frames' voxel comes from their files, which the cook opens only once the key says that it must.
+		return 0, OPENVDB_VERSION == "" ? VDB_NOT_BUILT : ""
 	}
 	return 0, "a fume names its frames or a source"
 }
 
-// fume_source_grid is a frame of a fume's source at a voxel.
+// fume_source_grid is a frame of a fume's source at a voxel, or the problem with the frame's file. The problem's
+// message is on the heap, as parallel_for frees each call's temp allocator.
 @(private = "file")
 fume_source_grid :: proc(
-	text: Fume_Text,
+	cook: Fume_Cook,
 	voxel: f32,
-	frame, mip: int,
+	frame: int,
 	allocator := context.allocator,
-) -> Fume_Grid {
-	puff, is_puff := text.source.(Fume_Puff)
-	assert(is_puff, "fume_plan lets only a puff cook")
-	return puff_grid(puff, voxel, allocator)
+) -> (
+	Fume_Grid,
+	Maybe(Vdb_Problem),
+) {
+	switch s in cook.text.source {
+	case Fume_Puff:
+		return puff_grid(s, voxel, allocator), nil
+	case Fume_Frames:
+		g, problem := vdb_frame_grid(cook.frame_paths[frame], cook.text, voxel, allocator)
+		if p, failed := problem.?; failed {
+			p.message = strings.clone(p.message, runtime.heap_allocator())
+			return g, p
+		}
+		return g, nil
+	}
+	return {voxel = voxel}, nil
 }
 
 // fume_sequence_bounds is the box of every frame of every mip that has density, or a box of zero for none.
@@ -429,6 +590,9 @@ fume_parse :: proc(
 			continue
 		}
 		given[key] = line
+		if key == "grid" {
+			fume.grid_line = line
+		}
 		if key == "frames" || key == "source" {
 			other := key == "frames" ? "source" : "frames"
 			if earlier, both := given[other]; both {
@@ -1038,4 +1202,83 @@ fume_block_occlusion :: proc(
 		sum += math.exp(-depth)
 	}
 	return u8(math.round(clamp(sum / FUME_OCCLUSION_RAYS, 0, 1) * 255))
+}
+
+// FUME_GRID_MAGIC starts the file of `cook fume-grid <fume> <out> [frame]`: then the frame's grid at mip 0 as the cook
+// reads it, before its threshold, as little-endian origin ([3]i32, in lattice points), size ([3]i32), voxel (f32, in
+// meters) and the samples (f32, x fastest), on the engine's axes. A path tracer's scene reads it, as
+// samples/mygame/reference/fumes/build_reference.py does, so it shows the volume that the cooker cooks.
+FUME_GRID_MAGIC :: "CNFUMEGRID1\x00"
+
+// fume_grid_dump is `cook fume-grid <fume> <out> [frame]`, with the frame from 0.
+fume_grid_dump :: proc(args: []string) -> bool {
+	path, out := args[0], args[1]
+	frame := 0
+	if len(args) > 2 {
+		n, n_ok := strconv.parse_int(args[2])
+		if !n_ok || n < 0 {
+			fmt.eprintfln("cook: fume-grid: %q is not a frame", args[2])
+			return false
+		}
+		frame = n
+	}
+	source, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil {
+		fmt.eprintfln("cook: fume-grid: cannot read %s: %v", path, err)
+		return false
+	}
+	text, problems := fume_parse(string(source), context.temp_allocator)
+	for p in problems {
+		if !p.warning {
+			fmt.eprintfln("%s:%d: %s", path, p.line, p.message)
+			return false
+		}
+	}
+	voxel, problem := fume_plan(text)
+	if problem != "" {
+		fmt.eprintfln("%s:%d: %s", path, text.source_line, problem)
+		return false
+	}
+	cook := Fume_Cook {
+		text = text,
+	}
+	if frames, is_frames := text.source.(Fume_Frames); is_frames {
+		cook.frame_paths = fume_frame_files(path, frames)
+		vdb_problem: Maybe(Vdb_Problem)
+		if voxel, vdb_problem = vdb_frame_voxel(cook.frame_paths[0], text); vdb_problem != nil {
+			fmt.eprintfln("%s: %s", path, vdb_problem.?.message)
+			return false
+		}
+	}
+	if frame >= fume_frame_count(text) {
+		fmt.eprintfln("cook: fume-grid: %s has %d frames", path, fume_frame_count(text))
+		return false
+	}
+	g, grid_problem := fume_source_grid(cook, voxel, frame, context.temp_allocator)
+	if p, failed := grid_problem.?; failed {
+		fmt.eprintfln("%s: %s", path, p.message)
+		return false
+	}
+	b := make([dynamic]byte, context.temp_allocator)
+	append(&b, FUME_GRID_MAGIC)
+	header := struct {
+		origin: [3]i32,
+		size:   [3]i32,
+		voxel:  f32,
+	}{g.origin, {i32(g.size.x), i32(g.size.y), i32(g.size.z)}, g.voxel}
+	append(&b, ..mem.ptr_to_bytes(&header))
+	append(&b, ..slice.to_bytes(g.samples))
+	if werr := os.write_entire_file(out, b[:]); werr != nil {
+		fmt.eprintfln("cook: fume-grid: cannot write %s: %v", out, werr)
+		return false
+	}
+	fmt.printfln(
+		"%s: frame %d, %v points from %v, voxel %v m",
+		out,
+		frame,
+		g.size,
+		g.origin,
+		g.voxel,
+	)
+	return true
 }

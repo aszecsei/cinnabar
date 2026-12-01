@@ -160,7 +160,7 @@ public sealed class EndToEndTests
                 Assert.Equal(Cook.AssetStatus.Failed, broken.Status);
                 Assert.Contains("cannot require", Assert.Single(index.ProblemsOf(broken.Guid)).Text);
 
-                var created = await session.Request(new Cook.CreateAsset(Cook.AssetTemplate.Behaviour, "game", "scripts", "gate"))
+                var created = await session.Request(new Cook.CreateAsset(Cook.AssetTemplate.Behaviour, "game", "scripts", "gate", ""))
                     .WaitAsync(Timeout, TestContext.Current.CancellationToken);
                 Assert.Equal("", created.Error);
                 Assert.Equal("Gate", index.Find(Assert.Single(created.Guids))?.Behaviour);

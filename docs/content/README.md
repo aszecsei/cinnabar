@@ -82,7 +82,7 @@ The code is in three places:
 | | `instance_sets.odin` | Instance sets: the `.instances` files, packed and put in cells by `format` |
 | | `perceptions.odin` | Perceptions: the tags that they notice and their rows |
 | | `worlds.odin` | Worlds: the scenes that they name, their bounds in meters as `World_Position` units, and their distances |
-| | `fumes.odin` | Fumes: the text's parse, the puff, the bricks, groups, ranges and occlusion of each frame, cooked as a job a frame |
+| | `fumes.odin`, `vdb.odin`, `vdb/cn_vdb.cpp` | Fumes: the text's parse, OpenVDB frames through OpenVDB's core library, the puff, the bricks, groups, ranges and occlusion of each frame, cooked as a job a frame |
 | | `cutscenes.odin` | Cutscenes: the text's parse, the kinds of the assets that they name, and their sub-sequences' cycles and depth |
 | | `sprite_sheets.odin`, `pack.odin` | Sprite sheets: the text's parse, the atlas that packs a sheet's images, a texture's grid and rectangles, and the JSON import; `pack_rects`, which the fonts pack with too |
 | | `daemon.odin`, `watch_windows.odin`, `index.odin`, `serve.odin` | The daemon: the watcher, the passes, the index of the content, and the cook link's server |
@@ -105,6 +105,7 @@ The sections below follow the same order: how an asset is identified, how each k
 - Mikko Mononen and the Recast Navigation contributors, [Recast and Detour](https://github.com/recastnavigation/recastnavigation): the voxel bake of a tile, its filters, regions, contours, polygons and detail mesh, the tiles' borders and their edges' sides, and Detour's links between tiles, in [Navmeshes](kinds/nav-meshes.md#the-bake).
 - AMD, [Compressonator](https://github.com/GPUOpen-Tools/compressonator): the `CMP_Core` block encoders for BC1 to BC7 in [Textures](kinds/textures.md#textures).
 - Microsoft, [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler): the compiler that [Shaders](kinds/shaders.md#shaders) and [Materials](kinds/materials.md#materials) drive, and its `-Zi -Qembed_debug` flags.
+- The Academy Software Foundation, [OpenVDB](https://github.com/AcademySoftwareFoundation/openvdb), with the UXL Foundation's [oneTBB](https://github.com/uxlfoundation/oneTBB) and Jean-loup Gailly and Mark Adler's [zlib](https://github.com/madler/zlib): the reader of the frames behind [Fumes](kinds/fumes.md#openvdb).
 - Light Transport Entertainment, [TinyUSDZ](https://github.com/lighttransport/tinyusdz), now LightUSD: the USD reader, composition and Tydra converter behind [Stages](kinds/stages.md#stages).
 - Pixar, [UsdPreviewSurface specification](https://openusd.org/release/spec_usdpreviewsurface.html): the inputs, the texture's replacement of a value, and the opacity threshold that [Stages](kinds/stages.md#materials) follows.
 - Johannes Kuhlmann, [cgltf](https://github.com/jkuhlmann/cgltf), and Sean Barrett, [stb_image](https://github.com/nothings/stb): the readers behind Odin's `vendor:cgltf` and `vendor:stb/image`.

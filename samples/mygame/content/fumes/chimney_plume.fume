@@ -1,0 +1,5 @@
+fume 1
+# A steady plume bent by wind, made in Blender (Mantaflow).
+frames = chimney_plume/chimney_plume_####.vdb 1 120
+up = z
+end = loop

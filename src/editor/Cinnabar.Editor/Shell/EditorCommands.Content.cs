@@ -26,6 +26,12 @@ static partial class EditorCommands
         NewAssetCommand(shell, NewUtilityDecision, Link.Cook.AssetTemplate.DecisionUtility, "New Utility Decision", "decision", "Add a decision that scores its options and runs the best, to the content browser's folder.");
         NewAssetCommand(shell, NewGoapDecision, Link.Cook.AssetTemplate.DecisionGoap, "New GOAP Decision", "decision", "Add a decision that plans actions toward its goals, to the content browser's folder.");
         NewAssetCommand(shell, NewHtnDecision, Link.Cook.AssetTemplate.DecisionHtn, "New HTN Decision", "decision", "Add a decision that breaks its tasks down into actions, to the content browser's folder.");
+        commands.Register(new Command(NewFume, "New Fume", shell.Content.RequestNewFume)
+        {
+            Icon = "fume",
+            Description = "Add a fume, a sequence of OpenVDB frames that a Fume_Renderer plays, from the files that you pick, to the content browser's folder.",
+            CanExecuteWhen = () => shell.Content.CanChangeContent && shell.Content.Folder != null,
+        });
         NewAssetCommand(shell, NewFolder, null, "New Folder", "folder", "Add a folder to the content browser's folder.");
         commands.Register(new Command(RenameAsset, "Rename Asset", shell.Content.RequestRenameSelected)
         {

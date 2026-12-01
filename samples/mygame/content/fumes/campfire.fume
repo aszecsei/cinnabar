@@ -1,0 +1,6 @@
+fume 1
+# A campfire's smoke. Its files also hold flame, temperature and velocity grids.
+frames = campfire/campfire_####.vdb 1 60
+grid = density
+up = z
+end = loop

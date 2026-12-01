@@ -516,6 +516,7 @@ pass_scope :: proc(
 			if is &&
 			   !r.directory &&
 			   !strings.has_suffix(name, format.META_EXTENSION) &&
+			   !is_frame_file(name) &&
 			   kind_of(name) == .None {
 				includes_changed = true
 			}
@@ -804,4 +805,10 @@ hidden :: proc(root: Root, path: string) -> bool {
 @(private = "file")
 parent_dir :: proc(path: string) -> string {
 	return path[:max(strings.last_index_byte(path, '/'), 0)]
+}
+
+// is_frame_file is whether a file is a fume's frame, which no shader includes: a fume names it as an input, so its
+// change puts that fume in the pass, and an export of a hundred frames does not look at every shader and material.
+is_frame_file :: proc(name: string) -> bool {
+	return strings.has_suffix(strings.to_lower(name, context.temp_allocator), ".vdb")
 }

@@ -467,6 +467,43 @@ the_shading_models_stay_when_the_materials_are_carried :: proc(t: ^testing.T) {
 	)
 }
 
+// A fume's frame is not an asset, but the fume names it as an input: its change looks at that fume alone, and not at
+// the shaders and materials, as an include's does.
+@(test)
+a_changed_frame_looks_at_its_fume :: proc(t: ^testing.T) {
+	// A cooker built without OpenVDB stops at the fume's frames, which the daemon logs as an error.
+	when OPENVDB_VERSION == "" {
+		return
+	}
+	still := #load("testdata/fumes/tiny.vdb", string)
+	tree := make_tree(
+		t,
+		{
+			{"content/fumes/tiny.vdb", still},
+			{"content/fumes/tiny.fume", "fume 1\nframes = tiny.vdb\nup = z\n"},
+			{"content/fumes/puff.fume", "fume 1\nsource = puff 0.5 1\n"},
+			{"content/a.luau", "return 1"},
+		},
+	)
+	defer remove_tree(tree)
+	d := Daemon {
+		options = tree_options(tree),
+	}
+	defer index_destroy(&d.index)
+	daemon_pass(&d, Changed_Everything{})
+
+	frame := content_path(tree, "fumes/tiny.vdb")
+	write_later(t, frame, strings.concatenate({still, " "}, context.temp_allocator))
+	pass := daemon_pass(&d, Changed_Paths{{frame}})
+	testing.expect(t, !os.exists(fmt.tprintf("%s.meta", frame)))
+	testing.expect(
+		t,
+		slice.equal(checked_paths(tree, pass), []string{"fumes/tiny.fume"}),
+		fmt.tprint(checked_paths(tree, pass)),
+	)
+	testing.expect_value(t, pass.cooked[.Fume], 1)
+}
+
 // Explorer moves the door without its .meta file (#33). The pass pairs the .meta file that stayed with the source of
 // the same contents, so the door keeps its GUID, and the hall that instantiates it still finds it.
 @(test)

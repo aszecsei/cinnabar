@@ -1,0 +1,5 @@
+fume 1
+# Dust hanging in a room's air, for a shaft of light, made in Blender (Mantaflow).
+frames = dust_shaft.vdb
+up = z
+extinction = 4

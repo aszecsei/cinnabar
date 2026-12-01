@@ -116,7 +116,8 @@ static class DefaultRibbon
                     [
                         new LargeButton(EditorCommands.NewMaterial),
                         new SmallStack([EditorCommands.NewMaterialFunction, EditorCommands.NewMesh, EditorCommands.NewPrefab]),
-                        new SmallStack([EditorCommands.NewEffect, EditorCommands.NewSpriteSheet, EditorCommands.NewFolder]),
+                        new SmallStack([EditorCommands.NewEffect, EditorCommands.NewFume, EditorCommands.NewSpriteSheet]),
+                        new SmallStack([EditorCommands.NewFolder]),
                     ]),
                     new RibbonGroup("Panels", [new SmallStack([EditorCommands.Panel("contentBrowser"), EditorCommands.Panel("faceEditor")])]),
                 ]) { Category = Art },
@@ -219,7 +220,7 @@ static class DefaultRibbon
     [
         EditorCommands.NewScript, EditorCommands.NewBehaviour, EditorCommands.NewSceneAsset,
         EditorCommands.NewMaterial, EditorCommands.NewMaterialFunction, EditorCommands.NewMesh,
-        EditorCommands.NewPrefab, EditorCommands.NewEffect,
+        EditorCommands.NewPrefab, EditorCommands.NewEffect, EditorCommands.NewFume,
         EditorCommands.NewAnimationGraph, EditorCommands.NewUiDocument,
         EditorCommands.NewSpriteSheet, EditorCommands.NewBlackboard, EditorCommands.NewCutscene,
         new Submenu("New Decision", "decision", NewDecisionMenu),

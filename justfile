@@ -78,6 +78,8 @@ vorbis_dir := obj_dir + "/vorbis"
 clusterlod_dir := obj_dir + "/clusterlod"
 # LightUSD (TinyUSDZ) and the cooker's interface to it, tools/cook/usd, which tools/cook/usd.odin links from here.
 lightusd_dir := obj_dir + "/lightusd"
+# OpenVDB, oneTBB, zlib and the cooker's interface to them, tools/cook/vdb, which tools/cook/vdb.odin links from here.
+openvdb_dir := obj_dir + "/openvdb"
 # msdfgen's core and the cooker's interface to it, tools/cook/msdfgen, which tools/cook/msdf.odin links from here.
 msdfgen_dir := obj_dir + "/msdfgen"
 # Recast and the cooker's interface to it, tools/cook/recast, which tools/cook/recast.odin links from here.
@@ -94,6 +96,11 @@ meshoptimizer_version := `git -C vendor/meshoptimizer describe --tags --always 2
 lz4_version := `git -C vendor/lz4 describe --tags --always 2>/dev/null || echo unknown`
 # The cooker puts this in every stage's keys, so a LightUSD update cooks every stage again.
 lightusd_version := `git -C vendor/lightusd describe --tags --always 2>/dev/null || echo unknown`
+# The cooker puts this in the key of every fume that reads frames, so an OpenVDB update cooks them again. It is empty
+# when vendor/openvdb is not checked out, and the cooker is then built without OpenVDB (see docs/content/kinds/fumes.md).
+openvdb_version := `[ -f vendor/openvdb/CMakeLists.txt ] && git -C vendor/openvdb describe --tags --always 2>/dev/null || echo ""`
+# Odin takes no empty define, so a cooker without OpenVDB is built without this one, and OPENVDB_VERSION is then "".
+openvdb_define := if openvdb_version == "" { "" } else { "-define:OPENVDB_VERSION=" + openvdb_version }
 # The cooker puts these in every sound's cache key, so an update of either cooks every sound again.
 opus_version := `git -C vendor/opus describe --tags --always 2>/dev/null || echo unknown`
 vorbis_version := `git -C vendor/vorbis describe --tags --always 2>/dev/null || echo unknown`
@@ -133,6 +140,9 @@ default:
 # Install dependencies
 install: install-agility install-dxc install-fidelityfx install-compressonator
     git submodule update --init --recursive
+    # The sample's fumes' OpenVDB frames are in Git LFS (see docs/content/kinds/fumes.md#git-lfs).
+    git lfs install --local > /dev/null
+    git lfs pull
 
 # Fetch Compressonator's block compression core at the commit that the repository pins. The repository is over 700 MB,
 # so this is a blobless clone that checks out only what tools/cook/compressonator builds. .gitmodules marks the
@@ -212,7 +222,7 @@ setup: install
     echo "✓ Project ready"
 
 # Update all vendored submodules
-update: update-luau update-compressonator update-meshoptimizer update-jolt update-lightusd update-opus update-vorbis update-msdfgen update-lz4 update-recast
+update: update-luau update-compressonator update-meshoptimizer update-jolt update-lightusd update-openvdb update-opus update-vorbis update-msdfgen update-lz4 update-recast
 
 # Update Luau to a release tag (default: latest)
 [script]
@@ -257,6 +267,19 @@ update-lightusd tag="":
     git -C vendor/lightusd -c advice.detachedHead=false checkout --quiet "$tag"
     git add vendor/lightusd
     echo "✓ LightUSD at $tag"
+
+# Update OpenVDB to a release tag (default: latest). oneTBB and zlib stay where they are pinned: move them by hand with
+# git -C vendor/tbb checkout <tag> when OpenVDB's minimum versions rise (see docs/content/kinds/fumes.md#the-build).
+[script]
+update-openvdb tag="":
+    set -euo pipefail
+    git -C vendor/openvdb fetch --tags --quiet
+    tag="{{tag}}"
+    [ -z "$tag" ] && tag=$(git -C vendor/openvdb tag --list 'v*' --sort=-v:refname | grep -v -- '-' | head -n 1)
+    git -C vendor/openvdb -c advice.detachedHead=false checkout --quiet "$tag"
+    git add vendor/openvdb
+    rm -rf "{{openvdb_dir}}"
+    echo "✓ OpenVDB at $tag"
 
 # Update Opus to a release tag (default: latest)
 [script]
@@ -430,6 +453,12 @@ lightusd:
     [ -f "{{lightusd_dir}}/CMakeCache.txt" ] || cmake -S tools/cook/usd -B "{{lightusd_dir}}" -G "{{cmake_generator}}" -A x64 > /dev/null
     cmake --build "{{lightusd_dir}}" --config Release --target cn_usd -- -m -nologo -v:quiet
 
+# Build OpenVDB's core library, oneTBB and zlib, and the cooker's interface to them, with the static CRT that Odin links.
+# Without vendor/openvdb it builds nothing, and the cooker cooks no fume that reads frames.
+openvdb:
+    [ ! -f vendor/openvdb/CMakeLists.txt ] || [ -f "{{openvdb_dir}}/CMakeCache.txt" ] || cmake -S tools/cook/vdb -B "{{openvdb_dir}}" -G "{{cmake_generator}}" -A x64 > /dev/null
+    [ ! -f vendor/openvdb/CMakeLists.txt ] || cmake --build "{{openvdb_dir}}" --config Release --target cn_vdb -- -m -nologo -v:quiet
+
 # Build msdfgen's core and the cooker's interface to it, with the static CRT that Odin links
 msdfgen:
     [ -f "{{msdfgen_dir}}/CMakeCache.txt" ] || cmake -S tools/cook/msdfgen -B "{{msdfgen_dir}}" -G "{{cmake_generator}}" -A x64 > /dev/null
@@ -441,9 +470,9 @@ recast:
     cmake --build "{{recast_dir}}" --config Release -- -m -nologo -v:quiet
 
 # Build the cooker
-cook: luau compressonator meshoptimizer lightusd opus vorbis msdfgen lz4 recast
+cook: luau compressonator meshoptimizer lightusd openvdb opus vorbis msdfgen lz4 recast
     mkdir -p "{{tools_dir}}"
-    odin build tools/cook -collection:cinnabar=lib -define:LUAU_VERSION="{{luau_version}}" -define:COMPRESSONATOR_VERSION="{{compressonator_version}}" -define:MESHOPTIMIZER_VERSION="{{meshoptimizer_version}}" -define:LIGHTUSD_VERSION="{{lightusd_version}}" -define:OPUS_VERSION="{{opus_version}}" -define:LZ4_VERSION="{{lz4_version}}" -define:VORBIS_VERSION="{{vorbis_version}}" -define:MSDFGEN_VERSION="{{msdfgen_version}}" -define:RECAST_VERSION="{{recast_version}}" -out:"{{tools_dir}}/cook.exe" -o:speed
+    odin build tools/cook -collection:cinnabar=lib -define:LUAU_VERSION="{{luau_version}}" -define:COMPRESSONATOR_VERSION="{{compressonator_version}}" -define:MESHOPTIMIZER_VERSION="{{meshoptimizer_version}}" -define:LIGHTUSD_VERSION="{{lightusd_version}}" {{openvdb_define}} -define:OPUS_VERSION="{{opus_version}}" -define:LZ4_VERSION="{{lz4_version}}" -define:VORBIS_VERSION="{{vorbis_version}}" -define:MSDFGEN_VERSION="{{msdfgen_version}}" -define:RECAST_VERSION="{{recast_version}}" -out:"{{tools_dir}}/cook.exe" -o:speed
 
 # Cook the game's scripts into the loose cache of the configuration. A script without a .meta file gets one: commit it.
 scripts config="dev": cook
@@ -643,6 +672,9 @@ sdk: engine
     licence msdfgen vendor/msdfgen/LICENSE.txt
     licence recastnavigation vendor/recastnavigation/License.txt
     licence lightusd vendor/lightusd/LICENSE vendor/lightusd/LICENSE.3rdparty
+    licence openvdb vendor/openvdb/LICENSE vendor/openvdb/ext/THIRD-PARTY.md
+    licence tbb vendor/tbb/LICENSE.txt vendor/tbb/third-party-programs.txt
+    licence zlib vendor/zlib/LICENSE
     licence ogg vendor/ogg/COPYING
     licence vorbis vendor/vorbis/COPYING
     licence compressonator vendor/compressonator/license/license.txt vendor/compressonator/license/corelicense.txt
@@ -860,6 +892,8 @@ vet:
 
 lint:
     for p in {{packages}}; do odin check "$p" {{check_collections}} -no-entry-point -vet -vet-tabs -vet-style -strict-style -warnings-as-errors || exit 1; done
+    # The cooker again with OpenVDB, whose code the loop above leaves out, as it passes no OpenVDB define.
+    [ -z "{{openvdb_define}}" ] || odin check tools/cook {{check_collections}} -no-entry-point -vet -vet-tabs -vet-style -strict-style -warnings-as-errors {{openvdb_define}}
 
 # Check that every docs/<path>.md#<section> link in the source, the justfile and the docs resolves to a heading
 docs-check:
@@ -918,8 +952,8 @@ intel-report: cook
 # =================================
 
 # The cooker's tests compile shaders, so they need DXC.
-test: luau jolt opus lz4 vorbis audio-plugin compressonator meshoptimizer lightusd msdfgen recast link-schema install-dxc
-    for p in lib/core lib/core/testlog lib/core/layout lib/core/math lib/core/profile lib/core/jobs lib/core/capture lib/core/gpu lib/core/gpu/null lib/core/physics lib/core/physics/host lib/core/physics/null lib/core/physics/jolt lib/core/physics/plugin lib/core/audio/host lib/core/audio/null lib/core/audio/adpcm lib/core/audio/codec lib/core/audio/mixer lib/core/audio/plugin lib/core/lz4 lib/core/script lib/engine/asset lib/engine/asset/format lib/engine/asset/cook_link lib/engine/wire lib/engine/wire/serve lib/engine/render lib/engine/debug lib/engine/ecs lib/engine/script lib/engine/scene lib/engine/streaming lib/engine/volume lib/engine/cut lib/engine/random lib/engine/nav lib/engine/ai lib/engine/ai/behavior_tree lib/engine/ai/utility lib/engine/ai/goap lib/engine/ai/htn lib/engine/physics lib/engine/audio lib/engine/anim lib/engine/anim/graph lib/engine/cutscene lib/engine/camera lib/engine/sprite lib/engine/ui lib/engine/project lib/engine/save lib/engine/editor lib/engine/editor/link lib/engine/game src/host tools/cook tools/cinnabar tools/ltc_fit tools/cloud_scatter tools/stbn tools/flickerstat tools/refdiff; do odin test "$p" {{collections}} -define:LUAU_VERSION="{{luau_version}}" -define:COMPRESSONATOR_VERSION="{{compressonator_version}}" -define:MESHOPTIMIZER_VERSION="{{meshoptimizer_version}}" -define:LIGHTUSD_VERSION="{{lightusd_version}}" -define:OPUS_VERSION="{{opus_version}}" -define:LZ4_VERSION="{{lz4_version}}" -define:VORBIS_VERSION="{{vorbis_version}}" -define:MSDFGEN_VERSION="{{msdfgen_version}}" -define:RECAST_VERSION="{{recast_version}}" -define:DXC_VERSION="{{dxc_version}}" || exit 1; done
+test: luau jolt opus lz4 vorbis audio-plugin compressonator meshoptimizer lightusd openvdb msdfgen recast link-schema install-dxc
+    for p in lib/core lib/core/testlog lib/core/layout lib/core/math lib/core/profile lib/core/jobs lib/core/capture lib/core/gpu lib/core/gpu/null lib/core/physics lib/core/physics/host lib/core/physics/null lib/core/physics/jolt lib/core/physics/plugin lib/core/audio/host lib/core/audio/null lib/core/audio/adpcm lib/core/audio/codec lib/core/audio/mixer lib/core/audio/plugin lib/core/lz4 lib/core/script lib/engine/asset lib/engine/asset/format lib/engine/asset/cook_link lib/engine/wire lib/engine/wire/serve lib/engine/render lib/engine/debug lib/engine/ecs lib/engine/script lib/engine/scene lib/engine/streaming lib/engine/volume lib/engine/cut lib/engine/random lib/engine/nav lib/engine/ai lib/engine/ai/behavior_tree lib/engine/ai/utility lib/engine/ai/goap lib/engine/ai/htn lib/engine/physics lib/engine/audio lib/engine/anim lib/engine/anim/graph lib/engine/cutscene lib/engine/camera lib/engine/sprite lib/engine/ui lib/engine/project lib/engine/save lib/engine/editor lib/engine/editor/link lib/engine/game src/host tools/cook tools/cinnabar tools/ltc_fit tools/cloud_scatter tools/stbn tools/flickerstat tools/refdiff; do odin test "$p" {{collections}} -define:LUAU_VERSION="{{luau_version}}" -define:COMPRESSONATOR_VERSION="{{compressonator_version}}" -define:MESHOPTIMIZER_VERSION="{{meshoptimizer_version}}" -define:LIGHTUSD_VERSION="{{lightusd_version}}" {{openvdb_define}} -define:OPUS_VERSION="{{opus_version}}" -define:LZ4_VERSION="{{lz4_version}}" -define:VORBIS_VERSION="{{vorbis_version}}" -define:MSDFGEN_VERSION="{{msdfgen_version}}" -define:RECAST_VERSION="{{recast_version}}" -define:DXC_VERSION="{{dxc_version}}" || exit 1; done
     # The optional direct field access path must behave the same (see docs/scripting/embedding.md#direct-field-access).
     odin test lib/engine/script {{collections}} -define:LUAU_DIRECT_ACCESS=true
     # Release builds have no profiler, and everything must still run (see docs/core/profiling.md#builds).

@@ -113,6 +113,8 @@ create_asset :: proc(roots: []Root, op: cook_link.Create_Asset) -> cook_link.Ope
 		kind = .Decision
 	case .Cutscene:
 		kind = .Cutscene
+	case .Fume:
+		kind = .Fume
 	}
 	name := strings.trim_suffix(strings.trim_space(op.name), extension_of(kind))
 	if !valid_name(name) {
@@ -122,7 +124,7 @@ create_asset :: proc(roots: []Root, op: cook_link.Create_Asset) -> cook_link.Ope
 	if os.exists(path) || os.exists(meta_of(path)) {
 		return failed("%s already exists", display(roots, path))
 	}
-	text := template_text(op.template, name)
+	text := template_text(op.template, name, op.frames)
 	if err := os.write_entire_file(path, transmute([]byte)text); err != nil {
 		return failed("cannot write %s: %s", display(roots, path), os.error_string(err))
 	}
@@ -543,7 +545,7 @@ reimport :: proc(
 
 // template_text is the source of a new asset. A behaviour's class is named for its file, such as Door_Bell for
 // door_bell.luau, a mesh is a 1 m box, and a prefab's root is named for its file at the origin.
-template_text :: proc(template: cook_link.Asset_Template, name: string) -> string {
+template_text :: proc(template: cook_link.Asset_Template, name: string, frames := "") -> string {
 	switch template {
 	case .Script:
 		return "--!strict\nlocal module = {}\n\nreturn module\n"
@@ -591,6 +593,8 @@ template_text :: proc(template: cook_link.Asset_Template, name: string) -> strin
 		return HTN_TEMPLATE
 	case .Cutscene:
 		return CUTSCENE_TEMPLATE
+	case .Fume:
+		return fmt.tprintf(FUME_TEMPLATE, frames)
 	case .Material_Function:
 		return(
 			"material_function 1\n\nnode 1 function_input\n\tposition = [-240, 0]\n\tname = \"input\"\n\tdefault = [0, 0, 0, 0]\nnode 2 function_output\n\tposition = [120, 0]\n\tname = \"output\"\n\tvalue = @1.value\n" \

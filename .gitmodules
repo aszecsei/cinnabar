@@ -32,3 +32,12 @@
 [submodule "vendor/recastnavigation"]
 	path = vendor/recastnavigation
 	url = https://github.com/recastnavigation/recastnavigation
+[submodule "vendor/openvdb"]
+	path = vendor/openvdb
+	url = https://github.com/AcademySoftwareFoundation/openvdb
+[submodule "vendor/tbb"]
+	path = vendor/tbb
+	url = https://github.com/uxlfoundation/oneTBB
+[submodule "vendor/zlib"]
+	path = vendor/zlib
+	url = https://github.com/madler/zlib

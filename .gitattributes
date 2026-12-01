@@ -1,0 +1,3 @@
+# The sample fumes' OpenVDB frames are large and binary, so Git LFS keeps them (see docs/content/kinds/fumes.md#openvdb). The
+# cooker's fixtures in tools/cook/testdata are small, and its tests load them at compile time, so they stay in Git.
+samples/**/*.vdb filter=lfs diff=lfs merge=lfs -text

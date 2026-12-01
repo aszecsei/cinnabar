@@ -8,7 +8,8 @@
 // decisions.odin and perceptions.odin), `cook worlds` cooks the worlds' lists of scenes (see worlds.odin), `cook cutscenes`
 // cooks cutscenes (see cutscenes.odin), `cook fumes` cooks fumes (see fumes.odin), and `cook daemon` cooks every kind
 // whenever the content changes (see daemon.odin). `cook all` cooks every kind in one pass, and with --prune deletes the blobs of
-// assets that left the content (see all.odin). `cook stage-report` measures stages against the renderer's limits. `cook package`
+// assets that left the content (see all.odin). `cook stage-report` measures stages against the renderer's limits. `cook fume-grid`
+// writes a fume's frame as the cooker reads it, for a path tracer (see fumes.odin). `cook package`
 // packs a release cache into bundles (see package.odin).
 package cook
 
@@ -43,6 +44,7 @@ USAGE :: `usage: cook scripts --cache <dir> --config dev|release [--definitions 
        cook cutscenes --cache <dir> --config dev|release --root <name>=<dir> [--root <name>=<dir>]...
        cook all --cache <dir> --config dev|release --dxc <dxc.exe> [--include <dir>]... [--definitions <file>] [--prune] --root <name>=<dir> [--root <name>=<dir>]...
        cook stage-report <stage>...
+       cook fume-grid <fume> <out> [frame]
        cook package --cache <dir> --out <dir> [--project <file>]
        cook daemon --cache <dir> [--definitions <file>] [--dxc <dxc.exe>] [--include <dir>]... [--link <port>] --root <name>=<dir> [--root <name>=<dir>]...
        cook --emit-link-schema <file>`
@@ -160,6 +162,10 @@ main :: proc() {
 		if package_options, package_parsed := parse_package_args(os.args[2:]); package_parsed {
 			parsed = true
 			ok = package_content(package_options)
+		}
+	case "fume-grid":
+		if parsed = len(os.args) == 4 || len(os.args) == 5; parsed {
+			ok = fume_grid_dump(os.args[2:])
 		}
 	case "stage-report":
 		if parsed = len(os.args) > 2; parsed {
