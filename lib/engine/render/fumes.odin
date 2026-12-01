@@ -1534,3 +1534,156 @@ fume_march_flush :: proc(m: ^Fume_March, fog: [4]f32, others: f32) {
 	m.coverage += others * m.span_coverage
 	m.span_light, m.span_coverage, m.span_t = 0, 0, 0
 }
+
+// A wave marches at most FUME_WAVE_VOLUMES volumes, and lights its samples with at most FUME_LIGHTS lights of the
+// clusters that its rays cross, besides the directional lights. Match FUME_WAVE_VOLUMES and FUME_LIGHTS in
+// fume_march.hlsli.
+FUME_WAVE_VOLUMES :: 4
+FUME_LIGHTS :: 16
+FUME_SEGMENTS :: 2 * FUME_WAVE_VOLUMES - 1
+
+// Fume_Segments cut a wave's ray at its volumes' entries and exits: segment i is from bounds[i] to bounds[i + 1], and
+// inside the volumes of the bits of masks[i]. A segment whose mask is 0 is a gap, and one whose ends are equal has no
+// length. Matches Fume_Segments in fume_march.hlsli.
+Fume_Segments :: struct {
+	bounds: [FUME_SEGMENTS + 1]f32,
+	masks:  [FUME_SEGMENTS]u32,
+}
+
+// The exchanges of Batcher's odd-even merge sort of 8, as fume_segments in fume_march.hlsli has them.
+@(private = "file")
+FUME_SORT :: [19][2]int {
+	{0, 1},
+	{2, 3},
+	{4, 5},
+	{6, 7},
+	{0, 2},
+	{1, 3},
+	{4, 6},
+	{5, 7},
+	{1, 2},
+	{5, 6},
+	{0, 4},
+	{1, 5},
+	{2, 6},
+	{3, 7},
+	{2, 4},
+	{3, 5},
+	{1, 2},
+	{3, 4},
+	{5, 6},
+}
+
+// fume_segments sorts a wave's 4 entries and 4 exits with 19 exchanges, and gives each segment the volumes whose entry
+// is at or before its start and whose exit is at or after its end, as fume_segments in fume_march.hlsli does. A volume
+// that the wave does not march has an entry and an exit that are equal, such as both FAR_AWAY.
+fume_segments :: proc(entries, exits: [FUME_WAVE_VOLUMES]f32) -> (s: Fume_Segments) {
+	v := [8]f32 {
+		entries[0],
+		entries[1],
+		entries[2],
+		entries[3],
+		exits[0],
+		exits[1],
+		exits[2],
+		exits[3],
+	}
+	for e in FUME_SORT {
+		low := min(v[e[0]], v[e[1]])
+		v[e[1]] = max(v[e[0]], v[e[1]])
+		v[e[0]] = low
+	}
+	s.bounds = v
+	for j in 0 ..< FUME_SEGMENTS {
+		if !(v[j] < v[j + 1]) {
+			continue
+		}
+		for k in 0 ..< FUME_WAVE_VOLUMES {
+			if entries[k] < exits[k] && entries[k] <= v[j] && exits[k] >= v[j + 1] {
+				s.masks[j] |= 1 << u32(k)
+			}
+		}
+	}
+	return
+}
+
+// fume_step_ratio is how much every step grows so that count segments that are not gaps, whose length in base steps is
+// total, take at most steps. Each segment rounds its count up, by less than 1, so the ratio leaves one step for each.
+// As fume_step_ratio in fume_march.hlsli has it.
+fume_step_ratio :: proc(total: f32, count, steps: u32) -> f32 {
+	return max(1, total / f32(max(steps, count + 1) - count))
+}
+
+// fume_segment_steps is how many steps a segment of length length takes at a base step of base grown by ratio: at least
+// 1, and whole, so that its steps of length / n cover it exactly. As fume_segment_steps in fume_march.hlsli has it.
+fume_segment_steps :: proc(length, base, ratio: f32) -> u32 {
+	return max(1, u32(math.ceil(length / (base * ratio))))
+}
+
+// fume_walk is how far a ray, from start along direction in a frame's grid, goes before it enters a group of the frame's
+// that has a brick, by Amanatides and Woo's traversal of the groups, as fume_walk in fume_common.hlsli has it: 0 when
+// the group at start has one, and max(f32) when none within reach does. groups and extent are the frame's.
+fume_walk :: proc(
+	groups: []format.Fume_Group,
+	extent: [3]u32,
+	start, direction: [3]f32,
+	reach: f32,
+) -> f32 {
+	size := [3]f32 {
+		f32(format.FUME_GROUP_VOXELS.x),
+		f32(format.FUME_GROUP_VOXELS.y),
+		f32(format.FUME_GROUP_VOXELS.z),
+	}
+	last := [3]i32{i32(extent.x), i32(extent.y), i32(extent.z)} - 1
+	g, step: [3]i32
+	cross_at, delta: [3]f32
+	for k in 0 ..< 3 {
+		g[k] = clamp(i32(math.floor(start[k] / size[k])), 0, last[k])
+		negative := direction[k] < 0
+		step[k] = negative ? -1 : 1
+		if abs(direction[k]) > 1e-20 {
+			face := (f32(g[k]) + (negative ? 0 : 1)) * size[k]
+			cross_at[k] = (face - start[k]) * f32(step[k]) / abs(direction[k])
+			delta[k] = size[k] / abs(direction[k])
+		} else {
+			cross_at[k], delta[k] = max(f32), max(f32)
+		}
+	}
+	s: f32
+	most := extent.x + extent.y + extent.z
+	for i: u32 = 0; i < most && s < reach; i += 1 {
+		if groups[g.x + i32(extent.x) * (g.y + i32(extent.y) * g.z)].mask != 0 {
+			return s
+		}
+		axis :=
+			cross_at.x <= cross_at.y ? (cross_at.x <= cross_at.z ? 0 : 2) : (cross_at.y <= cross_at.z ? 1 : 2)
+		s = cross_at[axis]
+		g[axis] += step[axis]
+		cross_at[axis] += delta[axis]
+		if g[axis] < 0 || g[axis] > last[axis] {
+			break
+		}
+	}
+	return max(f32)
+}
+
+// fume_occupied_hit is a ray's hit with a frame's box, from x to y, tightened to the groups that have bricks, as
+// fume_occupied_hit in fume_common.hlsli has it: from the front to the first such group, and from the back to the last.
+// A hit with no such group is none, x >= y.
+fume_occupied_hit :: proc(
+	groups: []format.Fume_Group,
+	extent: [3]u32,
+	origin, direction: [3]f32,
+	hit: [2]f32,
+) -> [2]f32 {
+	if hit.x >= hit.y {
+		return hit
+	}
+	full := hit.y - hit.x
+	front := fume_walk(groups, extent, origin + direction * hit.x, direction, full)
+	if front >= full {
+		return {hit.y, hit.y}
+	}
+	back := fume_walk(groups, extent, origin + direction * hit.y, -direction, full - front)
+	return {hit.x + front, back < full - front ? hit.y - back : hit.y}
+}

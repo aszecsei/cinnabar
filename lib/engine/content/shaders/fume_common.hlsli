@@ -16,6 +16,8 @@ static const uint FUME_BRICK_BYTES = 64;
 static const float FUME_CODE_MAX = 15;
 static const uint3 FUME_GROUP_VOXELS = uint3(16, 16, 8);
 static const float FUME_BLOCK_VOXELS = 32;
+// Farther than any ray goes.
+static const float FAR_AWAY = 3.0e38;
 
 // Matches Fume_Record in lib/engine/render/fumes.odin: a renderer that the view draws, relative to its camera.
 // to_grid's rows take a place relative to the camera to the shown frame's grid, in voxels from its corner lattice
@@ -115,6 +117,63 @@ float fume_density(ByteAddressBuffer pool, Fume_Record f, float3 v) {
 	float code = lerp(lerp(lerp(a.x, a.y, t.x), lerp(b.x, b.y, t.x), t.y), lerp(lerp(c.x, c.y, t.x), lerp(d.x, d.y, t.x), t.y), t.z);
 	float2 range = brick_range(pool, f.ranges, index);
 	return lerp(range.x, range.y, code / FUME_CODE_MAX) * f.density_max;
+}
+
+// fume_group_occupied is whether a record's frame has a brick in group g of its grid.
+bool fume_group_occupied(ByteAddressBuffer pool, Fume_Record f, int3 g) {
+	return pool.Load(f.groups + 8 * (g.x + f.extent.x * (g.y + f.extent.y * g.z))) != 0;
+}
+
+// fume_walk is how far a ray, from start along direction in a record's grid, goes before it enters a group of the
+// frame's that has a brick, by Amanatides and Woo's traversal of the groups: 0 when the group at start has one, and
+// length or more when no group within length of start has one. A meter along direction is a meter along the ray, so the
+// distance is the ray's. The traversal does not look inside a group, so a group with a brick anywhere stops it, and no
+// density is past where it stops. As fume_walk in lib/engine/render/fumes.odin has it.
+float fume_walk(ByteAddressBuffer pool, Fume_Record f, float3 start, float3 direction, float length) {
+	float3 size = float3(FUME_GROUP_VOXELS);
+	int3 last = int3(f.extent) - 1;
+	// Held inside the grid, as a start on its face is in the group inside it.
+	int3 g = clamp(int3(floor(start / size)), 0, last);
+	// A direction of 0 on an axis never crosses that axis's faces.
+	bool3 moves = abs(direction) > 1e-20;
+	int3 step = select(direction < 0, -1, 1);
+	float3 inverse = 1 / select(moves, abs(direction), 1);
+	float3 next_face = (float3(g) + select(direction < 0, 0, 1)) * size;
+	float3 cross_at = select(moves, (next_face - start) * select(direction < 0, -1, 1) * inverse, FAR_AWAY);
+	float3 delta = select(moves, size * inverse, FAR_AWAY);
+	float s = 0;
+	uint most = f.extent.x + f.extent.y + f.extent.z;
+	for (uint i = 0; i < most && s < length; i++) {
+		if (fume_group_occupied(pool, f, g)) {
+			return s;
+		}
+		// The axis whose face the ray crosses first, x on a tie.
+		uint axis = cross_at.x <= cross_at.y ? (cross_at.x <= cross_at.z ? 0 : 2) : (cross_at.y <= cross_at.z ? 1 : 2);
+		s = cross_at[axis];
+		g[axis] += step[axis];
+		cross_at[axis] += delta[axis];
+		if (g[axis] < 0 || g[axis] > last[axis]) {
+			break;
+		}
+	}
+	return FAR_AWAY;
+}
+
+// fume_occupied_hit is a ray's hit with a record's box, from x to y, tightened to the groups that have bricks: from the
+// front until the first such group, and from the back until the last. A hit with no such group is none, x >= y. Holes
+// between the first and the last stay in.
+float2 fume_occupied_hit(ByteAddressBuffer pool, Fume_Record f, float3 origin, float3 direction, float2 hit) {
+	if (hit.x >= hit.y) {
+		return hit;
+	}
+	float length = hit.y - hit.x;
+	float front = fume_walk(pool, f, origin + direction * hit.x, direction, length);
+	if (front >= length) {
+		return float2(hit.y, hit.y);
+	}
+	// The back's walk finds the front's group at the latest, and a walk that rounds past it keeps the whole back.
+	float back = fume_walk(pool, f, origin + direction * hit.y, -direction, length - front);
+	return float2(hit.x + front, back < length - front ? hit.y - back : hit.y);
 }
 
 // occlusion_byte is a record's occlusion of block b, from 0 to 1: a byte in the array at f.occlusion, x fastest.

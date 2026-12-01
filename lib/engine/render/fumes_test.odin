@@ -2,6 +2,7 @@ package render
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:testing"
 
 import format "cinnabar:engine/asset/format"
@@ -364,4 +365,210 @@ the_spans_take_the_other_surfaces_as_each_step_does_where_they_are_even :: proc(
 		each_step.coverage,
 	)
 	testing.expect(t, each_span.b0 == each_step.b0 && each_span.moments == each_step.moments)
+}
+
+// The segments of four intervals are their 8 ends in order, and each segment holds the intervals that hold its middle:
+// four intervals apart, touching, nested and crossing, two that are the same, and two with the other two not marched,
+// each in every order of the four volumes.
+@(test)
+the_segments_of_four_intervals_are_their_sorted_ends_with_the_intervals_inside :: proc(
+	t: ^testing.T,
+) {
+	FAR :: f32(3.0e38)
+	Case :: struct {
+		name:   string,
+		ranges: [4][2]f32,
+	}
+	cases := []Case {
+		{"apart", {{0, 1}, {2, 3}, {4, 5}, {6, 7}}},
+		{"touching", {{0, 1}, {1, 2}, {2, 3}, {3, 4}}},
+		{"nested", {{0, 8}, {1, 7}, {2, 6}, {3, 5}}},
+		{"crossing", {{0, 3}, {1, 4}, {2, 5}, {3.5, 6}}},
+		{"the same", {{1, 2}, {1, 2}, {0, 3}, {2, 4}}},
+		{"two marched", {{0, 2}, {1, 3}, {FAR, FAR}, {FAR, FAR}}},
+	}
+	// Every order of the four, by Heap's algorithm's swaps over 24 orders.
+	orders: [24][4]int
+	{
+		o := [4]int{0, 1, 2, 3}
+		c: [4]int
+		orders[0] = o
+		n, i := 1, 0
+		for i < 4 {
+			if c[i] < i {
+				j := i % 2 == 0 ? 0 : c[i]
+				o[j], o[i] = o[i], o[j]
+				orders[n] = o
+				n += 1
+				c[i] += 1
+				i = 0
+			} else {
+				c[i] = 0
+				i += 1
+			}
+		}
+		testing.expect_value(t, n, 24)
+	}
+	for c in cases {
+		for order in orders {
+			entries, exits: [4]f32
+			for k in 0 ..< 4 {
+				entries[k], exits[k] = c.ranges[order[k]][0], c.ranges[order[k]][1]
+			}
+			s := fume_segments(entries, exits)
+			ends := [8]f32 {
+				entries[0],
+				entries[1],
+				entries[2],
+				entries[3],
+				exits[0],
+				exits[1],
+				exits[2],
+				exits[3],
+			}
+			slice.sort(ends[:])
+			testing.expectf(t, s.bounds == ends, "%s %v: bounds %v", c.name, order, s.bounds)
+			for j in 0 ..< FUME_SEGMENTS {
+				low, high := s.bounds[j], s.bounds[j + 1]
+				want: u32
+				if low < high {
+					middle := low + (high - low) / 2
+					for k in 0 ..< 4 {
+						if entries[k] < exits[k] && entries[k] <= middle && middle < exits[k] {
+							want |= 1 << u32(k)
+						}
+					}
+				}
+				testing.expectf(
+					t,
+					s.masks[j] == want,
+					"%s %v: segment %v from %v to %v has %b, not %b",
+					c.name,
+					order,
+					j,
+					low,
+					high,
+					s.masks[j],
+					want,
+				)
+			}
+		}
+	}
+}
+
+// The segments' steps cover each segment exactly and add up to at most the level's steps, also where their base steps
+// would take many more, and a segment shorter than its step takes one.
+@(test)
+the_segments_steps_cover_them_within_the_levels_steps :: proc(t: ^testing.T) {
+	Run :: struct {
+		lengths: []f32,
+		bases:   []f32,
+	}
+	runs := []Run {
+		{{0.5, 0.25, 1}, {0.01, 0.005, 0.01}},
+		{{0.001, 3, 0.2, 0.7, 0.01, 2, 0.4}, {0.02, 0.02, 0.01, 0.03, 0.01, 0.02, 0.05}},
+		{{0.03}, {0.1}},
+		{{10, 10, 10, 10, 10, 10, 10}, {0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001}},
+	}
+	for steps in ([]u32{128, 16, 8}) {
+		for run in runs {
+			total: f32
+			for l, i in run.lengths {
+				total += l / run.bases[i]
+			}
+			ratio := fume_step_ratio(total, u32(len(run.lengths)), steps)
+			taken: u32
+			for l, i in run.lengths {
+				n := fume_segment_steps(l, run.bases[i], ratio)
+				testing.expect(t, n >= 1)
+				// Its steps are no longer than its base step times the ratio, and n of them are the segment.
+				testing.expect(t, l / f32(n) <= run.bases[i] * ratio * (1 + 1e-5))
+				taken += n
+			}
+			testing.expectf(t, taken <= steps, "%v steps of %v for %v", taken, steps, run.lengths)
+			if total + f32(len(run.lengths)) <= f32(steps) {
+				testing.expect_value(t, ratio, 1)
+			}
+		}
+	}
+}
+
+// The occupancy walk tightens a ray's hit with a frame's box to the groups that have bricks, from the front and from
+// the back: no point of such a group along the ray is outside it, and its ends are at such groups. A ray through no
+// such group has no hit.
+@(test)
+the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray :: proc(t: ^testing.T) {
+	extent := [3]u32{5, 4, 3}
+	groups := make([]format.Fume_Group, extent.x * extent.y * extent.z, context.temp_allocator)
+	occupied := [][3]u32{{1, 1, 1}, {3, 2, 1}, {4, 3, 2}, {0, 0, 0}}
+	for g in occupied {
+		groups[g.x + extent.x * (g.y + extent.y * g.z)].mask = 1
+	}
+	size := [3]f32{16, 16, 8}
+	box := [3]f32{5 * 16, 4 * 16, 3 * 8}
+	group_of :: proc(groups: []format.Fume_Group, extent: [3]u32, size, v: [3]f32) -> bool {
+		for k in 0 ..< 3 {
+			if v[k] < 0 || v[k] >= f32(extent[k]) * size[k] {
+				return false
+			}
+		}
+		g := [3]u32{u32(v.x / size.x), u32(v.y / size.y), u32(v.z / size.z)}
+		return groups[g.x + extent.x * (g.y + extent.y * g.z)].mask != 0
+	}
+	Ray :: struct {
+		origin, direction: [3]f32,
+	}
+	rays := []Ray {
+		// Along x through the middle of group (1, 1, 1) and (3, 1, 1), which has none.
+		{{-10, 24, 12}, {8, 0, 0}},
+		// Diagonal, through several.
+		{{-5, -3, -2}, {7, 5, 2}},
+		{{90, 70, 30}, {-6, -4.5, -2.2}},
+		// Through no group with bricks.
+		{{-10, 40, 4}, {8, 0, 0}},
+		// Straight down z through (4, 3, *).
+		{{70, 50, 40}, {0, 0, -3}},
+		// From inside the box.
+		{{20, 20, 10}, {-2, -2, -1}},
+	}
+	for ray in rays {
+		// The ray's hit with the box, as fume_ray_box gives it.
+		low, high := f32(-3e38), f32(3e38)
+		for k in 0 ..< 3 {
+			if ray.direction[k] == 0 {
+				continue
+			}
+			a := (0 - ray.origin[k]) / ray.direction[k]
+			b := (box[k] - ray.origin[k]) / ray.direction[k]
+			low, high = max(low, min(a, b)), min(high, max(a, b))
+		}
+		low = max(low, 0)
+		tight := fume_occupied_hit(groups, extent, ray.origin, ray.direction, {low, high})
+		// Each point along the ray at a fine step: the first and the last in a group with bricks.
+		first, last := f32(3e38), f32(-3e38)
+		N :: 20000
+		for i in 0 ..< N {
+			s := low + (high - low) * (f32(i) + 0.5) / N
+			if group_of(groups, extent, size, ray.origin + ray.direction * s) {
+				first, last = min(first, s), max(last, s)
+			}
+		}
+		fine := (high - low) / N
+		if first > last {
+			testing.expectf(t, tight.x >= tight.y, "%v: a hit of %v with no group", ray, tight)
+			continue
+		}
+		testing.expectf(
+			t,
+			tight.x <= first &&
+			tight.y >= last &&
+			tight.x >= first - fine * 1.01 &&
+			tight.y <= last + fine * 1.01,
+			"%v: %v for groups from %v to %v",
+			ray,
+			tight,
+			first,
+			last,
+		)
+	}
 }
