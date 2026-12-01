@@ -247,7 +247,10 @@ a_frames_file_is_not_an_asset :: proc(t: ^testing.T) {
 	tree := fume_frames_tree(t, {{"content/fumes/still.fume", "fume 1\nsource = puff 0.5 1\n"}})
 	defer remove_tree(tree)
 	options := tree_options(tree)
-	cook(options, {.Fume}, log_problems = false)
+	pass := cook(options, {.Fume}, log_problems = false)
+	for a in pass.assets {
+		testing.expectf(t, !strings.has_suffix(a.path, ".vdb"), "%s is an asset", a.path)
+	}
 	for f in FUME_FRAME_FILES {
 		testing.expectf(
 			t,

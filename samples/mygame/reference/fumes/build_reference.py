@@ -2,11 +2,12 @@
 sample's puff and frame 90 of the smoke grenade on a grey floor, under a sun and a point light and a black sky. It
 prints the camera, the sun and the point light as the engine's scene gives them.
 
-usage: blender --background --factory-startup --python build_reference.py -- <out.blend> <puff.grid> <cloud.grid>
+usage: blender --background --factory-startup --python build_reference.py -- <out.blend> <puff.grid>
 
-Each .grid is a fume's frame as the cooker reads it, which `cook fume-grid` writes (see tools/cook/fumes.odin), so
-Cycles renders the samples that the cooker cooks, the puff's noise included. This script writes them as puff.vdb and
-cloud.vdb beside the .blend.
+The cloud is the export itself, samples/mygame/content/fumes/smoke_grenade/smoke_grenade_0090.vdb, which Blender reads
+with its own axes, so a turn or a mirror of the cooker's axes would show against the engine's image. The puff has no
+file: puff.grid is its frame as the cooker makes it, which `cook fume-grid` writes (see tools/cook/fumes.odin), and
+this script writes it as puff.vdb beside the .blend, so Cycles renders the cooker's noise.
 """
 import math
 import os
@@ -20,7 +21,7 @@ from mathutils import Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 out = os.path.abspath(argv[0])
-grids = [os.path.abspath(a) for a in argv[1:3]]
+puff_grid = os.path.abspath(argv[1])
 out_dir = os.path.dirname(out)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -118,9 +119,8 @@ def volume(name, vdb_path, location, material):
 PUFF_AT = (-1.8, 1.6, 0.5)
 CLOUD_AT = (1.6, 0.0, 0.0)
 puff_vdb = os.path.join(out_dir, "puff.vdb")
-cloud_vdb = os.path.join(out_dir, "cloud.vdb")
-write_vdb(grids[0], puff_vdb)
-write_vdb(grids[1], cloud_vdb)
+cloud_vdb = os.path.normpath(os.path.join(out_dir, "..", "..", "content", "fumes", "smoke_grenade", "smoke_grenade_0090.vdb"))
+write_vdb(puff_grid, puff_vdb)
 volume("Puff", puff_vdb, from_scene(PUFF_AT), volume_material("Puff", 8.0, 0.85, 0.3))
 volume("Cloud", cloud_vdb, from_scene(CLOUD_AT), volume_material("Cloud", 8.0, 0.8, 0.2))
 

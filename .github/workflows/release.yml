@@ -72,6 +72,9 @@ jobs:
       # Downloads the Agility SDK, DXC and FSR, and checks out the submodules, Compressonator's sparsely.
       - if: steps.version.outputs.skip != 'true'
         run: just install
+        # The SDK holds no sample, so the sample's fumes' frames stay in Git LFS (see docs/content/kinds/fumes.md#git-lfs).
+        env:
+          CINNABAR_NO_LFS: "1"
       - if: steps.version.outputs.skip != 'true'
         run: just sdk
       - if: steps.version.outputs.skip != 'true'

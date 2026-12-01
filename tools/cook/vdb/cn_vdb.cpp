@@ -111,25 +111,31 @@ Cn_Vdb_String cn_vdb_error(Cn_Vdb *vdb) {
 	return string_of(vdb->error);
 }
 
-Cn_Vdb_Grid *cn_vdb_grid(Cn_Vdb *vdb, const char *name) {
+Cn_Vdb_Grid *cn_vdb_grid(Cn_Vdb *vdb, const char *name, int32_t *status) {
+	*status = CN_VDB_GRID_FAILED;
 	if (!vdb->file) {
 		return nullptr;
 	}
 	try {
 		if (!vdb->file->hasGrid(name)) {
+			*status = CN_VDB_GRID_MISSING;
 			fail(vdb, "no grid of that name");
 			return nullptr;
 		}
 		openvdb::GridBase::Ptr base = vdb->file->readGrid(name);
+		Cn_Vdb_Grid *grid = nullptr;
 		if (auto f = openvdb::gridPtrCast<openvdb::FloatGrid>(base)) {
-			return keep(vdb, f);
+			grid = keep(vdb, f);
+		} else if (auto h = openvdb::gridPtrCast<openvdb::HalfGrid>(base)) {
+			grid = keep(vdb, as_float(*h));
+		} else if (auto d = openvdb::gridPtrCast<openvdb::DoubleGrid>(base)) {
+			grid = keep(vdb, as_float(*d));
 		}
-		if (auto h = openvdb::gridPtrCast<openvdb::HalfGrid>(base)) {
-			return keep(vdb, as_float(*h));
+		if (grid != nullptr) {
+			*status = CN_VDB_GRID_FOUND;
+			return grid;
 		}
-		if (auto d = openvdb::gridPtrCast<openvdb::DoubleGrid>(base)) {
-			return keep(vdb, as_float(*d));
-		}
+		*status = CN_VDB_GRID_NOT_SCALAR;
 		vdb->error = "the grid of that name is a " + base->valueType() + " grid, not a float grid";
 	} catch (const std::exception &e) {
 		fail(vdb, e.what());

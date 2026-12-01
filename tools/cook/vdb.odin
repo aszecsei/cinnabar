@@ -32,7 +32,9 @@ vdb_same :: proc(a, b: f64) -> bool {
 
 // Vdb_Native is how a file's grid lies on the fume's lattice without a resample, or ok false when it does not: an
 // axis-aligned linear map of cubic voxels. Index i is lattice point i + offset, where the offset is the map's
-// translation in whole voxels, rounded, so the volume moves by under half a voxel.
+// translation in whole voxels, taken down after a quarter voxel is added: exports put a voxel's middle at half a voxel,
+// where rounding would turn on the float's last bit, so the cut is a quarter voxel from both 0 and 0.5. The volume moves
+// by under three quarters of a voxel, by the same for every frame on one lattice.
 Vdb_Native :: struct {
 	voxel:  f64,
 	offset: [3]i32,
@@ -52,6 +54,13 @@ when OPENVDB_VERSION != "" {
 		len: c.size_t,
 	}
 
+	Cn_Vdb_Grid_Status :: enum i32 {
+		Found,
+		Missing,
+		Not_Scalar,
+		Failed,
+	}
+
 	Cn_Vdb_Transform :: struct {
 		index_to_file: [16]f64,
 		voxel:         [3]f64,
@@ -63,7 +72,7 @@ when OPENVDB_VERSION != "" {
 		cn_vdb_open :: proc(path: cstring) -> ^Cn_Vdb ---
 		cn_vdb_close :: proc(vdb: ^Cn_Vdb) ---
 		cn_vdb_error :: proc(vdb: ^Cn_Vdb) -> Cn_Vdb_String ---
-		cn_vdb_grid :: proc(vdb: ^Cn_Vdb, name: cstring) -> ^Cn_Vdb_Grid ---
+		cn_vdb_grid :: proc(vdb: ^Cn_Vdb, name: cstring, status: ^Cn_Vdb_Grid_Status) -> ^Cn_Vdb_Grid ---
 		cn_vdb_transform :: proc(grid: ^Cn_Vdb_Grid, transform: ^Cn_Vdb_Transform) ---
 		cn_vdb_active_box :: proc(grid: ^Cn_Vdb_Grid, min, max: ^[3]i32) -> i32 ---
 		cn_vdb_read :: proc(vdb: ^Cn_Vdb, grid: ^Cn_Vdb_Grid, min, max: ^[3]i32, out: [^]f32) ---
@@ -89,16 +98,24 @@ when OPENVDB_VERSION != "" {
 		if err := vdb_string(cn_vdb_error(vdb)); err != "" {
 			return vdb, nil, Vdb_Problem{fmt.tprintf("cannot read %s: %s", path, err), false}
 		}
-		grid = cn_vdb_grid(vdb, strings.clone_to_cstring(grid_name, context.temp_allocator))
-		if grid == nil {
+		status: Cn_Vdb_Grid_Status
+		grid = cn_vdb_grid(
+			vdb,
+			strings.clone_to_cstring(grid_name, context.temp_allocator),
+			&status,
+		)
+		err := vdb_string(cn_vdb_error(vdb))
+		switch status {
+		case .Found:
+		case .Missing, .Not_Scalar:
 			return vdb, nil, Vdb_Problem {
-				fmt.tprintf(
-					"%s has no float grid %q: %s",
-					path,
-					grid_name,
-					vdb_string(cn_vdb_error(vdb)),
-				),
+				fmt.tprintf("%s has no float grid %q: %s", path, grid_name, err),
 				true,
+			}
+		case .Failed:
+			return vdb, nil, Vdb_Problem {
+				fmt.tprintf("cannot read the grid %q of %s: %s", grid_name, path, err),
+				false,
 			}
 		}
 		return vdb, grid, nil
@@ -126,7 +143,7 @@ when OPENVDB_VERSION != "" {
 			}
 		}
 		for i in 0 ..< 3 {
-			n.offset[i] = i32(math.round(m[12 + i] / t.voxel.x))
+			n.offset[i] = i32(math.floor(m[12 + i] / t.voxel.x + 0.25))
 		}
 		return {voxel = t.voxel.x, offset = n.offset, ok = true}
 	}

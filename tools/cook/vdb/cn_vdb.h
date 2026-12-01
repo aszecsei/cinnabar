@@ -34,16 +34,27 @@ Cn_Vdb *cn_vdb_open(const char *path);
 void cn_vdb_close(Cn_Vdb *vdb);
 // Empty while nothing failed.
 Cn_Vdb_String cn_vdb_error(Cn_Vdb *vdb);
-// The scalar grid of that name, as floats: a float, half or double grid. Null, with the error set, when the file has
-// no grid of that name or it is not scalar.
-Cn_Vdb_Grid *cn_vdb_grid(Cn_Vdb *vdb, const char *name);
+typedef enum {
+	CN_VDB_GRID_FOUND = 0,
+	// The file has no grid of that name.
+	CN_VDB_GRID_MISSING = 1,
+	// The grid of that name is not a float, half or double grid, such as a vector grid.
+	CN_VDB_GRID_NOT_SCALAR = 2,
+	// OpenVDB failed to read it, as from a file that ends early.
+	CN_VDB_GRID_FAILED = 3,
+} Cn_Vdb_Grid_Status;
+
+// The scalar grid of that name, as floats: a float, half or double grid. Null, with the error and the status set, when
+// the file has no such grid or OpenVDB cannot read it.
+Cn_Vdb_Grid *cn_vdb_grid(Cn_Vdb *vdb, const char *name, int32_t *status); // Cn_Vdb_Grid_Status
 void cn_vdb_transform(Cn_Vdb_Grid *grid, Cn_Vdb_Transform *transform);
 // The box of the active voxels, inclusive, in index space. 0 when the grid has none.
 int32_t cn_vdb_active_box(Cn_Vdb_Grid *grid, int32_t min[3], int32_t max[3]);
 // The values of the box from min to max inclusive, x fastest, into out, which holds its volume.
 void cn_vdb_read(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, const int32_t min[3], const int32_t max[3], float *out);
-// The grid resampled by a box filter onto a linear map of cubic voxels of that size in the file's units, whose index
-// 0 is at the file's origin. Null, with the error set, on a failure.
+// The grid resampled by OpenVDB's BoxSampler, which is trilinear, onto a linear map of cubic voxels of that size in the file's units, whose index
+// 0 is at the file's origin. Where the voxel grows more than twice, OpenVDB halves the grid first, as many times as it
+// takes. Null, with the error set, on a failure.
 Cn_Vdb_Grid *cn_vdb_resample(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, double voxel);
 // OpenVDB's version, such as "14.0.0".
 Cn_Vdb_String cn_vdb_version(void);

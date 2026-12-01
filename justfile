@@ -140,9 +140,10 @@ default:
 # Install dependencies
 install: install-agility install-dxc install-fidelityfx install-compressonator
     git submodule update --init --recursive
-    # The sample's fumes' OpenVDB frames are in Git LFS (see docs/content/kinds/fumes.md#git-lfs).
-    git lfs install --local > /dev/null
-    git lfs pull
+    # The sample's fumes' OpenVDB frames are in Git LFS (see docs/content/kinds/fumes.md#git-lfs). The release workflow,
+    # which cooks no sample, sets CINNABAR_NO_LFS and does not fetch them.
+    [ -n "${CINNABAR_NO_LFS:-}" ] || git lfs install --local > /dev/null
+    [ -n "${CINNABAR_NO_LFS:-}" ] || git lfs pull
 
 # Fetch Compressonator's block compression core at the commit that the repository pins. The repository is over 700 MB,
 # so this is a blobless clone that checks out only what tools/cook/compressonator builds. .gitmodules marks the

@@ -491,6 +491,16 @@ a_changed_frame_looks_at_its_fume :: proc(t: ^testing.T) {
 	}
 	defer index_destroy(&d.index)
 	daemon_pass(&d, Changed_Everything{})
+	// The saved index keeps the frame's file as a file, and no source for it.
+	for src in d.index.sources {
+		testing.expectf(
+			t,
+			!strings.has_suffix(src.path, ".vdb"),
+			"the saved index keeps %s as a source",
+			src.path,
+		)
+	}
+	testing.expect(t, len(d.index.sources) == 3)
 
 	frame := content_path(tree, "fumes/tiny.vdb")
 	write_later(t, frame, strings.concatenate({still, " "}, context.temp_allocator))
