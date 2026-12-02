@@ -73,6 +73,9 @@ Debug_View :: enum u8 {
 	// docs/rendering/post-processing.md#depth-of-field): blue in front of the focus and orange behind it, brighter as it
 	// grows, the focus plane in green, and grey without a lens.
 	Circle_Of_Confusion,
+	// The rate of the light that each wave of the fumes' march reached at its lowest, over the volumes' coverage: blue
+	// full, green half, red quarter (see docs/rendering/fumes.md#the-shared-light).
+	Fume_Rate,
 }
 
 // Feature is a part of the frame that the editor's viewport can turn off.
@@ -231,6 +234,8 @@ add_debug_view_pass :: proc(f: ^Frame) {
 		source = f.clouds != nil ? f.clouds.history.current : 0
 	case .Circle_Of_Confusion:
 		source = f.depth
+	case .Fume_Rate:
+		source = f.fume_light
 	}
 	g := f.graph
 	dv := new(Debug_View_Frame, r.platform.frame_allocator)

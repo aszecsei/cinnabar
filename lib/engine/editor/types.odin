@@ -72,3 +72,4 @@ component_types :: proc(w: ^ecs.World, allocator: runtime.Allocator) -> link.Com
 	int(link.Debug_View.Shadow_Virtual_Invalidated),
 )
 #assert(int(render.Debug_View.Circle_Of_Confusion) == int(link.Debug_View.Circle_Of_Confusion))
+#assert(int(render.Debug_View.Fume_Rate) == int(link.Debug_View.Fume_Rate))

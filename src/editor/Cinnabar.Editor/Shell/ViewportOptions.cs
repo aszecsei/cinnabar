@@ -115,7 +115,7 @@ public static class ViewportOptions
         ("Geometry", [DebugView.Depth, DebugView.Velocity, DebugView.EntityIds, DebugView.Meshlets, DebugView.LodDepth]),
         ("Atmosphere", [DebugView.Fog, DebugView.Clouds]),
         ("Camera", [DebugView.CircleOfConfusion]),
-        ("Cost", [DebugView.TransparentOverdraw, DebugView.QuadOverdraw]),
+        ("Cost", [DebugView.TransparentOverdraw, DebugView.QuadOverdraw, DebugView.FumeRate]),
     ];
 
     // A feature is on while the setting that turns it off is false.

@@ -42,6 +42,7 @@ static const uint DEBUG_ROUGHNESS = 24;
 static const uint DEBUG_REFLECTIONS = 26;
 static const uint DEBUG_CLOUDS = 27;
 static const uint DEBUG_CIRCLE_OF_CONFUSION = 29;
+static const uint DEBUG_FUME_RATE = 30;
 
 // The prepass clears the velocity to render.VELOCITY_NONE where it draws nothing; anything this large is that.
 static const float VELOCITY_NONE = 1000;
@@ -171,6 +172,13 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		// The moments pass counts the transparent layers in place of their optical depth for this view.
 		float layers = cn_texture(push.source).Load(pixel).r;
 		color = layers > 0 ? heat((layers - 1) / (OVERDRAW_HIGH - 1)) : 0;
+		break;
+	}
+	case DEBUG_FUME_RATE: {
+		// The march writes each wave's lowest rate as a color, with the volumes' coverage: dim where a wave marched and
+		// its pixel has no smoke, and black where no wave marched.
+		float4 rate = cn_texture(push.source).Load(pixel);
+		color = rate.rgb * lerp(0.2, 1, saturate(rate.a));
 		break;
 	}
 	}

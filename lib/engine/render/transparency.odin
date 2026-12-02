@@ -50,12 +50,11 @@ Composite_Push :: struct {
 	size:           [2]u32,
 }
 
-// Composite_Frame is the composite pass's textures, in frame memory: fume_light is the march's, 0 without fumes.
+// Composite_Frame is the composite pass's textures, in frame memory.
 @(private = "file")
 Composite_Frame :: struct {
 	frame:       ^Frame,
 	accumulated: Texture,
-	fume_light:  Texture,
 	scene:       Texture,
 }
 
@@ -93,7 +92,6 @@ add_transparency_passes :: proc(f: ^Frame) {
 	if overdraw {
 		moments = has_transparency(f) || sprites || fumes
 	}
-	fume_light: Texture
 	if moments {
 		f.moments_zeroth = create_texture(
 			g,
@@ -118,7 +116,7 @@ add_transparency_passes :: proc(f: ^Frame) {
 			add_sprite_moments_pass(f)
 		}
 		if fumes {
-			fume_light = add_fume_march_pass(f, overdraw)
+			f.fume_light = add_fume_march_pass(f, overdraw)
 		}
 	}
 	if overdraw {
@@ -132,7 +130,6 @@ add_transparency_passes :: proc(f: ^Frame) {
 				g,
 				{size = f.size, format = ACCUMULATED_FORMAT, label = "transparent light"},
 			),
-			fume_light  = fume_light,
 			scene       = f.scene,
 		}
 		p := add_render_pass(g, "transparent", proc(ctx: ^Pass_Context) {
@@ -153,8 +150,8 @@ add_transparency_passes :: proc(f: ^Frame) {
 		p = add_compute_pass(g, "transparency composite", run_composite, cf)
 		read(g, p, f.moments_zeroth)
 		read(g, p, cf.accumulated)
-		if cf.fume_light != 0 {
-			read(g, p, cf.fume_light)
+		if f.fume_light != 0 {
+			read(g, p, f.fume_light)
 		}
 		write(g, p, f.scene)
 	}
@@ -249,8 +246,8 @@ run_composite :: proc(ctx: ^Pass_Context) {
 		scene          = gpu.write_index(gpu_texture(g, cf.scene)),
 		size           = f.size,
 	}
-	if cf.fume_light != 0 {
-		push.fume_light = gpu.read_index(gpu_texture(g, cf.fume_light))
+	if f.fume_light != 0 {
+		push.fume_light = gpu.read_index(gpu_texture(g, f.fume_light))
 	}
 	gpu.cmd_set_pipeline(ctx.cb, f.renderer.transparency_composite.pipeline)
 	gpu.cmd_push_constants(ctx.cb, &push)

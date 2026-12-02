@@ -581,3 +581,157 @@ the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray :: proc(t: ^testing
 		)
 	}
 }
+
+// A wave's rate drops when the largest transmittance of its lanes falls under a threshold of its level, and never rises
+// again. It never drops past the deepest rate whose blocks the wave holds whole. The reference, with thresholds of 0,
+// stays at full rate.
+@(test)
+a_waves_rate_drops_under_its_thresholds_never_rises_and_stops_at_its_deepest :: proc(
+	t: ^testing.T,
+) {
+	Run :: struct {
+		first:         Fume_Rate,
+		half_under:    f32,
+		quarter_under: f32,
+		deepest:       Fume_Rate,
+		rates:         [8]Fume_Rate,
+	}
+	// The largest transmittance at each round's start: it falls, and then rises, as when the lanes in the thick smoke
+	// stop and those that have not entered it count again.
+	mosts := [8]f32{1, 0.7, 0.55, 0.45, 0.3, 0.15, 0.6, 1}
+	runs := []Run {
+		// High.
+		{
+			.Full,
+			0.5,
+			0.2,
+			.Quarter,
+			{.Full, .Full, .Full, .Half, .Half, .Quarter, .Quarter, .Quarter},
+		},
+		// Low starts at half rate, and has no threshold for it.
+		{
+			.Half,
+			0,
+			0.5,
+			.Quarter,
+			{.Half, .Half, .Half, .Quarter, .Quarter, .Quarter, .Quarter, .Quarter},
+		},
+		// Medium and Ultra.
+		{
+			.Full,
+			0.6,
+			0.3,
+			.Quarter,
+			{.Full, .Full, .Half, .Half, .Half, .Quarter, .Quarter, .Quarter},
+		},
+		{.Full, 0.35, 0.12, .Quarter, {.Full, .Full, .Full, .Full, .Half, .Half, .Half, .Half}},
+		// The reference.
+		{.Full, 0, 0, .Quarter, {}},
+		// A wave of 16 lanes holds whole blocks of 2 x 2, and one of 8 none.
+		{.Full, 0.5, 0.2, .Half, {.Full, .Full, .Full, .Half, .Half, .Half, .Half, .Half}},
+		{.Half, 0, 0.5, .Full, {}},
+	}
+	for run in runs {
+		rate := min(run.first, run.deepest)
+		for most, i in mosts {
+			rate = fume_rate_next(rate, run.deepest, most, run.half_under, run.quarter_under)
+			testing.expectf(
+				t,
+				rate == run.rates[i],
+				"%v at %v: %v, not %v",
+				run,
+				most,
+				rate,
+				run.rates[i],
+			)
+		}
+	}
+}
+
+// In each frame, each step of a round has one pixel of the block that lights it, and every pixel of the block reads it
+// from the same one. Over a round's frames, each pixel lights each step once.
+@(test)
+each_pixel_of_a_block_lights_each_step_of_a_round_in_turn :: proc(t: ^testing.T) {
+	for rate in ([]Fume_Rate{.Half, .Quarter}) {
+		steps := fume_round_steps(rate)
+		side := fume_block_side(rate)
+		lit: [8][8][16]int
+		for turn in u32(0) ..< steps {
+			for y in u32(0) ..< 8 {
+				for x in u32(0) ..< 8 {
+					local := [2]u32{x, y}
+					place := fume_place(local, rate, turn)
+					testing.expect(t, place < steps)
+					lit[y][x][place] += 1
+					for k in u32(0) ..< steps {
+						source := fume_place_source(local, rate, turn, k)
+						// The source is in the pixel's block, lights step k, and is the same for every pixel of the block.
+						testing.expectf(
+							t,
+							source / side == local / side,
+							"%v %v: %v of %v",
+							rate,
+							k,
+							source,
+							local,
+						)
+						testing.expect_value(t, fume_place(source, rate, turn), k)
+						testing.expect_value(
+							t,
+							source,
+							fume_place_source(local / side * side, rate, turn, k),
+						)
+					}
+				}
+			}
+		}
+		for y in 0 ..< 8 {
+			for x in 0 ..< 8 {
+				for k in 0 ..< int(steps) {
+					testing.expectf(
+						t,
+						lit[y][x][k] == 1,
+						"%v: (%v, %v) lit step %v %v times",
+						rate,
+						x,
+						y,
+						k,
+						lit[y][x][k],
+					)
+				}
+			}
+		}
+	}
+}
+
+// The blend takes the round's lit samples as at their steps' middles, and interpolates them at the lane's own sample,
+// which is jitter of a step in. So a light that changes evenly with depth is exact between the first middle and the last,
+// and holds its ends' values before and past them. The two steps are neighbors, and a round of one step takes its one.
+@(test)
+the_blend_follows_a_light_that_changes_evenly_with_depth :: proc(t: ^testing.T) {
+	light :: proc(depth: f32) -> f32 {return 0.3 + 0.7 * depth}
+	for count in ([]u32{1, 3, 4, 16}) {
+		for j in u32(0) ..< count {
+			for i in 0 ..< 16 {
+				jitter := (f32(i) + 0.5) / 16
+				a, b, w := fume_blend(j, jitter, count)
+				testing.expect(
+					t,
+					a < count && b < count && (b == a + 1 || b == a) && w >= 0 && w < 1,
+				)
+				blended := light(f32(a) + 0.5) * (1 - w) + light(f32(b) + 0.5) * w
+				depth := clamp(f32(j) + jitter, 0.5, f32(count) - 0.5)
+				testing.expectf(
+					t,
+					abs(blended - light(depth)) < 1e-5,
+					"%v steps, step %v at %v: %v, not %v",
+					count,
+					j,
+					jitter,
+					blended,
+					light(depth),
+				)
+			}
+		}
+	}
+}
