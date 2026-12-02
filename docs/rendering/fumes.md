@@ -2,7 +2,7 @@
 
 Local volumes of smoke, steam and dust: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
 
-A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, and the screen's GI or the ambient light through the volume's baked occlusion. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box.
+A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box.
 
 **In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool](#the-pool) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Shadows](#shadows) · [Views](#views) · [Limits](#limits)
 
@@ -106,10 +106,12 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
 
 - **What it reads and writes.** It reads the depth, the pool, the view's records and tiles, the blue noise, and the moments that the moments pass and the sprites wrote. It adds to the moments, and writes `fume light`. It declares each of them, so the graph orders the passes and their barriers.
   - It also reads what lights its samples, as the sprites' light pass does (`declare_lighting`): the exposure, the clusters, the shadow maps, the cloud shadow, the fog volume, the aerial perspective volume and the global illumination.
+  - The traced march reads the ray scene too (see [The traced lights](#the-traced-lights)), and a frame with the world probes reads the volumes' own ambient light (see [The ambient pass](#the-ambient-pass)).
   - The overdraw view's march reads none of them.
 - **When it runs.** A frame marches fumes when its view draws some and the march's pipeline is compiled (`has_fumes`). The moments pass and the transparent pass then run also in a frame without transparent surfaces or sprites. They have no draws, and clear their targets.
   - Without the march's pipeline, or the composite's, a frame draws no volumes.
   - A frame with fumes keeps the depth after the world pass, and writes the camera's constants with no draws, as a frame with fog does.
+- **The traced march.** `fume_march_traced.hlsl` is the same march with rays, behind `Ray_Query`. A frame whose lights have a channel of the shadow mask takes it once its pipeline is compiled, and the plain march until then and in the overdraw view.
 - **The queue.** The march runs on the graphics queue, between the moments pass and the transparent pass, after the copy and the [shadow march](#the-shadow-march).
 - **Threads.** There is a group for each 8×8 pixels, and a thread for each pixel. Every thread of a group is in one tile.
   - A group whose tile has no bits writes zeros to `fume light` and returns.
@@ -154,6 +156,8 @@ A wave marches up to `FUME_WAVE_VOLUMES` (4) volumes, through the segments of it
 - `step` and `steps` are High's numbers from #720. They are the only level until the quality chooses one.
 
 **The look.** Where volumes overlap, a sample's extinction is the sum of theirs. Its albedo, its anisotropy and its baked occlusion are the volumes' means, weighted by each one's extinction at the sample (`Fume_Look`). So the look does not jump where one volume's density goes to 0, also at its box's face.
+
+**In the fume shaft scene** (`scenes/fume_shaft.scene`), dust fills the end of the reference room, and a puff stands low beside its blue end wall. It is the scene of the [comparison](#the-traced-lights) of the traced lights and of the [ambient pass](#the-ambient-pass).
 
 **In the fumes sample** (`scenes/fumes.scene`), four puffs overlap at different scales, turns and tints, so their voxels in the world differ, and each one's smoke crosses the others' boxes. At 1280 × 720 at Low and at High, from 2.6 m:
 
@@ -225,17 +229,60 @@ A sample has no surface and no pixel of its own. So it takes the shadows that th
 |---|---|---|
 | Cascades: Low, and an orthographic view | The comparison taps of the cascade at the sample's depth, to the shadows' distance, 100 m. Past it, only the cloud shadow. | The atlas's comparison taps. |
 | The [virtual shadow map](lighting-and-shadows.md#virtual-shadow-maps): Medium and up, without tracing | The coarse levels that the volume mark marks through the frustum, to `VIRTUAL_VOLUME_REACH` (100 m). A frame with fumes runs that mark (`has_fumes`), as a frame with fog, transparent surfaces or sprites does. | The atlas's comparison taps. |
-| The traced mask: High and up with `Ray_Query` | The sun has a channel of the mask and no map. So the world does not shadow it at a sample, as it does not for the sprites, until #719. | The first lights have channels, as the sun does, and no shadow. The others take the atlas. |
+| The traced mask: High and up with `Ray_Query` | The sun has a channel of the mask and no map, so each lit sample traces a ray toward it (see [The traced lights](#the-traced-lights)). Until the traced march's pipeline is compiled, the world does not shadow it, as it does not for the sprites. | The first lights have channels, as the sun does, and rays. The others take the atlas. |
 
-In the glass scene, a fan with four blades turns between the sun and the puff (`Spin`, in Play). At Low and Medium, its blades' shadows cross the puff and darken it by up to about 10 of 255 on the screen. At High and Ultra with `Ray_Query`, they do not.
+In the glass scene, a fan with four blades turns between the sun and the puff (`Spin`, in Play). At Low and Medium, its blades' shadows cross the puff and darken it by up to about 10 of 255 on the screen. At High, the rays toward the lights of the mask darken the scene's puff by up to 18 of 255 against the march without them, in captures in Edit, where the fan stands still.
+
+##### The traced lights
+
+A light with a channel of the shadow mask has no shadow map, so `fume_march_traced.hlsl` traces a ray toward it at each lit sample (`fume_ray_lit`): one ray for each such light, toward the light's middle, in the ray scene's space, against `RAY_MASK_SHADOWS`, which accepts the first hit. The rate of the [shared light](#the-shared-light) applies to them, since they are part of the lights' loop.
+
+#719 compared three ways of finding the traced lights' shadows along a ray. Its first plan was slots, since their cost has a bound.
+
+| Way | What it traces |
+|---|---|
+| Slots | At its start, each lane traces 2 or 4 rays toward each light of the mask, from points at even depths between its first entry and its last exit, moved by the blue noise. A sample blends the two slots around its depth. |
+| A ray at each lit sample | One ray at each sample that lights itself, at the rate that the block shares. |
+| A coarse sun map | A traced 256² map of the sun over the casters' boxes, an orthographic view whose texels hold how far along the sun's direction the light reaches. A sample takes a bilinear comparison. The other lights of the mask keep their slots. |
+| The reference | A ray at each step, at full rate. |
+
+The scene for the test is `scenes/fume_shaft.scene`: the reference room, with the window's shaft of sun inside dust. The times are `fume march`, the mean of two `editorctl timing` medians of 9 summaries, at 1280 × 720 at High on an RTX 5090, and the errors are over 40 screenshots, against the mean of the reference, in 8-bit codes of luma in the shaft.
+
+| Way | Shaft | Glass scene | Fumes sample | Error at p99: temporal AA, FSR at 50% | Added spread at p95: temporal AA, FSR at 50% |
+|---|--:|--:|--:|--:|--:|
+| No rays | 0.722 ms | 0.372 ms | 3.739 ms | – | – |
+| 2 slots | 0.729 ms | 0.403 ms | 3.801 ms | 9.74, 10.66 | 2.33, 4.98 |
+| 4 slots | 0.743 ms | 0.401 ms | – | 3.41, 4.05 | 1.04, 2.33 |
+| A ray at each lit sample | 0.834 ms | 0.419 ms | 3.739 ms | 0.68, 0.71 | 0, 0.03 |
+| A coarse sun map (with its 0.006 ms pass) | 0.775 ms | 0.405 ms | 3.762 ms, no sun | 0.93, 1.00 | 0, 0 |
+| The reference | 0.958 ms | 0.443 ms | 5.791 ms | – | – |
+
+- **The glass scene's error at p99** is 2.62 for 2 slots, 1.10 for 4 slots, 0.35 for the rays and 0.87 for the map. Its clouds were off, since they drift between captures. The spread is the reference's for the rays and the map, and 0.43 and 0.16 more for 2 and 4 slots.
+- **Slots fail.** Two rays cannot hold a shaft's edge, and their noise stays under temporal AA. Four slots, which is Ultra's count, cut the error by about two thirds, but are off by 3.3 of 255 at p99 at Ultra.
+- **The map is the cheapest that passes,** by 3 to 8% against the ray in the two scenes that differ, and a measurement of the fumes sample cannot tell, since it has no sun. It covers only the sun, so the other lights keep slots, which fail in the glass scene. Its texels are also coarse where the sun's view spans volumes far apart, and it needs a pass and a fitted view.
+- **The ray ships.** It is the only one of the three that covers every light of the mask and matches the reference, with no texture and no map.
+- **The cost.** In the final shader, in the shaft, the rays and the volumes' own ambient light make the march 0.835 ms at High and 0.663 ms at Ultra, against 0.738 ms and 0.558 ms with no rays. So the rays cost about 0.10 ms here.
 
 #### The ambient light
 
 | The frame's global illumination | A volume's ambient light |
 |---|---|
-| Any technique | The GI's diffuse light at the ray's pixel, read once for each ray, as a sprite's light takes it: the light at the opaque surface behind the volume. With the world probes, too, until #719 gives each volume its own. |
-| On the sky, with any technique | The GI writes no light where the pixel has no opaque surface. So a ray to the sky takes the frame's ambient light, as without GI. Without that, a plume against the sky would lose its ambient light at its edge. |
+| With the world probes (`Split_Cascades` and `Restir`) | The volume's own light: the world probes' light at the volume's middle, through the phase, weighted by extinction where volumes overlap (see [The ambient pass](#the-ambient-pass)). |
+| Any other technique | The GI's diffuse light at the ray's pixel, read once for each ray, as a sprite's light takes it: the light at the opaque surface behind the volume. |
+| On the sky, with any technique but the world probes | The GI writes no light where the pixel has no opaque surface. So a ray to the sky takes the frame's ambient light, as without GI. Without that, a plume against the sky would lose its ambient light at its edge. |
 | None | The frame's ambient light, through the phase (`ambient_scattered`), as the fog scatters the sky's light. |
+
+#### The ambient pass
+
+`fume_ambient.hlsl` (`fume ambient`, on the compute queue) finds each volume's ambient light in the world probes of its view, after they update, and before the march reads it. It runs in a frame whose view has the world probes.
+
+- **One group for each record,** with a thread for each of the six axes. Each thread looks the probes up (`sample_probes`, the irradiance) along its axis at the volume's middle: the middle of the shown frame's box, which the record gives without another upload, since `to_grid`'s rows are at right angles. A lookup that no probe answers takes the frame's ambient light along its axis.
+- **The fit.** The six become the linear form that `ambient_light` takes, by least squares: the constant is their mean, and the gradient half the difference of each axis's two (`fume_ambient_fit` in `fumes.odin`).
+- **The march** scatters each volume's light with `ambient_scattered` through its own anisotropy and its baked occlusion, as it scatters the frame's ambient light. It does this once for each lane and volume. Where volumes overlap, a sample's ambient light is the mean of theirs, weighted by their extinction.
+- **One place for each volume.** The light is even over the volume. The talk samples eight probes over the lanes of a wave, and keeps the result in group-shared memory (Smolder, p. 84). A pass costs once for each volume, not once for each wave.
+- **Each view** takes the light from its own world probes, with a buffer of 64 bytes for each record that all views share, since each writes it before its march reads it.
+- **The cost.** The pass takes 0.011 ms in the fume shaft scene, with 2 volumes, at High and at Ultra. The march's own part of the ambient light, with each lane's volumes, costs about 0.05 ms there, 0.835 against 0.787 ms at High, with the pixel's GI in its place.
+- **The check.** In the fume shaft scene, a puff low beside the blue end wall, out of the sun's shaft, takes the room's bounce light. At 3 stops brighter than the scene's exposure, its middle is (57, 53, 130) against (47, 44, 101) with the pixel's GI in its place.
 
 #### The baked occlusion
 
@@ -357,6 +404,8 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 - `the_occupancy_walk_keeps_every_group_with_bricks_along_a_ray` runs an Odin port of the walk (`fume_occupied_hit`) on a grid of 5 × 4 × 3 groups, four with bricks. Along eight rays, also from inside the box, along an axis and stopped by an opaque surface in an empty group, the tightened hit holds every point of a group with bricks, and its ends are within a fine step of the first and the last such point. A ray through no such group has no hit.
 - `a_waves_rate_drops_under_its_thresholds_never_rises_and_stops_at_its_deepest` runs an Odin port of the rate (`fume_rate_next`) through a largest transmittance that falls and rises again: each row of the levels' table, the reference, and waves whose deepest rate is half and full.
 - `each_pixel_of_a_block_lights_each_step_of_a_round_in_turn` runs Odin ports of the places (`fume_place` and `fume_place_source`) at half and quarter rate. In each frame, one pixel of a block lights each step, and every pixel of the block reads it from that one. Over a round's frames, each pixel lights each step once.
+- `the_ambient_fit_gives_back_a_light_that_is_linear_in_the_direction` runs the fit of the [ambient pass](#the-ambient-pass) on a light that is linear in the direction, which it gives back.
+- `a_traced_frame_marches_fumes_with_rays_in_every_view` checks that in each view, the march reads the ray scene where the quality traces shadows and the traced pipeline is ready, and not without one, without traced shadows, or in the overdraw view. `the_probes_update_on_the_compute_queue_and_pass_validation` checks that the ambient pass reads the probes on the compute queue, for a pass after it to read.
 - `the_blend_follows_a_light_that_changes_evenly_with_depth` runs an Odin port of the blend (`fume_blend`) in rounds of 1, 3, 4 and 16 steps. The blend of a light that changes evenly with depth is exact between the first step's middle and the last's, and holds the ends' values outside them.
 - `a_frame_with_fumes_marches_them_in_every_view` also checks that under FSR, the upscalers' mask reads the march's light (see [Other views and modes](#other-views-and-modes)).
 
@@ -383,7 +432,7 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 - **The shadows.** The lookups of the shadow maps at each sample are most of the difference between the levels.
   - Medium, with the virtual shadow map, is the slowest: about twice High.
   - Low, with the cascades, is about 1.3 times High.
-  - At High and Ultra, the sun and the lamps have channels of the traced mask, so a sample looks up no shadow map for them (#719).
+  - At High and Ultra, the sun and the lamps have channels of the traced mask, so a sample looks up no shadow map for them. These times are from before #719, when such a sample traced no ray either (see [The traced lights](#the-traced-lights)).
 - **Against #713.** In #713's measurements, the unlit march took 0.05 to 0.11 ms for the puff at Ultra. The composite still takes 0.012 ms.
 - **The other surfaces, each step against each span,** at a render scale of 100%. The side view looks along +x at the puff from 2.8 m, through the moment-based red and green glass, which covers about half of it.
 
@@ -697,9 +746,10 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **Mirrors see no fume shadow.** A reflection probe's capture copies the lights without their shadow views.
 - **The shadow views take the casters' sequence boxes,** so a view around a sequence whose frames move far marches empty texels too.
 - **A thin, dense volume** in a view of a long range shadows a little in front of itself, between it and the light, as the moments' bound does. A volume across 1% of a light's range, at an optical depth of 6, lets 0.89 of the light through half its depth in front of it, and 0.69 at its near side. In front of a directional view's near side, it casts none.
-- **The traced lights are not shadowed.** At High and up with `Ray_Query`, the sun and the first lights have a channel of the traced mask and no shadow map, so the world does not shadow them at a sample (#719).
-- **The world probes' light is the pixel's.** With the world probes, a volume takes the GI's light at the opaque surface behind it, not its own (#719).
-- **The ambient light follows what is behind a volume.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, with its ambient light alone, a dense puff in front of the horizon showed a step of about 10% there, in 8-bit values on the screen.
+- **The traced lights' rays cost.** Each lit sample traces a ray toward each light of the mask that reaches it, 0.10 ms in the fume shaft scene. A ray starts at its sample with no offset, so a sample that touches an opaque surface can be shadowed by it.
+- **The rays' light is hard.** A ray goes toward a light's middle, so a light with a size casts a hard shadow in a volume.
+- **The world probes' light is at a volume's middle.** Each volume takes one ambient light, at the middle of its shown frame's box, so a large volume in a place where the light changes takes the light of one place. A middle in a wall, where no probe answers, takes the frame's ambient light.
+- **The ambient light follows what is behind a volume, without the world probes.** Each ray takes the GI at its own pixel's surface, or the frame's ambient light on the sky. So where the background changes, as at a horizon behind a puff, the puff's ambient light can change too. Under the glass scene's sky, with its ambient light alone, a dense puff in front of the horizon showed a step of about 10% there, in 8-bit values on the screen.
 - **The shared light is a block's.** Below full rate, a sample takes the lights' light of two lit samples of its block, at its step and a neighbor's, blended (see [The shared light](#the-shared-light)). So where the light changes within a block or a round, as at the edge of a shadow inside the smoke, it is spread over 2 or 4 pixels and over the round's steps. Temporal AA averages the places as they turn. Without it, the places stay, and so does their pattern.
 - **The rate is the wave's,** and it does not rise again in a frame. A wave whose lanes enter the smoke at different depths stays at full rate until its last lane is inside. Where the rate changes from one wave to the next, the waves' blocks can show in the `Fume_Rate` view.
 - **Rounds stay inside a segment.** A short segment's last round shares fewer steps. A segment of one step has one lit sample, which the whole block takes as it is.

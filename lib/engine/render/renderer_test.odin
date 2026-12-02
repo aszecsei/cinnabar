@@ -1447,6 +1447,8 @@ View_Record :: struct {
 	fumes:                                               int,
 	fumes_lit:                                           bool,
 	marks_volume:                                        bool,
+	// Whether the debug hook's frame's march traced the ray scene.
+	fumes_traced:                                        bool,
 	// Whether the debug hook's frame's upscaler motion pass, which writes the upscalers' mask, read the fumes' light.
 	mask_reads_fumes:                                    bool,
 	// The lights that the debug hook's frame flagged with a shadow view of the fumes, whether its "fume shadows" pass was
@@ -1496,6 +1498,7 @@ RECORD_HOOKS :: Frame_Hooks {
 		}
 		clear(&rec.passes)
 		rec.fumes_lit, rec.mask_reads_fumes = false, false
+		rec.fumes_traced = false
 		rec.marks_volume = virtual_marks_volume(f)
 		rec.fume_lights = 0
 		if f.lights != nil {
@@ -1541,6 +1544,11 @@ RECORD_HOOKS :: Frame_Hooks {
 					use.buffer &&
 					use.reads &&
 					Buffer(use.index + 1) == f.exposure
+				rec.fumes_traced ||=
+					ray_scene_accel(f) != 0 &&
+					use.buffer &&
+					use.reads &&
+					Accel(use.index + 1) == ray_scene_accel(f)
 			}
 		}
 		if rec.lines > 0 {
@@ -3178,6 +3186,102 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 			record_a.passes[name],
 		)
 	}
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// In every view, the march traces the lights of the shadow mask. Without its traced pipeline, or where the quality traces no
+// shadows, it is the plain march, and the overdraw view, which lights nothing, traces nothing. These frames draw no mesh, so
+// they have no world probes and no pass finds the volumes' ambient light.
+@(test)
+a_traced_frame_marches_fumes_with_rays_in_every_view :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	fumes := &r.fumes
+	for p in ([]^Shader_Pipeline{&fumes.march, &fumes.march_traced, &fumes.ambient, &r.transparency_composite, &r.debug_view}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x09,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	fill_world(rig.w)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {0, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	extras := [1]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	expect :: proc(
+		t: ^testing.T,
+		rec: View_Record,
+		name: string,
+		traced: bool,
+		loc := #caller_location,
+	) {
+		testing.expectf(t, rec.passes["fume march"] == 1, "%s: no march", name, loc = loc)
+		testing.expectf(t, rec.fumes_traced == traced, "%s: traced %v", name, !traced, loc = loc)
+		testing.expectf(t, rec.passes["fume ambient"] == 0, "%s: an ambient pass", name, loc = loc)
+	}
+
+	// The first frame copies the fume, which draws from the next.
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	expect(t, record_a, "own view", true)
+	expect(t, record_b, "extra view", true)
+
+	q := r.quality
+	q.shadows.ray_traced = false
+	desc.quality = &q
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	expect(t, record_a, "maps", false)
+	desc.quality = nil
+
+	desc.debug_view = .Transparent_Overdraw
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	expect(t, record_a, "overdraw", false)
+	desc.debug_view = .Lit
+
+	platform.gpu_destroy_pipeline(fumes.march_traced.pipeline)
+	fumes.march_traced.pipeline = {}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	expect(t, record_a, "without the traced march", false)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
