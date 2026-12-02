@@ -137,6 +137,8 @@ Hit_Scratch :: struct {
 	order:     gpu.Buffer,
 	bins:      gpu.Buffer,
 	arguments: gpu.Buffer,
+	// Made for the capacity by the cache's lookup (ensure_cache_words), and destroyed when the capacity grows, so a batch
+	// that no cache reads has none.
 	cache:     gpu.Buffer,
 }
 
@@ -638,13 +640,10 @@ ensure_hit_scratch :: proc(r: ^Renderer, batch, count: int) -> ^Hit_Scratch {
 	if count > s.capacity || s.order == {} {
 		platform.gpu_destroy_buffer(s.order)
 		platform.gpu_destroy_buffer(s.cache)
+		s.cache = {}
 		s.capacity = max(count, s.capacity * 2, 4096)
 		s.order = platform.gpu_create_buffer(
 			{size = u32(s.capacity * 4), usage = {.Storage}, label = "hit order"},
-			nil,
-		)
-		s.cache = platform.gpu_create_buffer(
-			{size = u32(s.capacity * 8), usage = {.Storage}, label = "hit cache words"},
 			nil,
 		)
 	}

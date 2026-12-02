@@ -30,8 +30,8 @@ struct Cache_Push {
 	Translucency translucency;
 };
 
-// Match GI_CACHE_LEVELS, GI_CACHE_KEY_BITS, GI_CACHE_REACH, GI_CACHE_SLOT_SIZE, GI_CACHE_MEAN, GI_CACHE_BUCKETS and
-// GI_CACHE_NEW in lib/engine/render/gi_cache.odin.
+// Match GI_CACHE_LEVELS, GI_CACHE_KEY_BITS, GI_CACHE_REACH, GI_CACHE_SLOT_SIZE, GI_CACHE_MEAN, GI_CACHE_BUCKETS,
+// GI_CACHE_NEW and GI_CACHE_PROBE_STEPS in lib/engine/render/gi_cache.odin.
 static const uint CACHE_LEVELS = 4;
 static const uint CACHE_KEY_BITS = 9;
 static const uint CACHE_KEY_MASK = (1u << CACHE_KEY_BITS) - 1;
@@ -164,13 +164,13 @@ int3 cache_unwrap(Cache_Level l, uint3 low) {
 
 // cache_specular is the luminance of a cell's specular albedo along a view at n·v: its F0 by the environment BRDF's
 // scale, plus its bias, as the Lit model's shade_indirect gives it (see hit_environment), or 0 for a surface without a
-// specular part.
+// specular part. The fit's bias is below 0 for a rough surface, as hit shading's saturated specular albedo is not.
 float cache_specular(float f0, float roughness, float n_v, bool none) {
 	if (none) {
 		return 0;
 	}
 	float2 environment = hit_environment(roughness, n_v);
-	return f0 * environment.x + environment.y;
+	return max(f0 * environment.x + environment.y, 0);
 }
 
 #endif

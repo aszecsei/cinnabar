@@ -185,3 +185,56 @@ the_refresh_takes_new_cells_first_then_the_oldest_within_its_budget :: proc(t: ^
 		)
 	}
 }
+
+@(test)
+a_lookup_finds_its_key_past_an_expired_slot_and_takes_an_expired_slot_before_an_empty_one :: proc(
+	t: ^testing.T,
+) {
+	SLOTS :: 64
+	keys, used: [SLOTS]u32
+	frame := u32(1000)
+	old := frame - GI_CACHE_EVICT_AGE - 1
+	// Four keys whose probing starts at the same slot.
+	start := split_hash(cache_key(0, 1, {})) & (SLOTS - 1)
+	alike: [4]u32
+	n := 0
+	for low := u32(0); n < len(alike); low += 1 {
+		key := cache_key(0, 1, {0, 0, low})
+		if split_hash(key) & (SLOTS - 1) == start {
+			alike[n] = key
+			n += 1
+		}
+	}
+	a, b, c, d := alike[0], alike[1], alike[2], alike[3]
+	at, take := cache_probe(keys[:], used[:], a, frame)
+	testing.expect_value(t, take, Cache_Take.Empty)
+	testing.expect_value(t, at, start)
+	// A at the start, unused for longer than the eviction's age, and B after it, in use.
+	next := (start + 1) & (SLOTS - 1)
+	keys[start], used[start] = a, old
+	keys[next], used[next] = b, frame - 1
+	// B's lookup finds B, and does not take A's slot for a second B.
+	at, take = cache_probe(keys[:], used[:], b, frame)
+	testing.expect_value(t, take, Cache_Take.Found)
+	testing.expect_value(t, at, next)
+	// A's lookup finds A, however old.
+	at, take = cache_probe(keys[:], used[:], a, frame)
+	testing.expect_value(t, take, Cache_Take.Found)
+	testing.expect_value(t, at, start)
+	// C's lookup takes A's slot, the first expired one, before the empty one after B.
+	at, take = cache_probe(keys[:], used[:], c, frame)
+	testing.expect_value(t, take, Cache_Take.Expired)
+	testing.expect_value(t, at, start)
+	// A slot that a key just took, whose frame of use is not stored yet, is not expired: D takes the empty one.
+	used[start] = 0
+	at, take = cache_probe(keys[:], used[:], d, frame)
+	testing.expect_value(t, take, Cache_Take.Empty)
+	testing.expect_value(t, at, (start + 2) & (SLOTS - 1))
+	// A full run of slots in use has no slot for D.
+	for i in u32(0) ..< GI_CACHE_PROBE_STEPS {
+		s := (start + i) & (SLOTS - 1)
+		keys[s], used[s] = cache_key(1, 1, {0, 0, i}), frame
+	}
+	at, take = cache_probe(keys[:], used[:], d, frame)
+	testing.expect_value(t, take, Cache_Take.None)
+}

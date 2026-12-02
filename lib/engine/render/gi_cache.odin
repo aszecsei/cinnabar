@@ -41,10 +41,12 @@ GI_CACHE_MAX_AGE :: 30
 GI_CACHE_SURFACE_AGE :: 240
 // A slot that no hit has used for this many frames can go to another cell.
 GI_CACHE_EVICT_AGE :: 120
+// A key's slot is found within this many slots of its hash. Match CACHE_PROBE_STEPS in gi_cache.hlsli.
+GI_CACHE_PROBE_STEPS :: 16
 // The refresh takes the cells that hits used in this frame or the frame before: the world probes' this frame, and the
 // other clients' last frame, whose hits come after it.
 GI_CACHE_USED_AGE :: 1
-// A cell's light is the mean of its last refreshes, at most this many.
+// A cell's light is the mean of its first refreshes, this many, then a 1 / GI_CACHE_MEAN share of each new one.
 GI_CACHE_MEAN :: 4
 // The refresh's priorities: 0 is a slot that is not a candidate, 1 to GI_CACHE_NEW - 1 a cell's age in frames, and
 // GI_CACHE_NEW a cell whose surface has no light yet.
@@ -56,17 +58,20 @@ GI_CACHE_GROUP :: 64
 // threshold bucket gave.
 GI_CACHE_COUNTERS_SIZE :: GI_CACHE_BUCKETS * 4 + 16
 
-// Gi_Cache_Params are the cache at a level: its slots, a power of two, and the cells that a frame lights again.
+// Gi_Cache_Params are the cache at a level: its slots, a power of two, or 0 for a level without the cache, and the cells
+// that a frame lights again.
 Gi_Cache_Params :: struct {
 	slots:  u32,
 	budget: u32,
 }
 
+// Below Ultra, the cache saved at most what it cost in Sponza's nave (see
+// docs/rendering/global-illumination.md#measured), so only Ultra has it.
 @(rodata)
 GI_CACHE_PARAMS := [Quality_Level]Gi_Cache_Params {
-	.Low = {slots = 1 << 17, budget = 4096},
-	.Medium = {slots = 1 << 18, budget = 8192},
-	.High = {slots = 1 << 19, budget = 16384},
+	.Low = {},
+	.Medium = {},
+	.High = {},
 	.Ultra = {slots = 1 << 19, budget = 32768},
 }
 
@@ -194,10 +199,7 @@ gi_cache_init :: proc(c: ^Gi_Cache) {
 
 gi_cache_destroy :: proc(c: ^Gi_Cache, platform: ^core.Platform_API) {
 	destroy_shader_pipeline(&c.pipeline, platform)
-	for b in ([]gpu.Buffer{c.hits, c.surfaces, c.rays}) {
-		platform.gpu_destroy_buffer(b)
-	}
-	c.hits, c.surfaces, c.rays, c.capacity = {}, {}, {}, 0
+	gi_cache_destroy_batch(c, platform)
 }
 
 @(private)
@@ -317,6 +319,44 @@ cache_unwrap :: proc(l: Cache_Level, low: [3]u32) -> (c: [3]i32) {
 		c[axis] = ((i32(low[axis]) - l.low[axis] + GI_CACHE_REACH) & m) - GI_CACHE_REACH
 	}
 	return
+}
+
+// Cache_Take is how a lookup comes to its key's slot: the slot holds the key, it is empty, or no hit has used it for
+// longer than GI_CACHE_EVICT_AGE.
+Cache_Take :: enum {
+	None,
+	Found,
+	Empty,
+	Expired,
+}
+
+// cache_probe matches the lookup's probing in gi_cache.hlsl, for one hit alone: from the key's hash, within
+// GI_CACHE_PROBE_STEPS slots, the slot that holds the key, before the first empty slot; or else the first slot on the
+// way that no hit has used for long, or else that empty slot. A key leaves a slot only for another key, so no slot after
+// an empty one holds it. A slot whose frame of use is 0 was just taken, and is not expired.
+cache_probe :: proc(keys, used: []u32, key, frame: u32) -> (at: u32, take: Cache_Take) {
+	mask := u32(len(keys) - 1)
+	at = split_hash(key) & mask
+	expired: Maybe(u32)
+	for _ in 0 ..< GI_CACHE_PROBE_STEPS {
+		if keys[at] == key {
+			return at, .Found
+		}
+		if keys[at] == 0 {
+			if e, ok := expired.?; ok {
+				return e, .Expired
+			}
+			return at, .Empty
+		}
+		if expired == nil && used[at] != 0 && frame - used[at] > GI_CACHE_EVICT_AGE {
+			expired = at
+		}
+		at = (at + 1) & mask
+	}
+	if e, ok := expired.?; ok {
+		return e, .Expired
+	}
+	return 0, .None
 }
 
 // Cache_Candidate is what the refresh's scan reads of a slot.
@@ -444,13 +484,21 @@ gi_cache_destroy_batch :: proc(c: ^Gi_Cache, platform: ^core.Platform_API) {
 }
 
 // begin_gi_cache places the frame's cache around the camera, after the world probes took their turn at hit shading. It
-// is nil without the cache's pipeline, or when an upload or the storage cannot be made; then no hit reads it, and no
-// cell is lit. New slots are emptied first.
+// is nil at a level without the cache, without the cache's pipeline, or when an upload or the storage cannot be made;
+// then no hit reads it, and no cell is lit. New slots are emptied first.
 @(private)
 begin_gi_cache :: proc(f: ^Frame, level: Quality_Level) -> ^Gi_Cache_Frame {
 	r := f.renderer
 	platform := r.platform
 	shared := &r.gi.cache
+	params := GI_CACHE_PARAMS[level]
+	s := &f.state.gi.cache
+	// A level without the cache keeps no slots, so a level with it starts from empty ones: cells kept while the frames
+	// stood still would read as fresh.
+	if params.slots == 0 {
+		gi_cache_state_destroy(s, platform)
+		return nil
+	}
 	if !pipeline_ready(platform, &shared.pipeline) {
 		return nil
 	}
@@ -458,8 +506,6 @@ begin_gi_cache :: proc(f: ^Frame, level: Quality_Level) -> ^Gi_Cache_Frame {
 	if !ok {
 		return nil
 	}
-	params := GI_CACHE_PARAMS[level]
-	s := &f.state.gi.cache
 	if !ensure_cache_storage(r, s, params) {
 		return nil
 	}
@@ -534,7 +580,9 @@ add_cache_lookup :: proc(
 	name: string,
 ) {
 	c := inputs.cache
-	if c == nil || batch.count == 0 {
+	if c == nil ||
+	   batch.count == 0 ||
+	   !ensure_cache_words(f.renderer.platform, reservation.scratch) {
 		return
 	}
 	g := f.graph
@@ -568,6 +616,18 @@ add_cache_lookup :: proc(
 	declare_translucency_reads(f, p)
 }
 
+// ensure_cache_words makes a batch's cache words for its capacity, 8 bytes a ray. It is false when they cannot be made.
+@(private = "file")
+ensure_cache_words :: proc(platform: ^core.Platform_API, s: ^Hit_Scratch) -> bool {
+	if s.cache == {} {
+		s.cache = platform.gpu_create_buffer(
+			{size = u32(s.capacity * 8), usage = {.Storage}, label = "hit cache words"},
+			nil,
+		)
+	}
+	return s.cache != {}
+}
+
 // add_cache_capture gives each cell that a client's hit asked for that hit's shaded surface, after its hit shading.
 @(private)
 add_cache_capture :: proc(
@@ -577,8 +637,9 @@ add_cache_capture :: proc(
 	shaded: Hit_Shaded,
 	name: string,
 ) {
+	// Without its words, the batch's lookup did not run.
 	c := inputs.cache
-	if c == nil || shaded.count == 0 {
+	if c == nil || shaded.count == 0 || reservation.scratch.cache == {} {
 		return
 	}
 	g := f.graph

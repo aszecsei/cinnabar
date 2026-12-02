@@ -144,10 +144,14 @@ void lookup(Cache_Grid grid, uint ray) {
 	uint key = cache_key(level, bin, uint3(l.low.xyz + c));
 	uint check = cache_check(level, bin, cache_cell_of(l, c));
 
-	// The key's slot, within the probing: an empty slot, or one that no hit has used for long, goes to it.
+	// The key's slot, as cache_probe in lib/engine/render/gi_cache.odin finds it: the slot that holds the key, before the
+	// first empty slot, or else the first slot on the way that no hit has used for long, or else that empty slot. A key is
+	// never taken out of a slot but by another key, so no slot after an empty one holds it.
 	RWByteAddressBuffer slots = cn_rw_buffer(grid.slots);
 	uint at = lowbias32(key) & grid.mask;
 	uint found = CACHE_NONE;
+	uint expired = CACHE_NONE;
+	uint expired_used = 0;
 	for (uint step = 0; step < CACHE_PROBE_STEPS; step++) {
 		uint address = at * CACHE_SLOT_SIZE;
 		uint k = slots.Load(address + CACHE_KEY);
@@ -155,13 +159,14 @@ void lookup(Cache_Grid grid, uint ray) {
 			found = at;
 			break;
 		}
-		if (k == 0 || grid.frame - slots.Load(address + CACHE_USED) > grid.evict_age) {
+		if (k == 0) {
+			if (expired != CACHE_NONE) {
+				break;
+			}
 			uint original;
-			slots.InterlockedCompareExchange(address + CACHE_KEY, k, key, original);
-			if (original == k) {
-				// Its surface and light are another cell's, or none, until a hit gives it its own.
-				slots.Store(address + CACHE_CHECK, 0);
-				slots.Store(address + CACHE_LIT, 0);
+			slots.InterlockedCompareExchange(address + CACHE_KEY, 0, key, original);
+			if (original == 0) {
+				// Its frame of use is 0 until this store, and a slot of frame 0 is never taken from its key.
 				slots.Store(address + CACHE_USED, grid.frame);
 				found = at;
 				break;
@@ -170,8 +175,29 @@ void lookup(Cache_Grid grid, uint ray) {
 				found = at;
 				break;
 			}
+			// Another cell took it first: the probing goes on past it.
+		} else if (expired == CACHE_NONE) {
+			uint used = slots.Load(address + CACHE_USED);
+			if (used != 0 && grid.frame - used > grid.evict_age) {
+				expired = at;
+				expired_used = used;
+			}
 		}
 		at = (at + 1) & grid.mask;
+	}
+	if (found == CACHE_NONE && expired != CACHE_NONE) {
+		// The hit that moves the slot's frame of use to this frame takes it, so one hit a frame takes a slot, and a hit
+		// that uses its old cell keeps it. A hit that loses lights itself this frame, as the hit that won may hold its key.
+		uint address = expired * CACHE_SLOT_SIZE;
+		uint original;
+		slots.InterlockedCompareExchange(address + CACHE_USED, expired_used, grid.frame, original);
+		if (original == expired_used) {
+			// Its surface and light are another cell's until a hit gives it its own.
+			slots.Store(address + CACHE_CHECK, 0);
+			slots.Store(address + CACHE_LIT, 0);
+			slots.Store(address + CACHE_KEY, key);
+			found = expired;
+		}
 	}
 	if (found == CACHE_NONE) {
 		return;
@@ -184,6 +210,12 @@ void lookup(Cache_Grid grid, uint ray) {
 		if (cache_claim(slots, address, head.w, grid.frame)) {
 			cache_rays.Store2(ray * 8, uint2(found | CACHE_CAPTURE, check));
 		}
+		return;
+	}
+	// An old surface is taken again, so that a material's change reaches the cell, an emitter's or a glossy surface's
+	// too, which no hit reads.
+	if (grid.frame - head.w > grid.surface_age && cache_claim(slots, address, head.w, grid.frame)) {
+		cache_rays.Store2(ray * 8, uint2(found | CACHE_CAPTURE, check));
 		return;
 	}
 	// The frame of its light, its light, its place and its normal; its albedo, emission, mean's count and flags.
@@ -205,11 +237,6 @@ void lookup(Cache_Grid grid, uint ray) {
 	if (head.z != grid.frame) {
 		slots.Store(address + CACHE_USED, grid.frame);
 	}
-	// An old surface is taken again, so that a material's change reaches the cell.
-	if (grid.frame - head.w > grid.surface_age && cache_claim(slots, address, head.w, grid.frame)) {
-		cache_rays.Store2(ray * 8, uint2(found | CACHE_CAPTURE, check));
-		return;
-	}
 	// A cell without light, or with light too old, lets the hit light itself; the refresh lights it, as it is used.
 	if (light.x == 0 || grid.frame - light.x > grid.max_age) {
 		return;
@@ -230,15 +257,23 @@ void capture(Cache_Grid grid, uint ray) {
 	if (word.x == CACHE_NONE || (word.x & CACHE_CAPTURE) == 0) {
 		return;
 	}
+	// A surface that is not the material's is not the cell's: the fallback's, whose hit pipeline may not be ready yet, or
+	// a masked material's hole.
 	Hit_Surface s = load_hit_surface(push.surfaces, ray);
-	if ((hit_flags(s) & (HIT_SURFACE_BACK | HIT_SURFACE_TRANSLUCENT)) != 0) {
+	if ((hit_flags(s) & (HIT_SURFACE_FALLBACK | HIT_SURFACE_CUTOUT | HIT_SURFACE_BACK | HIT_SURFACE_TRANSLUCENT)) != 0) {
 		return;
 	}
 	RWByteAddressBuffer slots = cn_rw_buffer(grid.slots);
 	uint address = (word.x & CACHE_SLOT_MASK) * CACHE_SLOT_SIZE;
 	uint key = slots.Load(address + CACHE_KEY);
-	Cache_Level l = grid.levels[cache_key_level(key)];
-	float3 corner = l.corner.xyz + float3(cache_unwrap(l, cache_key_low(key))) * l.corner.w;
+	uint level = cache_key_level(key);
+	Cache_Level l = grid.levels[level];
+	int3 c = cache_unwrap(l, cache_key_low(key));
+	// A slot that another cell took after the lookup is left: its key names a cell of another check.
+	if (cache_check(level, cache_key_bin(key), cache_cell_of(l, c)) != word.y) {
+		return;
+	}
+	float3 corner = l.corner.xyz + float3(c) * l.corner.w;
 	float3 within = saturate((s.position - frame.camera_offset.xyz - corner) / l.corner.w);
 	uint3 q = min(uint3(within * 256), 255u);
 	// The specular albedo's F0, from the specular albedo along the ray, by the environment BRDF at the ray's n·v.
@@ -247,11 +282,13 @@ void capture(Cache_Grid grid, uint ray) {
 	float2 environment = hit_environment(roughness, saturate(dot(hit_unpack_unit(s.normal), -direction)));
 	float specular = dot(hit_specular(s), CACHE_LUMA);
 	float f0 = saturate((specular - environment.y) / max(environment.x, 1e-3));
-	// A cell that held another cell's surface has no light of its own yet, and takes this hit's point and normal. A cell
-	// that takes its surface again keeps its point and its normal, so its light does not step to another point's, as
-	// across a shadow's edge, and takes only the material, which a change of the material moves.
+	// A cell that held another cell's surface has no light of its own yet, and takes this hit's point and normal; its use
+	// is this frame's, as a cell of the same key that the camera left had an older one. A cell that takes its surface
+	// again keeps its point and its normal, so its light does not step to another point's, as across a shadow's edge, and
+	// takes only the material, which a change of the material moves.
 	uint place = slots.Load(address + CACHE_PLACE) & 0xffffff;
 	if (slots.Load(address + CACHE_CHECK) != word.y) {
+		slots.Store(address + CACHE_USED, grid.frame);
 		slots.Store(address + CACHE_LIT, 0);
 		slots.Store(address + CACHE_COUNT, 0);
 		slots.Store(address + CACHE_NORMAL, s.geometric);
