@@ -1686,12 +1686,13 @@ fume_place_source :: proc(local: [2]u32, rate: Fume_Rate, turn, k: u32) -> [2]u3
 
 // fume_blend is the two steps of a round of count steps whose lit samples step j takes, and the second's weight, for a
 // lane whose samples are jitter of a step in: the lit samples, each taken as at the middle of its step, interpolated at
-// the lane's own sample, and held before the first middle and past the last. As fume_blend in fume_march.hlsli has it.
+// the lane's own sample, and held before the first middle and past the last. Where the second has no weight, it is the
+// first. As fume_blend in fume_march.hlsli has it.
 fume_blend :: proc(j: u32, jitter: f32, count: u32) -> (a, b: u32, w: f32) {
 	y := clamp(f32(j) + jitter - 0.5, 0, f32(count - 1))
 	a = min(u32(y), count - 1)
-	b = min(a + 1, count - 1)
 	w = y - f32(a)
+	b = w > 0 ? a + 1 : a
 	return
 }
 

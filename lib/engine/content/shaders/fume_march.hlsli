@@ -108,13 +108,14 @@ struct Fume_Blend {
 // fume_blend is the light of step j of a round of count steps, for a lane whose samples are jitter of a step in: the
 // round's lit samples, each taken as at the middle of its step, interpolated at the lane's own sample. So the lane's blue
 // noise, which jitters its depth at full rate, blends the light as well, and the frames' temporal AA averages it. Before
-// the first middle and past the last, it holds. As fume_blend in lib/engine/render/fumes.odin has it.
+// the first middle and past the last, it holds. Where the second has no weight, it is the first, so that a lit sample that
+// counts for nothing cannot leave the step without light. As fume_blend in lib/engine/render/fumes.odin has it.
 Fume_Blend fume_blend(uint j, float jitter, uint count) {
 	float y = clamp(float(j) + jitter - 0.5, 0, float(count - 1));
 	Fume_Blend b;
 	b.a = min(uint(y), count - 1);
-	b.b = min(b.a + 1, count - 1);
 	b.w = y - float(b.a);
+	b.b = b.w > 0 ? b.a + 1 : b.a;
 	return b;
 }
 

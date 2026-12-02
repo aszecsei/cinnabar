@@ -284,7 +284,7 @@ The talk's GPU capture showed that most of a sample's cost is its light, not its
 - **It starts** at `Fume_Params.first_rate`.
 - **It drops** at the start of a round, when the largest transmittance of the wave's lanes that still march is under `half_under` or `quarter_under` (`fume_rate_next`).
   - A lane that has not entered the volumes yet counts with all its light, so the rate stays full until every lane of the wave is inside.
-  - A lane past its last exit, or behind 99% of the volumes, does not count.
+  - A lane past its last exit, or behind 99% of the volumes, does not count. Where no lane counts, the wave has finished, and its march ends before the round, so a finished wave neither drops its rate nor lights a round.
   - The rate does not rise again in that frame's march.
 - **The deepest rate.** A wave drops at most to the deepest rate whose blocks it holds whole (see [The table of lanes](#the-table-of-lanes)).
 - **The reference** is the same shader with a first rate of full and thresholds of 0, which never drops. Where a wave's rate stays full, the reference and the shared march draw the same pixels.
@@ -303,7 +303,7 @@ The talk's GPU capture showed that most of a sample's cost is its light, not its
 - **Rounds are inside a segment.** A segment's [steps](#the-waves-volumes) go in rounds from its start, since the next segment has other volumes and another step. So a segment's last round can be shorter than the rate's.
 - **At the start of a round,** each lane lights one sample of its own ray: at the round's step that has the lane's place in its block (`fume_place`), at the depth where the lane's own sample of that step is. So the block has one lit sample at each step of the round, each from another pixel.
   - A lane whose place is past a short round's end lights nothing.
-  - A lane lights its sample wherever that sample is in front of its opaque surface: also in a hole, past its own last exit, or behind 99% of the volumes. A sample without density takes the mean of its segment's volumes' anisotropies.
+  - A lane lights its sample wherever that sample is in front of its opaque surface: also in a hole, past its own last exit, or behind 99% of the volumes. A sample without density takes the mean of its segment's volumes' anisotropies. In a segment of one volume, that is the volume's own, so a lit sample there looks up no density.
 - **The places turn** with the frame's number, with temporal AA or an upscaler (`Fume_March_Push.turn`). So each pixel lights each step of a round in turn. Without either, the places stay, as the noise does.
 - **Then each lane takes all the steps of the round** with its own density, transmittance, depth and moments. At each step, it takes the block's light for that step, through [the blend](#the-blend).
 - **A sample that cannot be read** is one whose lane's ray ended at an opaque surface before the step. Where either of a step's two lit samples is one, the lane lights its own sample of that step itself.
@@ -313,7 +313,7 @@ The talk's GPU capture showed that most of a sample's cost is its light, not its
 Without a blend, the talk saw noise and trails under temporal AA, even deep in the smoke, and the thresholds had to be so low that they saved nothing. With it, the thresholds can be high.
 
 - **Two neighbors.** A lane takes the lit samples of two neighboring steps of the round, each as at the middle of its step, and blends them linearly at the depth of its own sample (`fume_blend`). That depth is its blue noise's share of a step into the step, as at full rate. So the noise that jitters the depth at full rate blends the light at the other rates, and temporal AA averages both.
-- **At the round's ends,** before the first step's middle and past the last's, the blend holds the end's sample.
+- **At the round's ends,** before the first step's middle and past the last's, the blend holds the end's sample. There, and at a step's exact middle, the second sample has no weight and is the first one, so it cannot leave the step without a light when its ray ended early.
 - **A light that changes evenly with depth** comes out exact between the first middle and the last. A test checks it.
 
 #### The table of lanes
@@ -417,43 +417,46 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 
 **The setup.** These are measurements of the fumes sample (see [The wave's volumes](#the-waves-volumes)) at 1280 × 720 on an RTX 5090, in a scene view.
 - **The views:** from 2.6 m, where the puffs fill about half of the screen, and from the sample's Camera, 5.5 m.
-- **The times:** `fume march` under temporal AA at a render scale of 100%. Each is the mean of two `editorctl timing` medians of 9 summaries, from two passes over every arm about 20 minutes apart. The two passes differ by 6% at the median, and by up to 19%.
+- **The times:** `fume march` under temporal AA at a render scale of 100%. Each is the mean of two `editorctl timing` medians of 9 summaries, from two passes over every arm about 20 minutes apart. The two passes differ by 0.7% at the median, and by up to 9%.
 - **The arms:** each row of the levels' table is an arm of the march with the row's values in place of the push's, through a temporary copy of the shader. Main's march is the shader before this phase.
 
 | From 2.6 m | Low | Medium | High | Ultra | Against main's march |
 |---|--:|--:|--:|--:|--:|
-| Main's march | 5.77 ms | 5.62 ms | 5.58 ms | 5.55 ms | |
-| The reference | 5.78 ms | 5.87 ms | 5.72 ms | 5.66 ms | +2% |
-| Low's row | 2.31 ms | 2.53 ms | 2.22 ms | 2.33 ms | −58% |
-| Medium's row | 4.01 ms | 3.96 ms | 3.69 ms | 3.84 ms | −31% |
-| High's row | 4.12 ms | 4.10 ms | 4.07 ms | 4.22 ms | −27% |
-| Ultra's row | 4.51 ms | 4.49 ms | 4.43 ms | 4.47 ms | −20% |
-| Half under 0.8, quarter under 0.5 | 3.23 ms | 3.27 ms | 3.23 ms | 3.38 ms | −42% |
-| High's row, waves of 16 | 4.54 ms | 4.53 ms | 4.15 ms | 4.30 ms | −22% |
-| High's row, waves of 8 | 5.90 ms | 5.83 ms | 5.61 ms | 5.58 ms | +2% |
+| Main's march | 5.22 ms | 5.22 ms | 5.13 ms | 4.99 ms |  |
+| The reference | 5.24 ms | 5.27 ms | 5.14 ms | 4.99 ms | 0% |
+| Low's row | 1.87 ms | 2.00 ms | 1.98 ms | 2.05 ms | −62% |
+| Medium's row | 3.17 ms | 3.24 ms | 3.35 ms | 3.47 ms | −36% |
+| High's row | 3.51 ms | 3.54 ms | 3.56 ms | 3.61 ms | −31% |
+| Ultra's row | 3.99 ms | 4.00 ms | 3.78 ms | 3.81 ms | −24% |
+| Half under 0.8, quarter under 0.5 | 3.14 ms | 2.98 ms | 2.87 ms | 2.83 ms | −43% |
+| High's row, waves of 16 | 3.93 ms | 3.90 ms | 3.71 ms | 3.76 ms | −26% |
+| High's row, waves of 8 | 5.31 ms | 5.26 ms | 5.14 ms | 5.00 ms | +1% |
 
 | From the Camera | Low | Medium | High | Ultra | Against main's march |
 |---|--:|--:|--:|--:|--:|
-| Main's march | 2.52 ms | 2.56 ms | 2.49 ms | 2.48 ms | |
-| The reference | 2.69 ms | 2.73 ms | 2.65 ms | 2.67 ms | +7% |
-| Low's row | 0.85 ms | 0.96 ms | 1.02 ms | 0.91 ms | −63% |
-| Medium's row | 1.72 ms | 1.96 ms | 1.80 ms | 1.86 ms | −27% |
-| High's row | 1.74 ms | 1.94 ms | 1.82 ms | 1.97 ms | −26% |
-| Ultra's row | 1.98 ms | 2.06 ms | 2.00 ms | 2.06 ms | −19% |
-| Half under 0.8, quarter under 0.5 | 1.54 ms | 1.79 ms | 1.64 ms | 1.80 ms | −33% |
+| Main's march | 2.19 ms | 2.28 ms | 2.32 ms | 2.35 ms |  |
+| The reference | 2.21 ms | 2.26 ms | 2.31 ms | 2.41 ms | 0% |
+| Low's row | 0.70 ms | 0.71 ms | 1.22 ms | 0.79 ms | −63% |
+| Medium's row | 1.43 ms | 1.52 ms | 1.54 ms | 1.61 ms | −33% |
+| High's row | 1.51 ms | 1.58 ms | 1.59 ms | 1.74 ms | −30% |
+| Ultra's row | 1.70 ms | 1.81 ms | 1.64 ms | 1.86 ms | −23% |
+| Half under 0.8, quarter under 0.5 | 1.32 ms | 1.38 ms | 1.57 ms | 1.54 ms | −37% |
+| High's row, waves of 16 | 1.59 ms | 1.68 ms | 1.59 ms | 1.79 ms | −27% |
+| High's row, waves of 8 | 2.20 ms | 2.25 ms | 2.34 ms | 2.42 ms | +1% |
 
-- **The savings.** High's row takes about a quarter less than main's march, and Low's row, which starts at half rate, about 60% less. The talk measured about half on its heavy smoke gadget. The levels' presets change the shadows, not the rate, so each row saves about the same at each of them.
+- **The savings.** High's row takes about 30% less than main's march, and Low's row, which starts at half rate, about 62% less. The talk measured about half on its heavy smoke gadget. The levels' presets change the shadows, not the rate, so each row saves about the same at each of them.
 - **Under FSR** at a render scale of 50%, where `timing` lists FSR's `upscale` pass, at Low and High, two passes:
-  - From 2.6 m, High's row takes 36% less than main's march, Low's 63% less, and the reference 5% more.
-  - From the Camera, High's row takes 18% less, Low's 61% less, and the reference 3% more.
-- **At full rate,** the reference pays for the rate's vote at each step, the table and its barrier: 2% from 2.6 m and 7% from the Camera.
-  - **The glass scene's puff** (see [Cost](#cost)), from the scene's Camera in the Game view: in the `Fume_Rate` view with High's row, 63% of the pixels that waves marched stayed at full rate, 12% dropped to half and 25% to quarter, the same at Low and at High. Main's march, the reference and High's row took 0.36 to 0.57 ms in two passes at each level, within each other's spread. So at this size, the shared light changes the time by less than the spread.
-  - **One site of the light loop.** The shader inlines `fume_direct` twice: at the start of a round, and at a step that lights itself. That made its DXIL 9,884 lines against main's 6,526. A version in which a round's lighting is a step of the round's own loop took 6,961 lines. In one pass, it took the same time at full rate. With High's row, it took 7 to 21% less in three of four views, and 7% more in the fourth. One pass does not settle it, so the shader keeps the two sites, and the version is left for later.
-- **Smaller waves.** With the table's waves set to 16 threads by a temporary switch, a wave's deepest rate is half, and High's row takes 22% less than main's march. With 8, its deepest rate is full, and it takes what the reference takes.
+  - From 2.6 m, High's row takes 22% less than main's march, Low's 58% less, and the reference 4% more.
+  - From the Camera, High's row takes 17% less, Low's 62% less, and the reference 2% more.
+- **At full rate,** the reference takes main's march's time to within 1% in both views, with the rate's vote at each step, the table and its barrier.
+  - **The glass scene's puff** (see [Cost](#cost)), from the scene's Camera in the Game view: in the `Fume_Rate` view with High's row, 63% of the pixels that waves marched stayed at full rate, 12% dropped to half and 25% to quarter, the same at Low and at High. Main's march, the reference and High's row took 0.35 to 0.46 ms in two passes at each level, within each other's spread. So at this size, the shared light changes the time by less than the spread.
+  - **One site of the light loop.** The shader inlines `fume_direct` twice: at the start of a round, and at a step that lights itself. That makes its DXIL 9,918 lines against main's 6,526. A version in which a round's lighting is a step of the round's own loop took 6,961 lines. In one pass, it took the same time at full rate. With High's row, it took 7 to 21% less in three of four views, and 7% more in the fourth. One pass does not settle it, so the shader keeps the two sites, and the version is left for later.
+- **Smaller waves.** With the table's waves set to 16 threads by a temporary switch, a wave's deepest rate is half, and High's row takes 26% less than main's march. With 8, its deepest rate is full, and it takes what the reference takes.
+- **A finished wave's round.** Before the march ended a finished wave at its round's start, such a wave dropped to its deepest rate and lit one more round, which no lane used. A temporary count found it in 1.3% of the marched pixels from 2.6 m and 2% from the Camera, all but two waves of which were at quarter rate already, and in none in the glass scene. The images and the times with and without it are the same within their spread.
 - **The density lookup** decides #730.
   - With no light from the lights, so that a sample's light is its albedo times its ambient light, the reference took 0.50 ms from 2.6 m at Low and 0.84 ms at High, against 5.3 ms. So the light loop is 85 to 90% of the march at full rate.
   - A second lookup of the density at each step, at a point a third of a voxel away, added 0.31 and 0.45 ms. That is 6 to 8% of the reference.
-  - A step's lookup costs the same at any rate. So it is about 7 to 11% of High's row, and 13 to 20% of Low's.
+  - A step's lookup costs the same at any rate. So it is about 9 to 13% of High's row, and 16 to 23% of Low's.
 
 **The image.** These are measurements from 2.6 m at a Manual exposure, with nothing selected.
 - **Where the rate stays full,** the frames are the same. Without temporal AA, the GI, bloom and post effects, so that each frame is the same, the reference and High's row at High drew the same pixels in the 317,984 that waves at full rate marched, and in every pixel that no wave marched. In the half and quarter waves, they differed by at most 1 of 255.
@@ -462,16 +465,16 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 
   | Arm | Spread, p95: full / half / quarter | Mean of 40 against the reference's: mean / p99 of the change, in the quarter waves |
   |---|---|---|
-  | The reference, again | 0.23 / 0.19 / 0.09 | 0.01 / 0.21 |
-  | Ultra's row | 0.21 / 0.20 / 0.16 | 0.03 / 0.72 |
-  | High's row | 0.21 / 0.21 / 0.20 | 0.05 / 0.72 |
-  | Medium's row | 0.21 / 0.23 / 0.23 | 0.06 / 0.73 |
+  | The reference, again | 0.24 / 0.21 / 0.09 | 0.01 / 0.21 |
+  | Ultra's row | 0.22 / 0.19 / 0.13 | 0.03 / 0.72 |
+  | High's row | 0.24 / 0.24 / 0.20 | 0.05 / 0.72 |
+  | Medium's row | 0.23 / 0.22 / 0.24 | 0.06 / 0.72 |
   | Half under 0.8, quarter under 0.5 | 0.24 / 0.27 / 0.29 | 0.10 / 0.89 |
-  | Low's row | 0.24 / 0.27 / 0.30 | 0.11 / 0.93 |
+  | Low's row | 0.24 / 0.29 / 0.31 | 0.11 / 0.93 |
 
-  - **The spread** is each pixel's standard deviation over the screenshots, in 8-bit codes of luma. The reference's is 0.24, 0.21 and 0.09. The rows add up to a fifth of a code of flicker where they share, and their steps between screenshots are below a code at p95, as the reference's are.
-  - **The means** of the 40 differ from the reference's by a signed mean of at most 0.02 codes in any region, and by less than a code at p99. So the shared light differs from the reference only by noise that temporal AA averages.
-- **Under FSR** at a render scale of 50%, with `FUME_REACTIVE` at 1, the spread at p95 in the quarter waves was 0.32 for the reference, 0.36 for High's row and 0.41 for Low's. At 0.5, High's row's was 0.33. FSR's own jitter at half the size adds about a third of a code everywhere.
+  - **The spread** is each pixel's standard deviation over the screenshots, in 8-bit codes of luma. The reference's is 0.24, 0.21 and 0.10. The rows add up to a fifth of a code of flicker where they share, and their steps between screenshots are below a code at p95, as the reference's are.
+  - **The means** of the 40 differ from the reference's by a signed mean of at most 0.03 codes in any region, and by less than a code at p99. So the shared light differs from the reference only by noise that temporal AA averages.
+- **Under FSR** at a render scale of 50%, with `FUME_REACTIVE` at 1, the spread at p95 in the quarter waves was 0.31 for the reference, 0.36 for High's row and 0.42 for Low's. At 0.5, High's row's was 0.33. FSR's own jitter at half the size adds about a third of a code everywhere.
 - **The thresholds.** The flicker and the change in the mean grow with the savings, and stay below a code. So the levels' starting values stay, as the issue gave them. Low's row, which shares from the front of the smoke, flickers the most. #720 chooses each level's values from these.
 
 ## The composite

@@ -414,11 +414,17 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 loc
 		float step = length / float(n);
 		for (uint i = 0; i < n && !done;) {
 			// The round's rate, from the lanes that still march at its first step. A lane that has not entered counts with
-			// all its light, so the rate stays full until the wave is inside.
+			// all its light, so the rate stays full until the wave is inside. A lane that marches has some transmittance left,
+			// so a most of 0 is a wave that has finished: it ends here, before it drops its rate or lights a round for no lane.
 			if (!overdraw) {
 				float first_t = a + (float(i) + jitter) * step;
 				bool marching = inside && first_t < lane_end && m.own > FUME_MIN_TRANSMITTANCE;
-				rate = fume_rate_next(rate, deepest, WaveActiveMax(marching ? m.own : 0), push.half_under, push.quarter_under);
+				float most = WaveActiveMax(marching ? m.own : 0);
+				if (most <= 0) {
+					done = true;
+					break;
+				}
+				rate = fume_rate_next(rate, deepest, most, push.half_under, push.quarter_under);
 				lowest = max(lowest, rate);
 			}
 			uint count = min(1u << (2 * rate), n - i);
@@ -430,8 +436,12 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 loc
 				float t = a + (float(i + place) + jitter) * step;
 				if (place < count && t < ray.t_far) {
 					float3 p = ray.origin + ray.direction * t;
-					Fume_Sample s = fume_sample_at(pool, chosen, mask, p, false);
-					float g_lit = s.sigma > 0 ? s.look.anisotropy : segment_anisotropy(mask, anisotropies);
+					// With one volume, the look's anisotropy is the segment's, so the sample needs no lookup of its density.
+					float g_lit = segment_anisotropy(mask, anisotropies);
+					if ((mask & (mask - 1)) != 0) {
+						Fume_Sample s = fume_sample_at(pool, chosen, mask, p, false);
+						g_lit = s.sigma > 0 ? s.look.anisotropy : g_lit;
+					}
 					lit = float4(fume_direct(g_lit, p, ray.depth_start + t * ray.depth_per_meter, toward, group_index, lights), 1);
 				}
 			}

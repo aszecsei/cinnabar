@@ -706,18 +706,20 @@ each_pixel_of_a_block_lights_each_step_of_a_round_in_turn :: proc(t: ^testing.T)
 
 // The blend takes the round's lit samples as at their steps' middles, and interpolates them at the lane's own sample,
 // which is jitter of a step in. So a light that changes evenly with depth is exact between the first middle and the last,
-// and holds its ends' values before and past them. The two steps are neighbors, and a round of one step takes its one.
+// and holds its ends' values before and past them. The two steps are neighbors, and where the second has no weight, as at
+// the round's ends and for a sample at a step's middle, they are the same one.
 @(test)
 the_blend_follows_a_light_that_changes_evenly_with_depth :: proc(t: ^testing.T) {
 	light :: proc(depth: f32) -> f32 {return 0.3 + 0.7 * depth}
 	for count in ([]u32{1, 3, 4, 16}) {
 		for j in u32(0) ..< count {
+			// Sixteenths, so that some samples are exactly at their step's middle.
 			for i in 0 ..< 16 {
-				jitter := (f32(i) + 0.5) / 16
+				jitter := f32(i) / 16
 				a, b, w := fume_blend(j, jitter, count)
 				testing.expect(
 					t,
-					a < count && b < count && (b == a + 1 || b == a) && w >= 0 && w < 1,
+					a < count && b < count && b == (w > 0 ? a + 1 : a) && w >= 0 && w < 1,
 				)
 				blended := light(f32(a) + 0.5) * (1 - w) + light(f32(b) + 0.5) * w
 				depth := clamp(f32(j) + jitter, 0.5, f32(count) - 0.5)
