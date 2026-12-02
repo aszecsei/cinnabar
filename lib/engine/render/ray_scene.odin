@@ -129,14 +129,17 @@ Ray_Scene :: struct {
 	compaction:   Accel_Compaction,
 }
 
-// Hit_Scratch is one batch's buffers: the rays in bin order, each bin's count, offset and cursor, and each bin's
-// dispatch arguments.
+// Hit_Scratch is one batch's buffers: the rays in bin order, each bin's count, offset and cursor, each bin's dispatch
+// arguments, and the radiance cache's two words for each ray, its slot and its cell (see gi_cache.odin).
 @(private)
 Hit_Scratch :: struct {
 	capacity:  int,
 	order:     gpu.Buffer,
 	bins:      gpu.Buffer,
 	arguments: gpu.Buffer,
+	// Made for the capacity by the cache's lookup (ensure_cache_words), and destroyed when the capacity grows, so a batch
+	// that no cache reads has none.
+	cache:     gpu.Buffer,
 }
 
 // Ray_Scene_Frame is one frame's ray scene, in frame memory, made by the frame's first request.
@@ -197,7 +200,9 @@ Hit_Reservation :: struct {
 }
 
 // Hit_Shaded is a batch whose hits add_hit_shading shaded this frame: surfaces holds a Hit_Surface for each of count
-// rays that hit. add_hit_light_passes takes it, so a hit's light never reads surfaces that this frame did not write.
+// rays that hit, but a resolved one. add_hit_light_passes takes it, so a hit's light never reads surfaces that this frame
+// did not write. The radiance cache's refresh makes one of the surfaces that its build pass writes this frame (see
+// add_cache_refresh).
 Hit_Shaded :: struct {
 	hits:     Buffer,
 	surfaces: Buffer,
@@ -230,6 +235,7 @@ ray_scene_destroy :: proc(s: ^Ray_Scene, platform: ^core.Platform_API) {
 		platform.gpu_destroy_buffer(scratch.order)
 		platform.gpu_destroy_buffer(scratch.bins)
 		platform.gpu_destroy_buffer(scratch.arguments)
+		platform.gpu_destroy_buffer(scratch.cache)
 	}
 }
 
@@ -633,6 +639,8 @@ ensure_hit_scratch :: proc(r: ^Renderer, batch, count: int) -> ^Hit_Scratch {
 	}
 	if count > s.capacity || s.order == {} {
 		platform.gpu_destroy_buffer(s.order)
+		platform.gpu_destroy_buffer(s.cache)
+		s.cache = {}
 		s.capacity = max(count, s.capacity * 2, 4096)
 		s.order = platform.gpu_create_buffer(
 			{size = u32(s.capacity * 4), usage = {.Storage}, label = "hit order"},

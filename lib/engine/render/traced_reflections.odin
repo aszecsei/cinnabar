@@ -209,13 +209,15 @@ add_traced_reflection_passes :: proc(f: ^Frame) -> bool {
 	write(g, p, sf.radiance[0])
 
 	if reservation, reserved := reservation.?; reserved {
-		shaded := add_hit_shading(
-			f,
-			reservation,
-			{hits = tf.hits, surfaces = tf.surfaces, count = tf.ray_count, transmit = tf.transmit},
-			.Compute,
-			"reflections",
-		)
+		batch := Hit_Batch {
+			hits     = tf.hits,
+			surfaces = tf.surfaces,
+			count    = tf.ray_count,
+			transmit = tf.transmit,
+		}
+		add_cache_lookup(f, &tf.inputs, reservation, batch, tf.rays, "reflections hit")
+		shaded := add_hit_shading(f, reservation, batch, .Compute, "reflections")
+		add_cache_capture(f, &tf.inputs, reservation, shaded, "reflections hit")
 		add_hit_light_passes(f, &tf.inputs, "reflections hit", shaded, tf.rays)
 		tf.shaded = shaded
 	}

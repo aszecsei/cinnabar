@@ -180,7 +180,7 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 	r.caps.ray_query = true
 	code := []byte{1}
 	probes := &r.gi.probes
-	for p in ([]^Shader_Pipeline{&r.ray_scene.bin_pipeline, &r.ray_scene.fallback, &probes.reset, &probes.trace, &probes.light, &probes.screen, &probes.update}) {
+	for p in ([]^Shader_Pipeline{&r.ray_scene.bin_pipeline, &r.ray_scene.fallback, &probes.reset, &probes.trace, &probes.light, &probes.screen, &probes.update, &r.gi.cache.pipeline}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
 	}
 	r.ray_scene.accel = platform.gpu_create_accel(
@@ -188,6 +188,8 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 	)
 	defer ray_scene_destroy(&r.ray_scene, &platform)
 	defer gi_probes_destroy(probes, &platform)
+	defer gi_cache_destroy(&r.gi.cache, &platform)
+	defer gi_cache_state_destroy(&r.view.gi.cache, &platform)
 	instances := platform.gpu_create_buffer(
 		{size = 1024, usage = {.Storage}, label = "instances"},
 		nil,
@@ -204,12 +206,13 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 	)
 	defer platform.gpu_destroy_texture(lit_texture)
 
+	// Ultra, whose world probes the radiance cache runs beside, then High, which has no cache.
 	settings := Gi_Settings {
 		technique = .Split_Cascades,
-		level     = .Low,
 	}
 	camera := meters(10.5, 2, -3)
-	for frame in 0 ..< 3 {
+	for frame in 0 ..< 4 {
+		settings.level = frame < 3 ? .Ultra : .High
 		cache: Texture_Cache
 		g := begin(&platform, &cache)
 		f := new(Frame, platform.frame_allocator)
@@ -251,11 +254,33 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 		if pf == nil {
 			break
 		}
-		params := GI_PROBE_PARAMS[.Low]
+		params := GI_PROBE_PARAMS[settings.level]
 		testing.expect_value(t, len(pf.jobs), int(params.budget))
 		// The level's candidates reach the hits' light, and the probes' update count seeds their choices.
 		testing.expect_value(t, pf.hit_light.candidates, params.candidates)
 		testing.expect_value(t, pf.hit_light.seed, r.view.gi.probes.frame)
+		// The radiance cache runs beside them; its slots are emptied in the first frame only, once it executed. A level
+		// without it keeps no slots.
+		radiance_cache := pf.hit_light.cache
+		if GI_CACHE_PARAMS[settings.level].slots == 0 {
+			testing.expectf(t, radiance_cache == nil, "frame %d: a radiance cache", frame)
+			testing.expect(
+				t,
+				r.view.gi.cache.slots == {},
+				"the level without the cache kept its slots",
+			)
+		} else {
+			testing.expectf(t, radiance_cache != nil, "frame %d: no radiance cache", frame)
+		}
+		if radiance_cache != nil {
+			testing.expect_value(t, radiance_cache.fresh, frame == 0)
+			testing.expect_value(t, radiance_cache.grid.frame, u32(frame + 1))
+			testing.expect_value(
+				t,
+				radiance_cache.grid.mask + 1,
+				GI_CACHE_PARAMS[settings.level].slots,
+			)
+		}
 		// The first frame resets every probe, which then update finest level first.
 		if frame == 0 {
 			testing.expect_value(t, pf.grid.levels[0].delta, [4]i32{32, 16, 32, 0})

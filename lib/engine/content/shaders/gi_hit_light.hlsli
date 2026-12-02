@@ -80,8 +80,8 @@ float3 hit_direct(Hit_Lights lights, Light_Record l, float3 p, float3 normal, ou
 }
 
 // Hit_Lobe is a hit's GGX specular lobe for its view: the roughness's alpha, n·v, and one over the lobe's directional
-// albedo for a white surface, from Karis's fit of the environment BRDF, with the constants of the Lit model's
-// shade_indirect (lit.hlsli), which gave the hit its specular albedo.
+// albedo for a white surface, from Karis's fit of the environment BRDF (hit_environment), which gave the hit its specular
+// albedo.
 struct Hit_Lobe {
 	float3 normal;
 	float3 view;
@@ -96,11 +96,7 @@ Hit_Lobe hit_lobe(float3 normal, float3 view, float roughness) {
 	lobe.view = view;
 	lobe.alpha = max(roughness * roughness, 2e-3);
 	lobe.n_v = max(dot(normal, view), 1e-4);
-	const float4 c0 = float4(-1, -0.0275, -0.572, 0.022);
-	const float4 c1 = float4(1, 0.0425, 1.04, -0.04);
-	float4 r = roughness * c0 + c1;
-	float a004 = min(r.x * r.x, exp2(-9.28 * lobe.n_v)) * r.x + r.y;
-	float2 environment = float2(-1.04, 1.04) * a004 + r.zw;
+	float2 environment = hit_environment(roughness, lobe.n_v);
 	lobe.inverse_albedo = 1 / max(environment.x + environment.y, 1e-3);
 	return lobe;
 }

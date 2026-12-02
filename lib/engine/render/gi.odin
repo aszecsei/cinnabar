@@ -73,18 +73,20 @@ Gi_Passes :: struct {
 	lit:      Shader_Pipeline,
 	probes:   Gi_Probes,
 	emitters: Gi_Emitters,
+	cache:    Gi_Cache,
 	split:    Gi_Split,
 	restir:   Gi_Restir,
 	voxel:    Gi_Voxel,
 }
 
 // Gi_State is one view's global illumination between frames, in View_State: the screen cascades' frame count, and the
-// storage and the cursors of the world probes, the split cascades and the voxel cones, each made for the view's own
-// level, and ReSTIR GI's frame count, whose reservoirs the graph's history cache keeps.
+// storage and the cursors of the world probes, their radiance cache, the split cascades and the voxel cones, each made
+// for the view's own level, and ReSTIR GI's frame count, whose reservoirs the graph's history cache keeps.
 Gi_State :: struct {
 	// Counts the frames, for the noise.
 	frame:   u32,
 	probes:  Gi_Probe_State,
+	cache:   Gi_Cache_State,
 	split:   Gi_Split_State,
 	restir:  Gi_Restir_State,
 	voxel:   Gi_Voxel_State,
@@ -96,6 +98,7 @@ Gi_State :: struct {
 @(private)
 gi_state_destroy :: proc(g: ^Gi_State, platform: ^core.Platform_API) {
 	destroy_probe_storage(&g.probes, platform)
+	gi_cache_state_destroy(&g.cache, platform)
 	gi_split_state_destroy(&g.split, platform)
 	destroy_restir_guide(&g.restir.guide, platform)
 	destroy_voxel_storage(&g.voxel, platform)
@@ -206,6 +209,7 @@ gi_init :: proc(gi: ^Gi_Passes) {
 	gi.lit = shader_pipeline(GI_LIT_SHADER)
 	gi_probes_init(&gi.probes)
 	gi_emitters_init(&gi.emitters)
+	gi_cache_init(&gi.cache)
 	gi_split_init(&gi.split)
 	gi_restir_init(&gi.restir)
 	gi_voxel_init(&gi.voxel)
@@ -217,6 +221,7 @@ gi_destroy :: proc(gi: ^Gi_Passes, platform: ^core.Platform_API) {
 	}
 	gi_probes_destroy(&gi.probes, platform)
 	gi_emitters_destroy(&gi.emitters, platform)
+	gi_cache_destroy(&gi.cache, platform)
 	gi_split_destroy(&gi.split, platform)
 	gi_restir_destroy(&gi.restir, platform)
 	gi_voxel_destroy(&gi.voxel, platform)
@@ -232,6 +237,7 @@ sync_gi_pipelines :: proc(r: ^Renderer, force: bool) {
 	sync_compute_pipeline(&gi.lit, r.platform, assets, {label = "gi lit"}, force)
 	sync_gi_probe_pipelines(r, force)
 	sync_gi_emitter_pipelines(r, force)
+	sync_gi_cache_pipeline(r, force)
 	sync_gi_split_pipelines(r, force)
 	sync_gi_restir_pipelines(r, force)
 	sync_gi_voxel_pipelines(r, force)

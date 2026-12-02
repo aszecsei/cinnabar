@@ -3,7 +3,8 @@
 // last frame's lit scene instead (see gi_hit_screen.hlsli), so the probes see what the screen sees, unless the ray
 // crossed glass on its way. The lit scene holds the light that a surface sends toward the camera, which for a glossy or
 // metallic surface is not what it sends back along the ray, so a hit whose specular albedo is more than its diffuse
-// albedo keeps its own light.
+// albedo keeps its own light. A hit that the radiance cache resolved is not one that the screen shows (see
+// gi_cache.hlsl), and has no surface of its own.
 #include "gi_probe_pass.hlsli"
 #include "gi_hit_screen.hlsli"
 
@@ -16,7 +17,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		return;
 	}
 	Hit_Record hit = load_hit(push.hits, ray);
-	if (hit_missed(hit)) {
+	if (hit_missed(hit) || hit_resolved(hit)) {
 		return;
 	}
 	// The lit scene behind glass holds the glass's blend already, so a ray that crossed glass keeps its hit's light.
