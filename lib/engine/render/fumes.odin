@@ -101,7 +101,8 @@ Fumes :: struct {
 	march:         Shader_Pipeline,
 	march_traced:  Shader_Pipeline,
 	ambient:       Shader_Pipeline,
-	// The ambient pass's output, which every view's pass writes before its march reads it. Made when a view first runs it.
+	// The ambient pass's output, which each view's pass writes before its march reads it: an extra view's first submission
+	// on each queue waits for the views before it (see begin_extra). Made when a view first runs it.
 	ambient_light: gpu.Buffer,
 	shadows:       Fume_Shadows,
 	// A registration, made again in renderer_reload.

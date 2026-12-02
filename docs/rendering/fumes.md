@@ -231,7 +231,7 @@ A sample has no surface and no pixel of its own. So it takes the shadows that th
 | The [virtual shadow map](lighting-and-shadows.md#virtual-shadow-maps): Medium and up, without tracing | The coarse levels that the volume mark marks through the frustum, to `VIRTUAL_VOLUME_REACH` (100 m). A frame with fumes runs that mark (`has_fumes`), as a frame with fog, transparent surfaces or sprites does. | The atlas's comparison taps. |
 | The traced mask: High and up with `Ray_Query` | The sun has a channel of the mask and no map, so each lit sample traces a ray toward it (see [The traced lights](#the-traced-lights)). Until the traced march's pipeline is compiled, the world does not shadow it, as it does not for the sprites. | The first lights have channels, as the sun does, and rays. The others take the atlas. |
 
-In the glass scene, a fan with four blades turns between the sun and the puff (`Spin`, in Play). At Low and Medium, its blades' shadows cross the puff and darken it by up to about 10 of 255 on the screen. At High, the rays toward the lights of the mask darken the scene's puff by up to 18 of 255 against the march without them, in captures in Edit, where the fan stands still.
+In the glass scene, a fan with four blades turns between the sun and the puff (`Spin`, in Play). At Low and Medium, its blades' shadows cross the puff and darken it by up to about 10 of 255 on the screen. At High, the rays toward the lights of the mask darken the scene's puff by up to 6 of 255, after a 5×5 median filter, against the march without them, in captures in Edit, where the fan stands still.
 
 ##### The traced lights
 
@@ -280,9 +280,9 @@ The scene for the test is `scenes/fume_shaft.scene`: the reference room, with th
 - **The fit.** The six become the linear form that `ambient_light` takes, by least squares: the constant is their mean, and the gradient half the difference of each axis's two (`fume_ambient_fit` in `fumes.odin`).
 - **The march** scatters each volume's light with `ambient_scattered` through its own anisotropy and its baked occlusion, as it scatters the frame's ambient light. It does this once for each lane and volume. Where volumes overlap, a sample's ambient light is the mean of theirs, weighted by their extinction.
 - **One place for each volume.** The light is even over the volume. The talk samples eight probes over the lanes of a wave, and keeps the result in group-shared memory (Smolder, p. 84). A pass costs once for each volume, not once for each wave.
-- **Each view** takes the light from its own world probes, with a buffer of 64 bytes for each record that all views share, since each writes it before its march reads it.
+- **Each view** takes the light from its own world probes, with a buffer of 64 bytes for each record that all views share. A view's compute work waits for the view before it, whose march read the buffer (`begin_extra`), so each writes it before its own march reads it.
 - **The cost.** The pass takes 0.011 ms in the fume shaft scene, with 2 volumes, at High and at Ultra. The march's own part of the ambient light, with each lane's volumes, costs about 0.05 ms there, 0.835 against 0.787 ms at High, with the pixel's GI in its place.
-- **The check.** In the fume shaft scene, a puff low beside the blue end wall, out of the sun's shaft, takes the room's bounce light. At 3 stops brighter than the scene's exposure, its middle is (57, 53, 130) against (47, 44, 101) with the pixel's GI in its place.
+- **The check.** In the fume shaft scene without its dust, at 3 stops brighter than the scene's exposure, the puff low beside the blue end wall, out of the sun's shaft, takes the room's bounce light. Its middle is (110, 107, 170) against (99, 96, 146) with the pixel's GI in its place. The wall beside it is the same in both, (41, 36, 150).
 
 #### The baked occlusion
 
