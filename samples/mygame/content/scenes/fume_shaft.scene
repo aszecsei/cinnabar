@@ -1,4 +1,4 @@
-# The fume shaft scene (see docs/rendering/fumes.md#the-comparison): the reference room, lit only by a level sun through a
+# The fume shaft scene (see docs/rendering/fumes.md#the-traced-lights): the reference room, lit only by a level sun through a
 # window of 2 m in its west wall, under a black sky. Dust fills the end of the room, so the window's shaft shows inside it,
 # and a puff low beside the blue end wall, out of the shaft, takes only the light that the room bounces. The sun has a
 # channel of the traced shadow mask from High up with Ray_Query, so it has no shadow map there, and the march traces it.

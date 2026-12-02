@@ -78,7 +78,8 @@ float2 record_hit(Fume_Record r, Fume_Ray ray) {
 }
 
 #if FUME_TRACE
-// fume_ray_lit is whether a ray from p, relative to the camera, toward a light meets no shadow caster.
+// fume_ray_lit is whether a ray from p, relative to the camera, toward a light meets no shadow caster. A point at the light
+// has no ray, and is lit.
 bool fume_ray_lit(Light_Record l, float3 p) {
 	RayDesc ray;
 	ray.Origin = p + frame.camera_offset.xyz;
@@ -89,7 +90,10 @@ bool fume_ray_lit(Light_Record l, float3 p) {
 	} else {
 		float3 d = l.position - p;
 		ray.TMax = length(d);
-		ray.Direction = d / max(ray.TMax, 1e-4);
+		if (ray.TMax <= 1e-4) {
+			return true;
+		}
+		ray.Direction = d / ray.TMax;
 	}
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> query;
 	query.TraceRayInline(cn_accel(push.accel), 0, RAY_MASK_SHADOWS, ray);
@@ -376,7 +380,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 		voxels = select(this_one, r.voxel, voxels);
 		anisotropies = select(this_one, r.anisotropy, anisotropies);
 		if (push.ambient != 0) {
-			Fume_Ambient own = cn_buffer(push.ambient).Load<Fume_Ambient>(((chosen >> (8 * k)) & 0xff) * sizeof(Fume_Ambient));
+			Fume_Ambient own = cn_buffer(push.ambient - 1).Load<Fume_Ambient>(((chosen >> (8 * k)) & 0xff) * sizeof(Fume_Ambient));
 			float3 scattered = ambient_scattered(own.light, r.anisotropy, toward);
 			ambients[0] = select(this_one, scattered.r, ambients[0]);
 			ambients[1] = select(this_one, scattered.g, ambients[1]);

@@ -29,8 +29,12 @@ void cs_main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
 	float3 middle = fume_world_point(r, (r.grid_min + r.grid_max) * 0.5);
 	float side = (index & 1) != 0 ? -1 : 1;
 	float3 axis = select(uint3(0, 1, 2) == index / 2, side, 0);
+	// The bias moves a surface's point off it, along its normal. The middle is on no surface, and along an axis the bias would
+	// move it toward the walls around it, at a coarse level through them.
+	Probe_Grid grid = load_probe_grid(push.grid, push.grid_offset);
+	grid.bias = 0;
 	float3 light;
-	if (!sample_probes(load_probe_grid(push.grid, push.grid_offset), middle, axis, axis, false, light)) {
+	if (!sample_probes(grid, middle, axis, axis, false, light)) {
 		light = ambient_light(frame.ambient, axis);
 	}
 	axis_light[index] = light;

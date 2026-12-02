@@ -1436,6 +1436,7 @@ Fume_March_Push :: struct {
 	quarter_under:  f32,
 	// The frame's number with temporal AA or an upscaler, and 0 without: it turns the places in the blocks.
 	turn:           u32,
+	// The ambient light's read index plus 1, and 0 without the ambient pass, since 0 is a buffer's index too.
 	ambient:        u32,
 	accel:          u32,
 }
@@ -1638,7 +1639,7 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 			push.gi_diffuse = gpu.read_index(gpu_texture(g, f.gi_diffuse))
 		}
 		if draws.ambient != 0 {
-			push.ambient = gpu.read_index(gpu_buffer(g, draws.ambient))
+			push.ambient = gpu.read_index(gpu_buffer(g, draws.ambient)) + 1
 		}
 		if m.accel != 0 {
 			push.accel = gpu.read_index(gpu_accel(g, m.accel))
