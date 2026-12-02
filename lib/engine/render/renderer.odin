@@ -407,6 +407,9 @@ Frame :: struct {
 	// Moment-based transparency's optical depth and moments, zero without it (see docs/rendering/transparency.md#transparency).
 	moments_zeroth:           Texture,
 	moments:                  Texture,
+	// The fumes' march's light and coverage, which the composite adds and the upscalers' mask reads, or the Fume_Rate
+	// view's colors. Zero without fumes, and in the overdraw view (see docs/rendering/fumes.md#the-composite).
+	fume_light:               Texture,
 	// nil without sprites.
 	sprites:                  ^Sprite_Frame,
 	// The view's sprite renderers, nil without any (see sheet_sprites.odin), and whether the world has any, which

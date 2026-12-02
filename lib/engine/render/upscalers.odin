@@ -53,6 +53,8 @@ Motion_Push :: struct {
 	// Zero without a mask.
 	moments_zeroth: u32,
 	mask:           u32,
+	// The fumes' march's light and coverage, zero without fumes.
+	fume_light:     u32,
 }
 
 #assert(size_of(Motion_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
@@ -157,6 +159,9 @@ add_upscale :: proc(f: ^Frame) {
 			{size = f.size, format = UPSCALE_MASK_FORMAT, label = "upscale mask"},
 		)
 		read(g, pass, f.moments_zeroth)
+		if f.fume_light != 0 {
+			read(g, pass, f.fume_light)
+		}
 		write(g, pass, pf.upscale_mask)
 	}
 
@@ -192,6 +197,9 @@ run_motion :: proc(ctx: ^Pass_Context) {
 	if f.post.upscale_mask != 0 {
 		push.moments_zeroth = gpu.read_index(gpu_texture(g, f.moments_zeroth))
 		push.mask = gpu.write_index(gpu_texture(g, f.post.upscale_mask))
+		if f.fume_light != 0 {
+			push.fume_light = gpu.read_index(gpu_texture(g, f.fume_light))
+		}
 	}
 	gpu.cmd_set_pipeline(ctx.cb, f.renderer.post.upscalers.motion.pipeline)
 	gpu.cmd_push_constants(ctx.cb, &push)

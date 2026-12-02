@@ -1447,6 +1447,8 @@ View_Record :: struct {
 	fumes:                                               int,
 	fumes_lit:                                           bool,
 	marks_volume:                                        bool,
+	// Whether the debug hook's frame's upscaler motion pass, which writes the upscalers' mask, read the fumes' light.
+	mask_reads_fumes:                                    bool,
 	// The lights that the debug hook's frame flagged with a shadow view of the fumes, whether its "fume shadows" pass was
 	// on the compute queue, whether its world pass read the views' atlas, and whether a pass read the atlas before the
 	// march wrote it.
@@ -1493,7 +1495,7 @@ RECORD_HOOKS :: Frame_Hooks {
 			rec.passes = make(map[string]int, f.renderer.platform.frame_allocator)
 		}
 		clear(&rec.passes)
-		rec.fumes_lit = false
+		rec.fumes_lit, rec.mask_reads_fumes = false, false
 		rec.marks_volume = virtual_marks_volume(f)
 		rec.fume_lights = 0
 		if f.lights != nil {
@@ -1520,6 +1522,15 @@ RECORD_HOOKS :: Frame_Hooks {
 				rec.world_reads_fume_shadows ||= reads && pass.name == "world"
 				rec.fume_shadows_read_early ||=
 					reads && !marched && len(f.fume_shadows.marches) > 0
+			}
+			if pass.name == "upscale motion" {
+				for use in pass.uses {
+					rec.mask_reads_fumes ||=
+						f.fume_light != 0 &&
+						!use.buffer &&
+						use.reads &&
+						Texture(use.index + 1) == f.fume_light
+				}
 			}
 			if pass.name != "fume march" {
 				continue
@@ -3131,6 +3142,14 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 		testing.expect(t, record.fumes_lit)
 		testing.expect(t, record.marks_volume)
 	}
+	// Under FSR, the upscalers' mask reads the volumes' coverage, whose share it lowers to FUME_REACTIVE.
+	fsr := r.quality
+	fsr.aa = .Fsr
+	desc.quality = &fsr
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["upscale motion"], 1)
+	testing.expect(t, record_a.mask_reads_fumes, "the upscalers' mask reads the fumes")
+	desc.quality = nil
 
 	desc.debug_view = .Transparent_Overdraw
 	testing.expect(t, draw_frame(r, rig.w, desc))

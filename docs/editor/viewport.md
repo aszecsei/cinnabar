@@ -119,7 +119,7 @@ Each viewport has a toolbar at its top left, with a menu for each part of what i
   | Geometry | `Depth`, `Velocity`, `Entity_Ids`, `Meshlets`, `Lod_Depth` |
   | Atmosphere | `Fog`, `Clouds` |
   | Camera | `Circle_Of_Confusion` |
-  | Cost | `Transparent_Overdraw`, `Quad_Overdraw` |
+  | Cost | `Transparent_Overdraw`, `Quad_Overdraw`, `Fume_Rate` |
 
 - **Show's features** are Temporal AA, Bloom, Tone Mapping, Fog, Clouds, Ambient Occlusion, Global Illumination, Shadows, Post Effects, Occlusion Culling and Meshlet Hierarchy, each on until turned off. Shapes is None, Selected or All. Exposure shows the viewport's offset in stops when it is not 0. Frame Statistics shows the frame rates and the adapter over the viewport.
 - **The settings are data.** `ViewportOptions` in `Cinnabar.Editor.Shell` has each toggle and each choice of `Viewport_Settings` once: its command's ID, its label, and how it reads and changes the settings. The toolbar builds its Show and Quality menus from this data, so the menus and the commands offer the same. The frame guides are data there too (`ViewportOptions.Guides`), but only the editor draws them, so they are in `viewport.json` and not in `Viewport_Settings`.

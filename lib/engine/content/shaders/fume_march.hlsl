@@ -6,8 +6,10 @@
 // docs/rendering/fumes.md#the-light). It is dimmed by the volumes in front of it, exactly, by the other transparent
 // surfaces and sprites in front of it, from their moments, and by the air and the fog, which a ray reads once a span.
 // The march adds the volumes' optical depth and its moments to theirs, and writes its light, pre-exposed, and its
-// coverage for the composite. Every lane of a wave takes the same steps. In the overdraw view, a pixel adds 1 for each
-// volume in which its ray finds density, and writes no light.
+// coverage for the composite. Every lane of a wave takes the same steps. Where the wave's smoke is dense, the lanes of a
+// block of pixels each light one sample of a round of steps, and share them (see docs/rendering/fumes.md#the-shared-light).
+// In the overdraw view, a pixel adds 1 for each volume in which its ray finds density, and writes no light. In the
+// Fume_Rate view, it writes its wave's lowest rate as a color, with its coverage.
 #include "fume_march.hlsli"
 
 // Fume_Ray is a pixel's ray relative to the camera, through the jittered pixel's center: from origin along direction,
@@ -81,6 +83,24 @@ float fume_world_shadow(Light_Record light, Light reaching, float3 p, float dept
 // can be of any size. Neighboring lanes are in neighboring words, so they are in different banks.
 groupshared uint wave_lights[FUME_LIGHTS][64];
 
+// The table of lanes (see docs/rendering/fumes.md#the-table-of-lanes): at each thread's index in the group, its lane, and a
+// number that the lanes of its wave share, the group index of its wave's first active lane. Every thread writes its own before
+// the one barrier, and nothing writes them after it, so the march loop waits for no other thread.
+groupshared uint fume_lane_of[64];
+groupshared uint fume_wave_of[64];
+
+// fume_block_whole is whether every thread of the block of side x side pixels around local, in the group, is in wave.
+bool fume_block_whole(uint2 local, uint side, uint wave) {
+	uint2 corner = local & ~(side - 1);
+	bool whole = true;
+	for (uint y = 0; y < side; y++) {
+		for (uint x = 0; x < side; x++) {
+			whole = whole && fume_wave_of[(corner.y + y) * 8 + corner.x + x] == wave;
+		}
+	}
+	return whole;
+}
+
 // Fume_Look is what a sample's volumes give its light, each the mean of theirs weighted by their extinction there: the
 // albedo, Henyey and Greenstein's g, and the baked occlusion.
 struct Fume_Look {
@@ -88,6 +108,45 @@ struct Fume_Look {
 	float anisotropy;
 	float occlusion;
 };
+
+// Fume_Sample is what a point's volumes give it: the sum of their extinction, their look, and the bits of the volumes in
+// which it found density.
+struct Fume_Sample {
+	float sigma;
+	Fume_Look look;
+	uint found;
+};
+
+// fume_sample_at is the volumes of mask at p, relative to the camera, each the record whose index is its byte of chosen.
+// The overdraw view needs only the extinction and the bits, so its look is 0.
+Fume_Sample fume_sample_at(ByteAddressBuffer pool, uint chosen, uint mask, float3 p, bool overdraw) {
+	Fume_Sample s = (Fume_Sample)0;
+	uint each = mask;
+	while (each != 0) {
+		uint k = firstbitlow(each);
+		each &= each - 1;
+		Fume_Record r = load_fume_record(push.records, push.records_offset, (chosen >> (8 * k)) & 0xff);
+		float3 v = fume_grid_point(r, p);
+		float density = fume_density(pool, r, v) * r.extinction;
+		if (density <= 0) {
+			continue;
+		}
+		s.found |= 1u << k;
+		s.sigma += density;
+		// The overdraw view's count is all it writes, and its moments hold counts, not optical depths.
+		if (!overdraw) {
+			s.look.albedo += density * r.albedo;
+			s.look.anisotropy += density * r.anisotropy;
+			s.look.occlusion += density * fume_occlusion(pool, r, v);
+		}
+	}
+	if (s.sigma > 0 && !overdraw) {
+		s.look.albedo /= s.sigma;
+		s.look.anisotropy /= s.sigma;
+		s.look.occlusion /= s.sigma;
+	}
+	return s;
+}
 
 // fume_light_one is a light's light at a sample at p, through the phase and the world's shadow maps. A light that
 // reaches the sample with no light, such as a sun that the cloud shadow hides, takes no shadow lookups.
@@ -100,20 +159,20 @@ float3 fume_light_one(Light_Record l, float g, float3 p, float depth, float3 tow
 	return reaching.color * phase * fume_world_shadow(l, reaching, p, depth);
 }
 
-// fume_sample_light is the light that a sample at p, relative to the camera, at view depth depth, scatters toward the
-// camera for each unit of its opacity: its albedo times every directional light and the first count lights of the
-// wave's list in column, through the phase and their shadow maps, as the fog's injection takes them, and the ambient light
-// through the occlusion. toward is the direction toward the camera. A light of the list that does not reach the sample
-// gives nothing.
-float3 fume_sample_light(Fume_Look look, float3 p, float depth, float3 toward, float3 ambient, uint column, uint count) {
+// fume_direct is the light of the frame's lights that a sample at p, relative to the camera, at view depth depth, scatters
+// toward the camera for each unit of its opacity, before its albedo: every directional light and the first count lights
+// of the wave's list in column, through the phase of anisotropy g and their shadow maps, as the fog's injection takes
+// them. toward is the direction toward the camera. A light of the list that does not reach the sample gives nothing. It
+// is most of a sample's cost, and the part that a block of pixels shares (see docs/rendering/fumes.md#the-shared-light).
+float3 fume_direct(float g, float3 p, float depth, float3 toward, uint column, uint count) {
 	float3 direct = 0;
 	for (uint i = 0; i < frame.directional_count; i++) {
-		direct += fume_light_one(load_light(i), look.anisotropy, p, depth, toward);
+		direct += fume_light_one(load_light(i), g, p, depth, toward);
 	}
 	for (uint j = 0; j < count; j++) {
-		direct += fume_light_one(load_light(wave_lights[j][column]), look.anisotropy, p, depth, toward);
+		direct += fume_light_one(load_light(wave_lights[j][column]), g, p, depth, toward);
 	}
-	return look.albedo * (direct + ambient * look.occlusion);
+	return direct;
 }
 
 // gather_wave_lights fills the lane's copy of the wave's list, in column, with the lights of a cluster tile's slices from first to last, in
@@ -171,17 +230,43 @@ float segment_base(uint mask, float4 voxels) {
 	return push.step * min(min(v.x, v.y), min(v.z, v.w));
 }
 
+// segment_anisotropy is the mean of the anisotropies of a segment's mask's volumes, which a lit sample without density
+// takes.
+float segment_anisotropy(uint mask, float4 anisotropies) {
+	bool4 in_it = (mask >> uint4(0, 1, 2, 3) & 1) != 0;
+	return dot(select(in_it, anisotropies, 0), 1) / float(countbits(mask));
+}
+
+// The Fume_Rate view's colors of a wave's lowest rate: blue full, green half and red quarter, as the talk's.
+float3 fume_rate_color(uint rate) {
+	return rate == FUME_RATE_QUARTER ? float3(1, 0, 0) : (rate == FUME_RATE_HALF ? float3(0, 1, 0) : float3(0, 0, 1));
+}
+
 [numthreads(8, 8, 1)]
-void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint group_index : SV_GroupIndex) {
+void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint group_index : SV_GroupIndex) {
 	// Every lane stays in the wave, so the wave's steps and votes count each one, and only those on the screen write.
 	uint2 pixel = min(id.xy, push.size - 1);
 	bool overdraw = frame.debug_view == DEBUG_TRANSPARENT_OVERDRAW;
-	// Every thread of the group is in one tile, so its bits, and the loops over them, are the wave's.
+	// Every thread of the group is in one tile, so its bits, and the loops over them, are the wave's, and this return is
+	// the group's.
 	uint2 tile = group.xy / (FUME_TILE / 8);
 	uint2 bits = WaveReadLaneFirst(cn_buffer(push.tiles).Load2(push.tiles_offset + (tile.y * push.tile_columns + tile.x) * FUME_TILE_WORDS * 4));
 	if (all(bits == 0)) {
 		write_light(id.xy, 0);
 		return;
+	}
+	// The table of lanes, which every thread of the group reaches before the one barrier. Shader Model 6.6 gives no
+	// relation between a thread's index and its lane, so a lane finds the others of its block here.
+	fume_lane_of[group_index] = WaveGetLaneIndex();
+	fume_wave_of[group_index] = WaveReadLaneFirst(group_index);
+	GroupMemoryBarrierWithGroupSync();
+	// The deepest rate whose blocks the wave holds whole: a lane reads only the lanes of its own wave.
+	uint wave = fume_wave_of[group_index];
+	uint deepest = FUME_RATE_FULL;
+	if (WaveActiveAllTrue(fume_block_whole(local.xy, 4, wave))) {
+		deepest = FUME_RATE_QUARTER;
+	} else if (WaveActiveAllTrue(fume_block_whole(local.xy, 2, wave))) {
+		deepest = FUME_RATE_HALF;
 	}
 	Fume_Ray ray = pixel_ray(pixel);
 	ByteAddressBuffer pool = cn_buffer(push.pool);
@@ -223,6 +308,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 	float4 entries = FAR_AWAY;
 	float4 exits = FAR_AWAY;
 	float4 voxels = FAR_AWAY;
+	float4 anisotropies = 0;
 	float lane_start = FAR_AWAY;
 	float lane_end = -FAR_AWAY;
 	uint inside_mask = 0;
@@ -244,6 +330,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 			inside_mask |= 1u << k;
 		}
 		voxels = select(this_one, r.voxel, voxels);
+		anisotropies = select(this_one, r.anisotropy, anisotropies);
 	}
 	bool inside = inside_mask != 0;
 	Fume_Segments segments = fume_segments(entries, exits);
@@ -304,13 +391,18 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 		lights = gather_wave_lights(group_index, cluster_tile, near_slice, far_slice);
 	}
 
+	// The rate of the wave's light, which only drops, and the lowest that it reached, for the Fume_Rate view. The overdraw
+	// view lights nothing.
+	uint rate = overdraw ? FUME_RATE_FULL : min(push.first_rate, deepest);
+	uint lowest = rate;
 	Fume_March m = fume_march_start();
 	float span_end = lane_start + FUME_FOG_SPAN;
 	uint found = 0;
 	bool done = false;
 	// One count for the wave: a lane past its own end, behind most of the volumes, or in the overdraw view once it has
 	// found density in each volume that it is inside, does nothing in the steps that are left, and the march ends when no
-	// lane does anything. The segments' steps add up to at most push.steps.
+	// lane does anything. The segments' steps add up to at most push.steps. A segment's steps go in rounds of 1 step at
+	// full rate, 4 at half and 16 at quarter, and its last round can be shorter.
 	for (uint g = 0; g < FUME_SEGMENTS && !done; g++) {
 		uint mask = fume_segment_mask(segments, g);
 		if (mask == 0) {
@@ -320,56 +412,82 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 		float length = fume_segment_bound(segments, g + 1) - a;
 		uint n = fume_segment_steps(length, segment_base(mask, voxels), ratio);
 		float step = length / float(n);
-		for (uint i = 0; i < n; i++) {
-			float t = a + (float(i) + jitter) * step;
-			bool alive = inside && t < lane_end && m.own > FUME_MIN_TRANSMITTANCE && !(overdraw && (found & inside_mask) == inside_mask);
-			if (!WaveActiveAnyTrue(alive)) {
-				done = true;
-				break;
+		for (uint i = 0; i < n && !done;) {
+			// The round's rate, from the lanes that still march at its first step. A lane that has not entered counts with
+			// all its light, so the rate stays full until the wave is inside. A lane that marches has some transmittance left,
+			// so a most of 0 is a wave that has finished: it ends here, before it drops its rate or lights a round for no lane.
+			if (!overdraw) {
+				float first_t = a + (float(i) + jitter) * step;
+				bool marching = inside && first_t < lane_end && m.own > FUME_MIN_TRANSMITTANCE;
+				float most = WaveActiveMax(marching ? m.own : 0);
+				if (most <= 0) {
+					done = true;
+					break;
+				}
+				rate = fume_rate_next(rate, deepest, most, push.half_under, push.quarter_under);
+				lowest = max(lowest, rate);
 			}
-			if (!alive || t < lane_start) {
-				continue;
+			uint count = min(1u << (2 * rate), n - i);
+			// Below full rate, each lane lights the round's step at its place in its block, on its own ray, unless its ray
+			// ends at an opaque surface first. Every lane is in a block that its wave holds whole.
+			float4 lit = 0;
+			if (rate != FUME_RATE_FULL) {
+				uint place = fume_place(local.xy, rate, push.turn);
+				float t = a + (float(i + place) + jitter) * step;
+				if (place < count && t < ray.t_far) {
+					float3 p = ray.origin + ray.direction * t;
+					// With one volume, the look's anisotropy is the segment's, so the sample needs no lookup of its density.
+					float g_lit = segment_anisotropy(mask, anisotropies);
+					if ((mask & (mask - 1)) != 0) {
+						Fume_Sample s = fume_sample_at(pool, chosen, mask, p, false);
+						g_lit = s.sigma > 0 ? s.look.anisotropy : g_lit;
+					}
+					lit = float4(fume_direct(g_lit, p, ray.depth_start + t * ray.depth_per_meter, toward, group_index, lights), 1);
+				}
 			}
-			if (!overdraw && t >= span_end) {
-				flush_span(m, ray, b0_before, moments_before);
-				span_end = t + FUME_FOG_SPAN;
-			}
-			// The segment's volumes at the sample, and their look, weighted by their extinction there.
-			float3 p = ray.origin + ray.direction * t;
-			float sigma = 0;
-			Fume_Look look = (Fume_Look)0;
-			uint each = mask;
-			while (each != 0) {
-				uint k = firstbitlow(each);
-				each &= each - 1;
-				Fume_Record r = load_fume_record(push.records, push.records_offset, (chosen >> (8 * k)) & 0xff);
-				float3 v = fume_grid_point(r, p);
-				float density = fume_density(pool, r, v) * r.extinction;
-				if (density <= 0) {
+			for (uint j = 0; j < count; j++, i++) {
+				float t = a + (float(i) + jitter) * step;
+				bool alive = inside && t < lane_end && m.own > FUME_MIN_TRANSMITTANCE && !(overdraw && (found & inside_mask) == inside_mask);
+				if (!WaveActiveAnyTrue(alive)) {
+					done = true;
+					break;
+				}
+				// The block's light for the step, read while every lane of the wave is active, as WaveReadLaneAt needs: the
+				// two lit samples around the lane's own, blended. A source whose ray ended first has none.
+				float4 block_light = 0;
+				if (rate != FUME_RATE_FULL) {
+					Fume_Blend b = fume_blend(j, jitter, count);
+					uint2 source_a = fume_place_source(local.xy, rate, push.turn, b.a);
+					uint2 source_b = fume_place_source(local.xy, rate, push.turn, b.b);
+					float4 la = WaveReadLaneAt(lit, fume_lane_of[source_a.y * 8 + source_a.x]);
+					float4 lb = WaveReadLaneAt(lit, fume_lane_of[source_b.y * 8 + source_b.x]);
+					block_light = float4(lerp(la.rgb, lb.rgb, b.w), la.w * lb.w);
+				}
+				if (!alive || t < lane_start) {
 					continue;
 				}
-				found |= 1u << k;
-				sigma += density;
-				// The overdraw view's count is all it writes, and its moments hold counts, not optical depths.
-				if (!overdraw) {
-					look.albedo += density * r.albedo;
-					look.anisotropy += density * r.anisotropy;
-					look.occlusion += density * fume_occlusion(pool, r, v);
+				if (!overdraw && t >= span_end) {
+					flush_span(m, ray, b0_before, moments_before);
+					span_end = t + FUME_FOG_SPAN;
 				}
+				// The segment's volumes at the sample, and their look, weighted by their extinction there.
+				float3 p = ray.origin + ray.direction * t;
+				Fume_Sample s = fume_sample_at(pool, chosen, mask, p, overdraw);
+				found |= s.found;
+				if (s.sigma <= 0 || overdraw) {
+					continue;
+				}
+				float depth = ray.depth_start + t * ray.depth_per_meter;
+				float z = warp_depth(depth, frame.projection);
+				// Most pixels have no other surfaces, which transmittance_at answers at once.
+				float others = push.others == FUME_OTHERS_EACH_STEP ? transmittance_at(b0_before, moments_before, z) : 1;
+				float3 ambient = gi ? gi_light : ambient_scattered(frame.ambient, s.look.anisotropy, toward);
+				// The block's light where it has one, and the lane's own otherwise. The albedo, the ambient light and the
+				// occlusion are each pixel's own.
+				float3 direct = block_light.w > 0 ? block_light.rgb : fume_direct(s.look.anisotropy, p, depth, toward, group_index, lights);
+				float3 light = s.look.albedo * (direct + ambient * s.look.occlusion);
+				fume_march_step(m, s.sigma * step, z, t, others, light);
 			}
-			if (sigma <= 0 || overdraw) {
-				continue;
-			}
-			look.albedo /= sigma;
-			look.anisotropy /= sigma;
-			look.occlusion /= sigma;
-			float depth = ray.depth_start + t * ray.depth_per_meter;
-			float z = warp_depth(depth, frame.projection);
-			// Most pixels have no other surfaces, which transmittance_at answers at once.
-			float others = push.others == FUME_OTHERS_EACH_STEP ? transmittance_at(b0_before, moments_before, z) : 1;
-			float3 ambient = gi ? gi_light : ambient_scattered(frame.ambient, look.anisotropy, toward);
-			float3 light = fume_sample_light(look, p, depth, toward, ambient, group_index, lights);
-			fume_march_step(m, sigma * step, z, t, others, light);
 		}
 	}
 
@@ -386,7 +504,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint grou
 	// exposure here, the fog's light with the volume's.
 	flush_span(m, ray, b0_before, moments_before);
 	m.light *= frame_exposure();
-	write_light(id.xy, float4(m.light, m.coverage));
+	write_light(id.xy, frame.debug_view == DEBUG_FUME_RATE ? float4(fume_rate_color(lowest), m.coverage) : float4(m.light, m.coverage));
 	if (m.b0 > 0) {
 		zeroth[pixel] = b0_before + m.b0;
 		moment_sums[pixel] = moments_before + m.moments;

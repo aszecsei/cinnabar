@@ -729,6 +729,7 @@ Debug_View :: enum u8 {
 	Clouds,
 	Shadow_Virtual_Invalidated,
 	Circle_Of_Confusion,
+	Fume_Rate,
 }
 
 // Which entities the viewport draws the shapes of: lights' ranges and cones, volumes and cameras.

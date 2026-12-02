@@ -49,11 +49,16 @@ MAX_FUME_DELTA :: 0.1
 MAX_FUME_SECONDS :: 1e12
 
 // Fume_Params are the march's: its step, in voxels of the volume, the most steps that a ray takes, which the step grows
-// past for a longer ray, and where a sample reads the other surfaces' transmittance.
+// past for a longer ray, where a sample reads the other surfaces' transmittance, and the rates of its light (see
+// docs/rendering/fumes.md#the-shared-light): the rate that a wave starts at, and the largest transmittance of its lanes
+// under which it drops to half and to quarter rate. A threshold of 0 never drops.
 Fume_Params :: struct {
-	step:   f32,
-	steps:  u32,
-	others: Fume_Others,
+	step:          f32,
+	steps:         u32,
+	others:        Fume_Others,
+	first_rate:    Fume_Rate,
+	half_under:    f32,
+	quarter_under: f32,
 }
 
 // Fume_Others is where the march reads the other transparent surfaces' and the sprites' transmittance from the moments:
@@ -65,11 +70,23 @@ Fume_Others :: enum u32 {
 	Each_Span,
 }
 
+// Fume_Rate is how many of a wave's samples light themselves: each, one in a round of 4 steps for a block of 2 x 2
+// pixels, or one in a round of 16 for a block of 4 x 4, which the block's lanes share. Matches FUME_RATE_* in
+// fume_march.hlsli.
+Fume_Rate :: enum u32 {
+	Full,
+	Half,
+	Quarter,
+}
+
 // The one level of the march until the quality chooses it: High's.
 FUME_PARAMS :: Fume_Params {
-	step   = 1,
-	steps  = 128,
-	others = .Each_Step,
+	step          = 1,
+	steps         = 128,
+	others        = .Each_Step,
+	first_rate    = .Full,
+	half_under    = 0.5,
+	quarter_under = 0.2,
 }
 
 // Fumes is the fume renderers' state between frames, in the Renderer: their slots, the sequences that they ask for,
@@ -1378,6 +1395,11 @@ Fume_March_Push :: struct {
 	step:           f32,
 	steps:          u32,
 	others:         Fume_Others,
+	first_rate:     Fume_Rate,
+	half_under:     f32,
+	quarter_under:  f32,
+	// The frame's number with temporal AA or an upscaler, and 0 without: it turns the places in the blocks.
+	turn:           u32,
 }
 
 #assert(size_of(Fume_March_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
@@ -1463,6 +1485,10 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 		step           = FUME_PARAMS.step,
 		steps          = FUME_PARAMS.steps,
 		others         = FUME_PARAMS.others,
+		first_rate     = FUME_PARAMS.first_rate,
+		half_under     = FUME_PARAMS.half_under,
+		quarter_under  = FUME_PARAMS.quarter_under,
+		turn           = temporal ? u32(f.state.frames) : 0,
 	}
 	if m.noise != {} {
 		push.noise = gpu.read_index(m.noise)
@@ -1619,6 +1645,55 @@ fume_step_ratio :: proc(total: f32, count, steps: u32) -> f32 {
 // 1, and whole, so that its steps of length / n cover it exactly. As fume_segment_steps in fume_march.hlsli has it.
 fume_segment_steps :: proc(length, base, ratio: f32) -> u32 {
 	return max(1, u32(math.ceil(length / (base * ratio))))
+}
+
+// fume_rate_next is a wave's rate for its next round, from its rate and the largest transmittance of its lanes that still
+// march, most: deeper under a threshold, never higher than rate, and at most deepest, the deepest rate whose blocks the
+// wave holds whole. As fume_rate_next in fume_march.hlsli has it.
+fume_rate_next :: proc(
+	rate, deepest: Fume_Rate,
+	most, half_under, quarter_under: f32,
+) -> Fume_Rate {
+	wanted := most < quarter_under ? Fume_Rate.Quarter : (most < half_under ? .Half : .Full)
+	return min(max(rate, wanted), deepest)
+}
+
+// fume_round_steps is the steps of a round at a rate, and fume_block_side the pixels on a side of the block that shares
+// them.
+fume_round_steps :: proc(rate: Fume_Rate) -> u32 {
+	return 1 << (2 * u32(rate))
+}
+
+fume_block_side :: proc(rate: Fume_Rate) -> u32 {
+	return 1 << u32(rate)
+}
+
+// fume_place is the step of a round that the pixel at local in its 8 x 8 group lights at rate: its place in its block,
+// x fastest, turned by turn. As fume_place in fume_march.hlsli has it.
+fume_place :: proc(local: [2]u32, rate: Fume_Rate, turn: u32) -> u32 {
+	side := fume_block_side(rate)
+	in_block := local & (side - 1)
+	return (in_block.x + side * in_block.y + turn) & (side * side - 1)
+}
+
+// fume_place_source is the pixel of local's block, in its group, that lights step k of a round at rate. As
+// fume_place_source in fume_march.hlsli has it.
+fume_place_source :: proc(local: [2]u32, rate: Fume_Rate, turn, k: u32) -> [2]u32 {
+	side := fume_block_side(rate)
+	in_block := (k - turn) & (side * side - 1)
+	return (local & ~(side - 1)) + {in_block & (side - 1), in_block >> u32(rate)}
+}
+
+// fume_blend is the two steps of a round of count steps whose lit samples step j takes, and the second's weight, for a
+// lane whose samples are jitter of a step in: the lit samples, each taken as at the middle of its step, interpolated at
+// the lane's own sample, and held before the first middle and past the last. Where the second has no weight, it is the
+// first. As fume_blend in fume_march.hlsli has it.
+fume_blend :: proc(j: u32, jitter: f32, count: u32) -> (a, b: u32, w: f32) {
+	y := clamp(f32(j) + jitter - 0.5, 0, f32(count - 1))
+	a = min(u32(y), count - 1)
+	w = y - f32(a)
+	b = w > 0 ? a + 1 : a
+	return
 }
 
 // fume_walk is how far a ray, from start along direction in a frame's grid, goes before it enters a group of the frame's

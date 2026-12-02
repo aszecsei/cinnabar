@@ -10,7 +10,8 @@
 // at their offsets, with tile_columns tiles a row. noise is the blue noise, 0 until it is resident, and noise_slice this
 // frame's slice of it. The march adds to moments_zeroth and moments, and writes light, which the overdraw view has none of
 // (0). step is the march's step in voxels of a volume, steps the most that a ray takes, and others is FUME_OTHERS_EACH_STEP
-// or FUME_OTHERS_EACH_SPAN.
+// or FUME_OTHERS_EACH_SPAN. first_rate is the rate that a wave's light starts at, half_under and quarter_under the largest
+// transmittance of its lanes under which it drops to half and to quarter rate, and turn turns the places in the blocks.
 struct Fume_March_Push {
 	uint shadow_atlas;
 	uint shadow_mask;
@@ -34,6 +35,10 @@ struct Fume_March_Push {
 	float step;
 	uint steps;
 	uint others;
+	uint first_rate;
+	float half_under;
+	float quarter_under;
+	uint turn;
 };
 #define MATERIAL_PUSH Fume_March_Push
 // No shading model: the march needs only the light loop's lookups.
@@ -60,6 +65,59 @@ static const uint FUME_WAVE_VOLUMES = 4;
 static const uint FUME_LIGHTS = 16;
 // The segments of a wave's ray: between each two of its volumes' sorted entries and exits.
 static const uint FUME_SEGMENTS = 2 * FUME_WAVE_VOLUMES - 1;
+
+// Match Fume_Rate in lib/engine/render/fumes.odin: how many of a wave's samples light themselves. At rate r, a round is
+// 1 << 2r steps, and a block of (1 << r) x (1 << r) pixels shares one lit sample for each of its steps (see
+// docs/rendering/fumes.md#the-shared-light).
+static const uint FUME_RATE_FULL = 0;
+static const uint FUME_RATE_HALF = 1;
+static const uint FUME_RATE_QUARTER = 2;
+
+// fume_rate_next is a wave's rate for its next round, from its rate and the largest transmittance of its lanes that still
+// march, most: deeper under a threshold, never higher than rate, and at most deepest, the deepest rate whose blocks the
+// wave holds whole. As fume_rate_next in lib/engine/render/fumes.odin has it.
+uint fume_rate_next(uint rate, uint deepest, float most, float half_under, float quarter_under) {
+	uint wanted = most < quarter_under ? FUME_RATE_QUARTER : (most < half_under ? FUME_RATE_HALF : FUME_RATE_FULL);
+	return min(max(rate, wanted), deepest);
+}
+
+// fume_place is the step of a round that a pixel lights at rate: its place in its block, x fastest, turned by turn, so that
+// each pixel lights each step in turn. local is the pixel in its 8 x 8 group, in which each block is whole. As fume_place
+// in lib/engine/render/fumes.odin has it.
+uint fume_place(uint2 local, uint rate, uint turn) {
+	uint side = 1u << rate;
+	uint2 in_block = local & (side - 1);
+	return (in_block.x + side * in_block.y + turn) & (side * side - 1);
+}
+
+// fume_place_source is the pixel of local's block, in its group, that lights step k of a round at rate. As
+// fume_place_source in lib/engine/render/fumes.odin has it.
+uint2 fume_place_source(uint2 local, uint rate, uint turn, uint k) {
+	uint side = 1u << rate;
+	uint in_block = (k - turn) & (side * side - 1);
+	return (local & ~(side - 1)) + uint2(in_block & (side - 1), in_block >> rate);
+}
+
+// Fume_Blend is the two steps of a round whose lit samples a step takes, and the second's weight.
+struct Fume_Blend {
+	uint a;
+	uint b;
+	float w;
+};
+
+// fume_blend is the light of step j of a round of count steps, for a lane whose samples are jitter of a step in: the
+// round's lit samples, each taken as at the middle of its step, interpolated at the lane's own sample. So the lane's blue
+// noise, which jitters its depth at full rate, blends the light as well, and the frames' temporal AA averages it. Before
+// the first middle and past the last, it holds. Where the second has no weight, it is the first, so that a lit sample that
+// counts for nothing cannot leave the step without light. As fume_blend in lib/engine/render/fumes.odin has it.
+Fume_Blend fume_blend(uint j, float jitter, uint count) {
+	float y = clamp(float(j) + jitter - 0.5, 0, float(count - 1));
+	Fume_Blend b;
+	b.a = min(uint(y), count - 1);
+	b.w = y - float(b.a);
+	b.b = b.w > 0 ? b.a + 1 : b.a;
+	return b;
+}
 
 // Fume_Segments cut a wave's ray at its volumes' entries and exits: segment i is from bound i to bound i + 1, and inside
 // the volumes of the bits of mask i. A segment whose mask is 0 is a gap, and one whose ends are equal has no length. The
