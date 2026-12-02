@@ -25,7 +25,11 @@ import "cinnabar:engine/ecs"
 // adds the volumes' optical depth and moments to the moments, and gives their light to the transparency composite (see
 // docs/rendering/fumes.md#the-march).
 
+// The traced march traces the lights that have a channel of the shadow mask, and the ambient pass reads the world probes,
+// so both need Ray_Query.
 FUME_MARCH_SHADER :: #load("../content/shaders/fume_march.hlsl.meta", string)
+FUME_MARCH_TRACED_SHADER :: #load("../content/shaders/fume_march_traced.hlsl.meta", string)
+FUME_AMBIENT_SHADER :: #load("../content/shaders/fume_ambient.hlsl.meta", string)
 
 // The most renderers that play at once, which is also the most sequences that they ask for.
 MAX_FUMES :: 256
@@ -34,6 +38,8 @@ MAX_FRAME_FUMES :: 64
 // A tile is FUME_TILE pixels a side, as a sprite's is.
 FUME_TILE :: 32
 FUME_TILE_WORDS :: MAX_FRAME_FUMES / 32
+// A record's ambient light, which the ambient pass writes: Fume_Ambient in fume_common.hlsli.
+FUME_AMBIENT_BYTES :: 4 * size_of([4]f32)
 // The pool's size, and its unit, to which each frame's range rounds up.
 FUME_POOL_BYTES :: 256 * mem.Megabyte
 FUME_POOL_ALIGN :: 16
@@ -92,24 +98,29 @@ FUME_PARAMS :: Fume_Params {
 // Fumes is the fume renderers' state between frames, in the Renderer: their slots, the sequences that they ask for,
 // the pool that holds the sequences' frames, the march's pipeline, and the lights' shadow views of the volumes.
 Fumes :: struct {
-	march:       Shader_Pipeline,
-	shadows:     Fume_Shadows,
+	march:         Shader_Pipeline,
+	march_traced:  Shader_Pipeline,
+	ambient:       Shader_Pipeline,
+	// The ambient pass's output, which each view's pass writes before its march reads it: an extra view's first submission
+	// on each queue waits for the views before it (see begin_extra). Made when a view first runs it.
+	ambient_light: gpu.Buffer,
+	shadows:       Fume_Shadows,
 	// A registration, made again in renderer_reload.
-	renderers:   Extractor,
+	renderers:     Extractor,
 	// The pool, made when a sequence first takes a place in it, and its free ranges, in FUME_POOL_ALIGN units.
-	pool:        gpu.Buffer,
-	free:        [dynamic]Pool_Range,
+	pool:          gpu.Buffer,
+	free:          [dynamic]Pool_Range,
 	// How many times a placed sequence has given its ranges back, which a sequence that did not fit waits for.
-	frees:       u64,
-	slots:       [MAX_FUMES]Maybe(Fume_Slot),
-	sequences:   [MAX_FUMES]Maybe(Fume_Sequence),
-	frame:       u64,
+	frees:         u64,
+	slots:         [MAX_FUMES]Maybe(Fume_Slot),
+	sequences:     [MAX_FUMES]Maybe(Fume_Sequence),
+	frame:         u64,
 	// The host's time at the last frame, and the time since then, which the renderers that the editor plays step by.
-	last_wall:   f64,
-	wall_delta:  f32,
+	last_wall:     f64,
+	wall_delta:    f32,
 	// Logged once: a renderer that found no slot or no sequence, and a view with more renderers than it draws.
-	full_logged: bool,
-	view_logged: bool,
+	full_logged:   bool,
+	view_logged:   bool,
 }
 
 // Fume_Slot is a renderer's clock: what it started from, and the time that it has played since then.
@@ -273,13 +284,14 @@ Fume_Record :: struct {
 
 // Fume_Draws is what a view draws of the fumes this frame, in frame memory: its records, the nearest first, and its
 // tiles' bits, FUME_TILE_WORDS words for each tile with a bit for each record, x fastest, with the pool that the
-// records point into.
+// records point into, and each record's ambient light, 0 in a view without the ambient pass.
 Fume_Draws :: struct {
 	records:    gpu.Upload,
 	count:      int,
 	tiles:      gpu.Upload,
 	tile_count: [2]u32,
 	pool:       Buffer,
+	ambient:    Buffer,
 }
 
 // Fume_Tiles is what a box covers of a view's tiles: nothing (nil), a rect of them, or every tile for a box across the
@@ -329,6 +341,8 @@ Fume_Copy :: struct {
 
 fumes_init :: proc(fs: ^Fumes, platform: ^core.Platform_API, w: ^ecs.World) {
 	fs.march = shader_pipeline(FUME_MARCH_SHADER)
+	fs.march_traced = shader_pipeline(FUME_MARCH_TRACED_SHADER)
+	fs.ambient = shader_pipeline(FUME_AMBIENT_SHADER)
 	fume_shadows_init(&fs.shadows)
 	fs.free = make([dynamic]Pool_Range, platform.heap_allocator)
 	fumes_register(fs, w)
@@ -349,7 +363,12 @@ fumes_destroy :: proc(fs: ^Fumes, platform: ^core.Platform_API, assets: ^asset.A
 	if fs.pool != {} {
 		platform.gpu_destroy_buffer(fs.pool)
 	}
-	destroy_shader_pipeline(&fs.march, platform)
+	if fs.ambient_light != {} {
+		platform.gpu_destroy_buffer(fs.ambient_light)
+	}
+	for p in ([]^Shader_Pipeline{&fs.march, &fs.march_traced, &fs.ambient}) {
+		destroy_shader_pipeline(p, platform)
+	}
 	fume_shadows_destroy(&fs.shadows, platform)
 	delete(fs.free)
 	fs^ = {}
@@ -371,6 +390,23 @@ sync_fume_pipelines :: proc(r: ^Renderer, force: bool) {
 		{label = "fume shadows"},
 		force,
 	)
+	// A device without Ray_Query cannot create the traced march, and has neither a shadow mask nor world probes.
+	if r.caps.ray_query {
+		sync_compute_pipeline(
+			&r.fumes.march_traced,
+			r.platform,
+			r.residency.assets,
+			{label = "fume march (traced)"},
+			force,
+		)
+		sync_compute_pipeline(
+			&r.fumes.ambient,
+			r.platform,
+			r.residency.assets,
+			{label = "fume ambient"},
+			force,
+		)
+	}
 }
 
 // begin_fumes steps the renderers' clocks and asks for their sequences, in the frame's own view, after begin_clouds and
@@ -1400,19 +1436,35 @@ Fume_March_Push :: struct {
 	quarter_under:  f32,
 	// The frame's number with temporal AA or an upscaler, and 0 without: it turns the places in the blocks.
 	turn:           u32,
+	// The ambient light's read index plus 1, and 0 without the ambient pass, since 0 is a buffer's index too.
+	ambient:        u32,
+	accel:          u32,
 }
 
 #assert(size_of(Fume_March_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
 // HLSL moves a uint2 that would cross a 16-byte register to the next one, and Odin does not, so size stays on 8 bytes.
 #assert(offset_of(Fume_March_Push, size) % 8 == 0)
 
-// Fume_March_Frame is the march's data, in frame memory: the frame, the light that it writes, 0 in the overdraw view,
-// and the blue noise, 0 until it is resident.
+// Fume_March_Frame is the march's data, in frame memory: the frame, the light that it writes, 0 in the overdraw view, the
+// blue noise, 0 until it is resident, and the ray scene of the traced march, 0 for the plain one.
 @(private = "file")
 Fume_March_Frame :: struct {
 	frame: ^Frame,
 	light: Texture,
 	noise: gpu.Texture,
+	accel: Accel,
+}
+
+// Fume_Ambient_Push matches Fume_Ambient_Push in fume_ambient.hlsl.
+@(private = "file")
+Fume_Ambient_Push :: struct {
+	shadow_atlas:   u32,
+	shadow_mask:    u32,
+	records:        u32,
+	records_offset: u32,
+	grid:           u32,
+	grid_offset:    u32,
+	output:         u32,
 }
 
 // has_fumes is whether the frame marches fumes: its view draws some, and the march's pipeline is compiled.
@@ -1427,10 +1479,75 @@ has_fumes :: proc(f: ^Frame) -> bool {
 	)
 }
 
+// add_fume_ambient_pass finds each of the view's volumes' ambient light in the view's own world probes, after they are
+// updated, on the compute queue. Without the probes or the pass's pipeline, and in the overdraw view, which lights
+// nothing, the march takes the light that it takes without it.
+@(private)
+add_fume_ambient_pass :: proc(f: ^Frame) {
+	r := f.renderer
+	platform := r.platform
+	if f.gi == nil ||
+	   f.gi.probes == nil ||
+	   f.debug_view == .Transparent_Overdraw ||
+	   !has_fumes(f) ||
+	   !pipeline_ready(platform, &r.fumes.ambient) {
+		return
+	}
+	if r.fumes.ambient_light == {} {
+		r.fumes.ambient_light = platform.gpu_create_buffer(
+			{
+				size = MAX_FRAME_FUMES * FUME_AMBIENT_BYTES,
+				usage = {.Storage},
+				label = "fume ambient light",
+			},
+			nil,
+		)
+		if r.fumes.ambient_light == {} {
+			return
+		}
+	}
+	g := f.graph
+	f.fumes.ambient = import_buffer(g, r.fumes.ambient_light)
+	p := add_compute_pass(g, "fume ambient", run_fume_ambient, f, queue = .Compute)
+	declare_probe_reads(f, p)
+	write(g, p, f.fumes.ambient)
+}
+
+@(private = "file")
+run_fume_ambient :: proc(ctx: ^Pass_Context) {
+	f := (^Frame)(ctx.data)
+	draws := f.fumes
+	white := gpu.read_index(f.renderer.materials.defaults[.White])
+	push := Fume_Ambient_Push {
+		shadow_atlas   = white,
+		shadow_mask    = white,
+		records        = gpu.read_index(draws.records.buffer),
+		records_offset = draws.records.offset,
+		grid           = gpu.read_index(f.gi.probes.upload.buffer),
+		grid_offset    = f.gi.probes.upload.offset,
+		output         = gpu.write_index(gpu_buffer(ctx.graph, draws.ambient)),
+	}
+	gpu.cmd_set_pipeline(ctx.cb, f.renderer.fumes.ambient.pipeline)
+	gpu.cmd_set_pass_constants(ctx.cb, f.scene_frame.view_constants[VIEW_CAMERA])
+	gpu.cmd_push_constants(ctx.cb, &push)
+	gpu.cmd_dispatch(ctx.cb, {u32(draws.count), 1, 1})
+}
+
+// fume_ambient_fit is the linear form, as ambient_at takes it, of the light around six axes, +x, -x, +y, -y, +z and -z:
+// the least squares fit of it to the six, which fume_ambient.hlsl finds.
+fume_ambient_fit :: proc(axes: [6][3]f32) -> (fit: [4][3]f32) {
+	for k in 0 ..< 3 {
+		fit[0] += (axes[2 * k] + axes[2 * k + 1]) / 6
+		fit[k + 1] = (axes[2 * k] - axes[2 * k + 1]) * 0.5
+	}
+	return
+}
+
 // add_fume_march_pass adds the march of the view's fumes, after the moments pass and the sprites' moments, which it
 // adds the volumes' optical depth and moments to. It gives the texture of their light and coverage, which the composite
 // adds to the transparent pass's, or 0 in the overdraw view, where the march counts the volumes instead and reads
-// nothing that lights them. It runs on the graphics queue, between the moments pass and the transparent pass.
+// nothing that lights them. Where lights have a channel of the shadow mask, it is the traced march, once its pipeline is
+// ready. It runs on the graphics queue, between the moments pass and the transparent pass.
 @(private)
 add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 	r := f.renderer
@@ -1446,6 +1563,12 @@ add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 			{size = f.size, format = ACCUMULATED_FORMAT, label = "fume light"},
 		)
 	}
+	if !overdraw &&
+	   f.shadows != nil &&
+	   f.shadows.mask_count > 0 &&
+	   pipeline_ready(r.platform, &r.fumes.march_traced) {
+		m.accel = ray_scene_accel(f)
+	}
 	p := add_compute_pass(g, "fume march", run_fume_march, m)
 	read(g, p, f.depth)
 	read(g, p, f.fumes.pool)
@@ -1453,6 +1576,12 @@ add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 	write(g, p, f.moments)
 	if m.light != 0 {
 		declare_lighting(f, p, opaque = false)
+		if f.fumes.ambient != 0 {
+			read(g, p, f.fumes.ambient)
+		}
+		if m.accel != 0 {
+			read_accel(g, p, m.accel)
+		}
 		write(g, p, m.light)
 	}
 	return m.light
@@ -1509,8 +1638,15 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 		if f.gi_diffuse != 0 {
 			push.gi_diffuse = gpu.read_index(gpu_texture(g, f.gi_diffuse))
 		}
+		if draws.ambient != 0 {
+			push.ambient = gpu.read_index(gpu_buffer(g, draws.ambient)) + 1
+		}
+		if m.accel != 0 {
+			push.accel = gpu.read_index(gpu_accel(g, m.accel))
+		}
 	}
-	gpu.cmd_set_pipeline(ctx.cb, f.renderer.fumes.march.pipeline)
+	fumes := &f.renderer.fumes
+	gpu.cmd_set_pipeline(ctx.cb, m.accel != 0 ? fumes.march_traced.pipeline : fumes.march.pipeline)
 	gpu.cmd_set_pass_constants(ctx.cb, f.scene_frame.view_constants[VIEW_CAMERA])
 	gpu.cmd_push_constants(ctx.cb, &push)
 	gpu.cmd_dispatch(ctx.cb, groups(f.size, 8))

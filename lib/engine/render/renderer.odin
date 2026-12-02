@@ -979,6 +979,7 @@ draw_view :: proc(
 	// The emitters before every pass that lights hits, which samples them.
 	f.emitters = add_gi_emitter_passes(f)
 	add_gi_world_probes(f)
+	add_fume_ambient_pass(f)
 	add_gi_passes(f)
 	add_screen_reflection_passes(f)
 	add_cluster_passes(f)

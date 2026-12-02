@@ -12,6 +12,8 @@
 // (0). step is the march's step in voxels of a volume, steps the most that a ray takes, and others is FUME_OTHERS_EACH_STEP
 // or FUME_OTHERS_EACH_SPAN. first_rate is the rate that a wave's light starts at, half_under and quarter_under the largest
 // transmittance of its lanes under which it drops to half and to quarter rate, and turn turns the places in the blocks.
+// ambient is the read index plus 1 of the volumes' own ambient light, a Fume_Ambient for each record, and 0 without the
+// ambient pass. accel is the ray scene, which only the traced march reads.
 struct Fume_March_Push {
 	uint shadow_atlas;
 	uint shadow_mask;
@@ -39,6 +41,8 @@ struct Fume_March_Push {
 	float half_under;
 	float quarter_under;
 	uint turn;
+	uint ambient;
+	uint accel;
 };
 #define MATERIAL_PUSH Fume_March_Push
 // No shading model: the march needs only the light loop's lookups.

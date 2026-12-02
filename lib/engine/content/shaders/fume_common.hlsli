@@ -43,6 +43,12 @@ struct Fume_Record {
 	float density;
 };
 
+// Fume_Ambient is a record's ambient light where it is, as ambient_light takes it, which fume_ambient.hlsl writes for each
+// of a view's records. Matches FUME_AMBIENT_BYTES in lib/engine/render/fumes.odin.
+struct Fume_Ambient {
+	float4 light[4];
+};
+
 Fume_Record load_fume_record(uint records, uint offset, uint index) {
 	return cn_buffer(records).Load<Fume_Record>(offset + index * sizeof(Fume_Record));
 }
@@ -56,6 +62,17 @@ float3 fume_grid_point(Fume_Record r, float3 p) {
 // fume_grid_direction is a direction in the world in a record's grid: how far a meter along it goes there.
 float3 fume_grid_direction(Fume_Record r, float3 d) {
 	return float3(dot(r.to_grid[0].xyz, d), dot(r.to_grid[1].xyz, d), dot(r.to_grid[2].xyz, d));
+}
+
+// fume_world_point is the place relative to the camera of a point of a record's grid, the inverse of fume_grid_point:
+// to_grid's rows are at right angles, each an axis of the renderer's over its scale and the voxel.
+float3 fume_world_point(Fume_Record r, float3 v) {
+	float3 p = 0;
+	[unroll] for (uint k = 0; k < 3; k++) {
+		float3 row = r.to_grid[k].xyz;
+		p += row * ((v[k] - r.to_grid[k].w) / dot(row, row));
+	}
+	return p;
 }
 
 // fume_ray_box is where a ray, origin + t * direction in a record's grid, is inside the record's box: from x to y, and

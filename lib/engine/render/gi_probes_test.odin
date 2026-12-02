@@ -183,6 +183,15 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 	for p in ([]^Shader_Pipeline{&r.ray_scene.bin_pipeline, &r.ray_scene.fallback, &probes.reset, &probes.trace, &probes.light, &probes.screen, &probes.update, &r.gi.cache.pipeline}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
 	}
+	fumes := &r.fumes
+	for p in ([]^Shader_Pipeline{&fumes.march, &fumes.ambient}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
+	}
+	defer {
+		destroy_shader_pipeline(&fumes.march, &platform)
+		destroy_shader_pipeline(&fumes.ambient, &platform)
+		platform.gpu_destroy_buffer(fumes.ambient_light)
+	}
 	r.ray_scene.accel = platform.gpu_create_accel(
 		{kind = .Top, max_instances = 4, label = "test scene"},
 	)
@@ -286,11 +295,22 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 			testing.expect_value(t, pf.grid.levels[0].delta, [4]i32{32, 16, 32, 0})
 			testing.expect_value(t, pf.jobs[0] >> 24, 0)
 		}
+		// The fumes' ambient pass reads the probes on the compute queue, for the march to read.
+		f.gi = new(Gi_Frame, platform.frame_allocator)
+		f.gi.probes = pf
+		f.fumes = new(Fume_Draws, platform.frame_allocator)
+		f.fumes.count = 1
+		f.fumes.records, _ = platform.gpu_upload(size_of(Fume_Record), 16)
+		add_fume_ambient_pass(f)
+		testing.expectf(t, f.fumes.ambient != 0, "frame %d: no ambient light", frame)
+		ambient := g.passes[len(g.passes) - 1]
+		testing.expect(t, ambient.name == "fume ambient" && ambient.queue == .Compute)
 		// A pass on the graphics queue reads them, as the cascades do.
 		p := add_compute_pass(&g, "cascades", proc(_: ^Pass_Context) {}, nil)
 		read(&g, p, pf.radiance)
 		read(&g, p, pf.irradiance)
 		read(&g, p, pf.states)
+		read(&g, p, f.fumes.ambient)
 		keep_pass(&g, p)
 		testing.expectf(t, execute(&g), "frame %d did not execute", frame)
 		cache_destroy(&cache, &platform)

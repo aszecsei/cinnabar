@@ -1,0 +1,79 @@
+# The fume shaft scene (see docs/rendering/fumes.md#the-traced-lights): the reference room, lit only by a level sun through a
+# window of 2 m in its west wall, under a black sky. Dust fills the end of the room, so the window's shaft shows inside it,
+# and a puff low beside the blue end wall, out of the shaft, takes only the light that the room bounces. The sun has a
+# channel of the traced shadow mask from High up with Ray_Query, so it has no shadow map there, and the march traces it.
+# Open it in the editor: F7 does not cycle to it. Positions are raw World_Position values in units of 2^-24 m. The editor
+# writes this file; see docs/editor/document-and-scenes.md#scenes.
+scene 4
+
+entity 7f19000000000001
+name = "Camera"
+component 1 Transform
+	position = [0, 3355443, 255013683]
+	rotation = [0, 1, 0, 0]
+	scale = [1, 1, 1]
+component 32 Camera
+	vertical_fov = 0.95
+	near = 0.1
+
+entity 7f19000000000002
+name = "Global Volume"
+component 1 Transform
+	position = [0, 0, 0]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 42 Volume
+	shape = Global
+component 49 Environment
+	background = [0, 0, 0]
+	sky = [0, 0, 0]
+	ground = [0, 0, 0]
+	ambient_intensity = 0
+component 44 Exposure
+	mode = Manual
+	exposure = 2
+component 45 Tone_Mapping
+	tone_mapper = AgX
+
+entity 7f19000000000003
+name = "Sun"
+component 1 Transform
+	position = [73589056, 0, 189135440]
+	rotation = [0, -0.8297303, 0, 0.5581645]
+	scale = [1, 1, 1]
+component 34 Directional_Light
+	color = [1, 1, 1]
+	intensity = 1
+	cast_shadows = true
+	angular_diameter = 0.526
+
+entity 7f19000000000004
+name = "Room"
+component 1 Transform
+	position = [0, 0, 0]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 33 Mesh_Renderer
+	mesh = $89c604aed22aa8ac285313810c6d4365
+	materials.0 = $fe81c4a52592438caefcdf5191027570
+	materials.1 = $1876322a887e443397a4082667378a91
+	cast_shadows = true
+
+entity 7f19000000000005
+name = "Dust"
+component 1 Transform
+	position = [0, -31876710, 172805325]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 59 Fume_Renderer
+	fume = $1e9db69eb31b7c717d5e67b45116a509
+
+entity 7f19000000000006
+name = "Puff"
+component 1 Transform
+	position = [0, -25165824, 153511526]
+	rotation = [0, 0, 0, 1]
+	scale = [0.25, 0.25, 0.25]
+component 59 Fume_Renderer
+	fume = $44187912a4e134bdc64d8a2990d4dda8
+	cast_shadows = true

@@ -55,7 +55,7 @@ Read them in this order the first time.
 | `ray_scene.odin` | The scene's acceleration structure, its requests and build, the hit table, and hit shading's binning and dispatches ([Ray scene](ray-scene.md#ray-scene)) |
 | `transparency.odin` | Moment-based and sorted transparency ([Transparency](transparency.md#transparency)) |
 | `particles.odin` | `Particle_System`, the pool, the systems' slots and the simulation's passes, the ribbons' build and the mesh particles' draws ([Particles](particles.md#particles)) |
-| `fumes.odin` | The fume renderers' slots and clocks, their sequences and the pool of their frames with its copy pass, each view's records and tiles, and the march ([Fumes](fumes.md#fumes)) |
+| `fumes.odin` | The fume renderers' slots and clocks, their sequences and the pool of their frames with its copy pass, each view's records and tiles, the ambient pass and the march ([Fumes](fumes.md#fumes)) |
 | `fume_shadows.odin` | The lights' shadow views of the fumes: their plan, their slots of the atlas, their march and the lookup's constants ([Fumes: Shadows](fumes.md#shadows)) |
 | `sheet_sprites.odin` | `Sprite_Renderer`: the sprites' extraction and sort, their records, their draw and their IDs' ([2D](2d.md#sprite-renderers)); `lib/engine/sprite` plays their animations |
 | `sprites.odin` | Compute sprites: `Sprite`, the records that the CPU and GPU passes write, their tiles, bins and light, and their passes into the moments ([Sprites](transparency.md#sprites)) |

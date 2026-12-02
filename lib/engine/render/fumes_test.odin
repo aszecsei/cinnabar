@@ -737,3 +737,18 @@ the_blend_follows_a_light_that_changes_evenly_with_depth :: proc(t: ^testing.T) 
 		}
 	}
 }
+
+// The fit of the light around the six axes gives a light that is linear in the direction back, as ambient_at takes it.
+@(test)
+the_ambient_fit_gives_back_a_light_that_is_linear_in_the_direction :: proc(t: ^testing.T) {
+	want := [4][3]f32{{0.5, 0.4, 0.3}, {0.2, 0.1, -0.1}, {0.05, 0.25, 0.1}, {-0.15, 0, 0.2}}
+	axes: [6][3]f32
+	for k in 0 ..< 3 {
+		axes[2 * k] = want[0] + want[k + 1]
+		axes[2 * k + 1] = want[0] - want[k + 1]
+	}
+	fit := fume_ambient_fit(axes)
+	for c, i in fit {
+		testing.expectf(t, linalg.length(c - want[i]) < 1e-6, "%v: %v, not %v", i, c, want[i])
+	}
+}

@@ -1,6 +1,6 @@
 # Ray scene
 
-The GPU scene's top-level acceleration structure, which every feature that traces shares, and hit shading, which evaluates the materials at a feature's ray hits (`lib/engine/render/ray_scene.odin`). Both need `Ray_Query`. The traced shadow mask and the traced fog injection trace the structure, and the global illumination's [world probes](global-illumination.md#world-probes), [split cascades](global-illumination.md#split-cascades) and [ReSTIR GI](global-illumination.md#restir-gi) and the [traced reflections](lighting-and-shadows.md#ray-traced-reflections) trace it and shade their hits. Read [GPU scene](gpu-scene.md#gpu-scene) and [GPU: Ray tracing](../gpu/ray-tracing.md#ray-tracing) first.
+The GPU scene's top-level acceleration structure, which every feature that traces shares, and hit shading, which evaluates the materials at a feature's ray hits (`lib/engine/render/ray_scene.odin`). Both need `Ray_Query`. The traced shadow mask, the traced fog injection and the [traced march of the fumes](fumes.md#the-traced-lights) trace the structure, and the global illumination's [world probes](global-illumination.md#world-probes), [split cascades](global-illumination.md#split-cascades) and [ReSTIR GI](global-illumination.md#restir-gi) and the [traced reflections](lighting-and-shadows.md#ray-traced-reflections) trace it and shade their hits. Read [GPU scene](gpu-scene.md#gpu-scene) and [GPU: Ray tracing](../gpu/ray-tracing.md#ray-tracing) first.
 
 ## Acceleration structure
 
