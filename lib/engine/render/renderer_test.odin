@@ -2653,8 +2653,8 @@ Test_Fume :: enum {
 }
 
 // write_test_fume writes a fume of one frame to the rig's cache: a group whose bricks 0 and 2 have density, a meter
-// across and half a meter deep, or a huge frame of 16 x 16 x 16 full groups, whose block is not read. It gives the
-// frame's decompressed size, and the blob in temporary memory.
+// across and half a meter deep, or a huge frame of 16 x 16 x 16 full groups, whose block is not read, with the first
+// frame as its copy at half the resolution. It gives the frame's decompressed size, and the blob in temporary memory.
 @(private = "file")
 write_test_fume :: proc(
 	t: ^testing.T,
@@ -2670,34 +2670,37 @@ write_test_fume :: proc(
 		extent      = {1, 1, 1},
 		bounds_max  = {1, 1, 0.5},
 	}
-	if kind == .Huge {
-		record.extent, record.brick_count = {16, 16, 16}, 16 * 16 * 16 * 32
-	}
 	l := format.fume_frame_layout(record.extent, record.brick_count)
 	record.size = u32(l.size)
 	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
 	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
-	compressed := []byte{1, 2, 3, 4}
-	if kind != .Huge {
-		block := make([]byte, l.size, context.temp_allocator)
-		group := format.Fume_Group{0b101, 0}
-		mem.copy(&block[l.groups], &group, size_of(group))
-		block[l.bricks + format.FUME_BRICK_BYTES] = 0xf0
-		ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
-		mem.copy(&block[l.ranges], &ranges, size_of(ranges))
-		compressed = lz4.compress(
-			block,
-			make([]byte, lz4.bound(len(block)), context.temp_allocator),
-		)
-		testing.expect(t, compressed != nil)
-	}
+	block := make([]byte, l.size, context.temp_allocator)
+	group := format.Fume_Group{0b101, 0}
+	mem.copy(&block[l.groups], &group, size_of(group))
+	block[l.bricks + format.FUME_BRICK_BYTES] = 0xf0
+	ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
+	mem.copy(&block[l.ranges], &ranges, size_of(ranges))
+	compressed := lz4.compress(block, make([]byte, lz4.bound(len(block)), context.temp_allocator))
+	testing.expect(t, compressed != nil)
 	record.checksum = hash.fnv32a(compressed) + (kind == .Broken ? 1 : 0)
+	frames := []format.Fume_Frame_Entry{{record, compressed}}
+	if kind == .Huge {
+		huge := record
+		huge.extent, huge.brick_count = {16, 16, 16}, 16 * 16 * 16 * 32
+		hl := format.fume_frame_layout(huge.extent, huge.brick_count)
+		huge.size = u32(hl.size)
+		huge.groups, huge.bricks = u32(hl.groups), u32(hl.bricks)
+		huge.ranges, huge.occlusion = u32(hl.ranges), u32(hl.occlusion)
+		huge.checksum = hash.fnv32a([]byte{1, 2, 3, 4})
+		frames = {{huge, {1, 2, 3, 4}}, {record, compressed}}
+		record = huge
+	}
 	blob = format.fume_write(
 		{
 			guid = guid,
 			key = 1,
 			frame_count = 1,
-			mip_count = 1,
+			mip_count = u32(len(frames)),
 			rate = 30,
 			voxel = 0.0625,
 			density_max = 1,
@@ -2705,7 +2708,7 @@ write_test_fume :: proc(
 			albedo = 0.8,
 			bounds_min = record.bounds_min,
 			bounds_max = record.bounds_max,
-			frames = {{record, compressed}},
+			frames = frames,
 			source_path = "game/fumes/test.fume",
 		},
 		context.temp_allocator,
@@ -2794,7 +2797,8 @@ fume_sequence_count :: proc(r: ^Renderer) -> (count: int) {
 // Two renderers of one fume share one sequence, whose frame the first frame copies into the pool and every view of the
 // next frame draws. A new version of the blob streams beside the old one, which draws until the new one's frame is
 // resident. When the last renderer goes, so do the sequence's frames and its asset. A frame whose block is not the one
-// that its table names, or that is larger than a frame may be, refuses its sequence, which is logged once.
+// that its table names, or that is larger than a frame may be, refuses that copy of its sequence, which is logged once,
+// and a level that takes the other copy streams it.
 @(test)
 a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: proc(
 	t: ^testing.T,
@@ -2951,6 +2955,20 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 		testing.expect_value(t, record_a.fumes, 0)
 	}
 	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = pool, streamed = stats.streamed})
+	// The huge frame refused its copy at full resolution, not its copy at half, which a level that takes it streams.
+	low := r.quality
+	low.fumes = .Low
+	desc.quality = &low
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect_value(t, record_a.fumes, 1)
+	desc.quality = nil
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+		testing.expect_value(t, record_a.fumes, 0)
+	}
+	stats.streamed += u64(size)
 	other := ecs.spawn(rig.w)
 	ecs.add(rig.w, other, pose)
 	ecs.add(rig.w, other, Fume_Renderer{fume = guid})
@@ -2963,11 +2981,12 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 		testing.expect(t, draw_frame(r, rig.w, desc))
 	}
 	problems := strings.join(rig.record.problems[:], "\n", context.temp_allocator)
+	// The huge one's copy at full resolution is refused again when High takes it again.
 	testing.expectf(
 		t,
-		len(rig.record.problems) == 2 &&
+		len(rig.record.problems) == 3 &&
 		strings.contains(problems, "test.fume has a frame, 0, that is not the one") &&
-		strings.contains(problems, "MiB, which is more than the 8 MiB that a frame may have"),
+		strings.count(problems, "MiB, which is more than the 8 MiB that a frame may have") == 2,
 		"problems: %v",
 		rig.record.problems,
 	)
@@ -3587,7 +3606,7 @@ a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^te
 		testing.expect_value(t, record_a.passes["fume shadows"], 0)
 		testing.expect_value(t, record_a.fume_lights, 0)
 	}
-	testing.expect(t, r.fumes.shadows.zeroth == {}, "a fume that does not cast made the atlas")
+	testing.expect(t, r.fumes.shadows.atlas == nil, "a fume that does not cast made the atlas")
 	ecs.get(rig.w, e, Fume_Renderer).cast_shadows = true
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
@@ -3617,13 +3636,15 @@ a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^te
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
 	testing.expect_value(t, r.fumes.shadows.stats.marched, 1)
 
-	zeroth := r.fumes.shadows.zeroth
+	zeroth := (r.fumes.shadows.atlas.? or_else {}).zeroth
 	ultra := r.quality
 	ultra.fumes = .Ultra
 	desc.quality = &ultra
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, r.fumes.shadows.params.atlas, FUME_SHADOW_PARAMS[.Ultra].atlas)
-	testing.expect(t, r.fumes.shadows.zeroth != zeroth, "the atlas was not made again")
+	atlas, made := r.fumes.shadows.atlas.?
+	testing.expect(t, made && atlas.zeroth != zeroth, "the atlas was not made again")
+	testing.expect_value(t, atlas.size, FUME_SHADOW_PARAMS[.Ultra].atlas)
 	testing.expect_value(t, r.fumes.shadows.stats.marched, 2)
 	testing.expect(t, record_a.fume_lights == 2 && record_b.fume_lights == 2)
 	desc.quality = nil

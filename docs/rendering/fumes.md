@@ -72,7 +72,8 @@ One buffer holds the frames that the renderers show and the frames that they sho
   | Absent (nil) | Not resident, and not on its way. |
   | `Frame_Reading` | The host reads its block from the blob's file. |
   | `Frame_Copying` | The frame copies it into its range. It holds the read, so the block stays for another copy. |
-  | `Frame_Resident` | In its range, with the last frame that a renderer drew it in. A frame without density is resident in no range from the stream's start. |
+  | `Frame_Resident` | In its range, with the last frame that a renderer drew it in. |
+  | `Frame_Empty` | A frame without density, from the stream's start. It needs no range, and draws nothing. |
 
   `change_fume_frame` keeps the pool's free ranges and the count of open reads with the state, and refuses an event that the state does not take.
 
@@ -89,14 +90,14 @@ One buffer holds the frames that the renderers show and the frames that they sho
 The frame's own view has a `fume stream` pass, among its first. It copies the asked frames whose blocks are at hand, the most wanted first, up to `FUME_COPY_BYTES` (4 MiB) of decompressed bytes in a frame, and as many as the upload ring has room for. A larger frame copies alone.
 
 - It is a graph pass, not a stream on the copy queue: the march and the shadow march read the pool's other ranges in the same frame, and the graph orders them by their uses.
-- Each frame decompresses on the job threads into frame memory, is checked there, and is copied to the upload ring: LZ4 reads back what it wrote, and the ring's write-combined memory is slow to read (see [How much it streams](#how-much-it-streams)). Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`). A frame that fails refuses its sequence's version, which is logged once.
+- Each frame decompresses on the job threads into frame memory, is checked there, and is copied to the upload ring: LZ4 reads back what it wrote, and the ring's write-combined memory is slow to read (see [How much it streams](#how-much-it-streams)). Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`). A frame that fails refuses that copy of its sequence's version, which is logged once: a level that takes the other copy tries the version again.
 - **A file written over.** A block that was read from a file that the cooker wrote over since the stream began is the next version's, not a wrong one: its frame leaves, with no refusal and no log, and the next version streams.
-- The ring is 16 MiB a frame on D3D12, and the rest of the frame shares it. So a sequence with a frame of more than `MAX_FUME_FRAME_BYTES` (8 MiB) is refused when its stream begins, rather than wait for room that never comes.
+- The ring is 16 MiB a frame on D3D12, and the rest of the frame shares it. So a copy with a frame of more than `MAX_FUME_FRAME_BYTES` (8 MiB) is refused when its stream begins, rather than wait for room that never comes. The other copy, at half the resolution, can still stream at a level that takes it.
 - **Commits.** A frame is resident only once the frame that copies it executes (`on_executed`). A frame that does not execute leaves its frames copying, and the next frame sends them back to their reads, with their blocks, to copy again.
 
 ### Late frames
 
-A renderer whose frame is not resident draws the nearest earlier frame that is, in the order that the sequence plays, so a loop looks back past its first frame to its last (`fume_frame_drawn`). With none, it draws the old stream's frame at the same time, by the same rule (see [A new blob or copy](#a-new-blob-or-copy)), and with none there, nothing. Nothing waits for a stream. Such a renderer is late, and the stats count it.
+A renderer whose frame is not resident draws the nearest earlier frame that is, in the order that the sequence plays, so a loop looks back past its first frame to its last (`fume_frame_drawn`). An empty frame counts only as the clock's own frame, which draws nothing: a late renderer looks past it. With none, it draws the old stream's frame at the same time, by the same rule (see [A new blob or copy](#a-new-blob-or-copy)), and with none there, nothing. Nothing waits for a stream. Such a renderer is late, and the stats count it.
 
 ### Eviction
 
@@ -685,7 +686,7 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
 ### The atlas and its slots
 
 - **Two textures** of the renderer's own: the zeroth moment in `R16_Float`, and the four moments in `RGBA32_Float`. That is 18 bytes a texel: 18 MiB at High's `atlas` of 1024², and 72 MiB at Ultra's of 2048². The talk's are 16 bits a moment (see #723).
-  - They are made when a light first wants a view. They are not transients of the graph, since a view lasts over frames.
+  - They are made when a light first wants a view, at the own view's level's side, and go with every slot's view when that side changes. One union, `Fume_Shadows.atlas`, holds them, with one writer, `change_fume_shadow_atlas`. They are not transients of the graph, since a view lasts over frames.
   - They rest in the storage layout that they are made in, as the cloud shadow map does.
 - **Slots.** A view takes a square slot, a power of two from the level's `min_slot` (64 at High) to its `max_slot` (256), by how much of the screen its casters cover: the largest of their boxes' spheres, as a spot light's coverage is found (`atlas_light_coverage`). `atlas_place` packs the slots, as the shadow atlas's (see [Slots](lighting-and-shadows.md#slots)).
 - **A texel's middle is on the slot's edge.** Texel i of a slot of n texels is at i / (n − 1) of the view, and the record's rect starts at the first texel's middle. So a bilinear tap never reads another slot, and the octahedral map's edges, which fold onto themselves, hold the same on both sides.
@@ -837,7 +838,7 @@ The look is the asset's and the component's, the same at every level. The qualit
 - **The other surfaces.** Every level reads them at each step. The issue gave Low and Medium each span, but each span measured no faster, and it differs by up to 7 of 255 where glass is inside the smoke (see [The other surfaces](#the-other-surfaces)).
 - **The shadows.** The shadow march takes `step` (2) and `steps` (128) at every level, in voxels of the copy that each caster draws.
 - **Which view's level.** Each view marches at its own level. What the views share takes the frame's own view's level: the copy that streams, and the shadows' atlas, slots, views and updates, which `Fume_Shadows.params` keeps, so every view writes its records for the atlas as it was made.
-- **A new level, while the game runs,** takes effect in the next frame. A new atlas size makes the atlas again: its textures go once the GPU is done with them, and every slot is free, with no wait for a commit, since no frame's work makes it (`follow_fume_shadow_level`). A new copy streams beside the old one (see [A new blob or copy](#a-new-blob-or-copy)). A new pool makes the pool again (see [The pool's size](#the-pools-size)).
+- **A new level, while the game runs,** takes effect in the next frame. A new atlas size makes the atlas again: its textures go once the GPU is done with them, and every slot is free, with no wait for a commit, since no frame's work makes it (`change_fume_shadow_atlas`). A new copy streams beside the old one (see [A new blob or copy](#a-new-blob-or-copy)). A new pool makes the pool again (see [The pool's size](#the-pools-size)).
 - **No traced slots.** The issue's column of traced slots went with #719, whose rays at each lit sample have no slots (see [The traced lights](#the-traced-lights)).
 - **These numbers are where to start.** The shared light's thresholds come from [its measurements](#the-shared-lights-cost), and the copies from [How much it streams](#how-much-it-streams), which kept High's full copy. The others are the issue's, and none of them is measured.
 

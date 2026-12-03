@@ -800,6 +800,7 @@ a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing
 		Copying_Read,
 		Copying_Data,
 		Resident,
+		Empty,
 	}
 	Event :: enum {
 		Read_Began,
@@ -816,6 +817,7 @@ a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing
 		.Copying_Read = {.Copied, .Not_Copied, .Left},
 		.Copying_Data = {.Copied, .Not_Copied, .Left},
 		.Resident     = {.Drawn, .Left},
+		.Empty        = {.Left},
 	}
 	take_range :: proc(pool: ^Fume_Pool_Made) -> Pool_Range {
 		first, _ := pool_allocate(&pool.free, 4)
@@ -829,7 +831,7 @@ a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing
 				testing.expect(t, change_fume_frame(fs, &platform, &frame, Frame_Read_Began{7}))
 				reads += 1
 			}
-			if state >= .Copying_Read {
+			if state >= .Copying_Read && state <= .Resident {
 				testing.expect(
 					t,
 					change_fume_frame(fs, &platform, &frame, Frame_Took_Range{take_range(pool)}),
@@ -837,6 +839,12 @@ a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing
 			}
 			if state == .Resident {
 				testing.expect(t, change_fume_frame(fs, &platform, &frame, Frame_Copied{3}))
+			}
+			if state == .Empty {
+				testing.expect(
+					t,
+					change_fume_frame(fs, &platform, &frame, Frame_Without_Density{}),
+				)
 			}
 			e: Fume_Frame_Event
 			switch event {
@@ -855,7 +863,7 @@ a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing
 			case .Not_Copied:
 				e = Frame_Not_Copied{}
 			case .Without_Density:
-				e = Frame_Without_Density{5}
+				e = Frame_Without_Density{}
 			case .Drawn:
 				e = Frame_Drawn{9}
 			case .Left:
@@ -895,7 +903,8 @@ a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing
 				}
 			case .Without_Density:
 				if taken {
-					testing.expect_value(t, frame.state.(Frame_Resident).range, Pool_Range{})
+					_, empty := frame.state.(Frame_Empty)
+					testing.expect(t, empty)
 				}
 			}
 			if frame.state != nil {
@@ -942,11 +951,13 @@ a_renderer_asks_for_its_frame_and_the_frames_ahead_by_its_clock :: proc(t: ^test
 }
 
 // A renderer draws its clock's frame once it is resident, or else the nearest earlier one that is: a loop looks back
-// past its first frame to its last, and a hold or a clear does not.
+// past its first frame to its last, and a hold or a clear does not. An empty frame is its own clock's frame, which draws
+// nothing, but no earlier frame for a late renderer, which looks past it.
 @(test)
 a_late_renderer_draws_the_nearest_earlier_resident_frame :: proc(t: ^testing.T) {
 	frames := make([]Fume_Stream_Frame, 6, context.temp_allocator)
 	frames[1].state, frames[4].state = Frame_Resident{}, Frame_Resident{}
+	frames[2].state = Frame_Empty{}
 	Case :: struct {
 		index: u32,
 		end:   format.Fume_End,
@@ -956,6 +967,7 @@ a_late_renderer_draws_the_nearest_earlier_resident_frame :: proc(t: ^testing.T) 
 	cases := []Case {
 		{4, .Loop, 4, true},
 		{3, .Loop, 1, true},
+		{2, .Loop, 2, true},
 		{5, .Hold, 4, true},
 		{0, .Loop, 4, true},
 		{0, .Hold, 0, false},

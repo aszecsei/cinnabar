@@ -253,12 +253,16 @@ Sequence_Streaming :: struct {
 	old:     Maybe(Fume_Stream),
 }
 
-// Sequence_Refused is a version of a blob that cannot be used as it is, which was logged once: it is not a fume's, a
-// frame is larger than MAX_FUME_FRAME_BYTES, or a frame's block is not the one that its table names. Only a new version
-// is tried again.
+// Sequence_Refused is a version of a blob that cannot be used as it is, which was logged once: it is not a fume's, its
+// frames cannot be read from its file, or a frame of one copy is larger than MAX_FUME_FRAME_BYTES or is not the one that
+// its table names. mip is that copy's, which the other copy is tried at, or nil for the whole blob. mip_count is the
+// blob's, which says the copy that a level takes. Only a new version, or a level that takes the other copy, tries it
+// again.
 @(private)
 Sequence_Refused :: struct {
-	version: u32,
+	version:   u32,
+	mip:       Maybe(u32),
+	mip_count: u32,
 }
 
 // Fume_Stream is one version of a sequence's blob at one copy: what its frames need of the blob's head, kept in the heap
@@ -297,6 +301,8 @@ Fume_Frame_State :: union {
 	// This frame copies it into its range. It is resident once the frame executes, and reading again if it does not.
 	Frame_Copying,
 	Frame_Resident,
+	// A frame without density, which draws nothing and needs no range, from its stream's start.
+	Frame_Empty,
 }
 
 @(private)
@@ -311,13 +317,16 @@ Frame_Copying :: struct {
 	read:  core.File_Read,
 }
 
-// Frame_Resident is a frame in its range of the pool, which is empty for a frame without density, with the last frame
-// that a renderer drew it in, which eviction goes by.
+// Frame_Resident is a frame in its range of the pool, with the last frame that a renderer drew it in, which eviction
+// goes by.
 @(private)
 Frame_Resident :: struct {
 	range: Pool_Range,
 	shown: u64,
 }
+
+@(private)
+Frame_Empty :: struct {}
 
 // Fume_Frame_Event is what happens to a frame, which change_fume_frame takes.
 @(private)
@@ -330,7 +339,7 @@ Fume_Frame_Event :: union #no_nil {
 	Frame_Copied,
 	// The frame that should have copied it did not execute.
 	Frame_Not_Copied,
-	// It has no density, so it is resident in no range.
+	// It has no density, so it is empty.
 	Frame_Without_Density,
 	// A renderer draws it this frame.
 	Frame_Drawn,
@@ -357,9 +366,7 @@ Frame_Copied :: struct {
 Frame_Not_Copied :: struct {}
 
 @(private)
-Frame_Without_Density :: struct {
-	frame: u64,
-}
+Frame_Without_Density :: struct {}
 
 @(private)
 Frame_Drawn :: struct {
@@ -738,9 +745,10 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 			if !found {
 				continue
 			}
+			// An empty frame draws nothing.
 			frame := &stream.frames[drawn]
-			change_fume_frame(fs, platform, frame, Frame_Drawn{fs.frame})
-			if resident := frame.state.(Frame_Resident); resident.range.count > 0 {
+			if resident, is_resident := frame.state.(Frame_Resident); is_resident {
+				change_fume_frame(fs, platform, frame, Frame_Drawn{fs.frame})
 				append(&shown, fume_shown(e, pose, renderer, stream, drawn, resident.range))
 			}
 		}
@@ -788,9 +796,10 @@ fume_stats :: proc(r: ^Renderer) -> (stats: Fume_Stats) {
 			case Frame_Copying:
 				stats.bytes += u64(s.range.count) * FUME_POOL_ALIGN
 			case Frame_Resident:
-				// A frame without density holds nothing in the pool.
-				stats.frames += u32(s.range.count > 0)
+				stats.frames += 1
 				stats.bytes += u64(s.range.count) * FUME_POOL_ALIGN
+				resident = true
+			case Frame_Empty:
 				resident = true
 			}
 			if current && f.asked == frame && !resident {
@@ -884,8 +893,7 @@ fume_frames_asked :: proc(
 
 // fume_frame_drawn is the frame of a stream that a renderer whose clock is at index draws: that frame once it is
 // resident, or else the nearest earlier one that is, in the order that the sequence plays, so a loop looks back past its
-// first frame to its last. It is false where no frame is resident. A frame without density is resident, and draws
-// nothing.
+// first frame to its last. It is false where no frame is resident.
 @(private)
 fume_frame_drawn :: proc(
 	frames: []Fume_Stream_Frame,
@@ -909,8 +917,16 @@ fume_frame_drawn :: proc(
 		case:
 			return
 		}
-		if _, resident := frames[i].state.(Frame_Resident); resident {
+		// An empty frame counts as the clock's own frame, which draws nothing, and not as an earlier one, so that the
+		// old stream's frame draws in its place.
+		switch _ in frames[i].state {
+		case Frame_Resident:
 			return i, true
+		case Frame_Empty:
+			if k == 0 {
+				return i, true
+			}
+		case Frame_Reading, Frame_Copying:
 		}
 	}
 	return
@@ -1169,12 +1185,16 @@ fume_sequence_stream :: proc(
 	version := asset.version(assets, seq.handle)
 	switch &s in seq.state {
 	case Sequence_Streaming:
-		if s.current.version == version && s.current.mip == fume_mip(&s.current.blob, copy) {
+		if s.current.version == version &&
+		   s.current.mip == fume_mip(s.current.blob.mip_count, copy) {
 			return &s
 		}
 	case Sequence_Refused:
 		if s.version == version {
-			return nil
+			mip, one_copy := s.mip.?
+			if !one_copy || mip == fume_mip(s.mip_count, copy) {
+				return nil
+			}
 		}
 	case Sequence_Unloaded:
 		return nil
@@ -1184,16 +1204,17 @@ fume_sequence_stream :: proc(
 	return streaming
 }
 
-// fume_mip is the mip of a fume's copy: the copy at half the resolution where the asset has one, and mip 0 otherwise.
+// fume_mip is the mip of a fume's copy, of a blob of mip_count mips: the copy at half the resolution where the asset
+// has one, and mip 0 otherwise.
 @(private = "file")
-fume_mip :: proc(blob: ^format.Fume_Blob, copy: Fume_Copy) -> u32 {
-	return copy == .Half && blob != nil && blob.mip_count > 1 ? 1 : 0
+fume_mip :: proc(mip_count: u32, copy: Fume_Copy) -> u32 {
+	return copy == .Half && mip_count > 1 ? 1 : 0
 }
 
 // begin_fume_stream begins a new stream of a sequence's blob, at the copy's mip. The current stream, if there is one,
 // becomes the old one: its frames that are not resident leave, and its resident frames draw until the renderers draw
-// from the new stream (see end_old_fume_stream). A stream older than that leaves at once. A blob that is not a fume's,
-// or that has a frame larger than MAX_FUME_FRAME_BYTES, refuses its version.
+// from the new stream (see end_old_fume_stream). A stream older than that leaves at once. A blob that is not a fume's
+// refuses its version, and a copy with a frame larger than MAX_FUME_FRAME_BYTES refuses that copy of it.
 @(private = "file")
 begin_fume_stream :: proc(
 	fs: ^Fumes,
@@ -1206,10 +1227,18 @@ begin_fume_stream :: proc(
 ) {
 	blob, is_fume := format.fume_view(data)
 	if !is_fume {
-		refuse_fume_sequence(fs, platform, seq, version, data, nil, "is not a fume's blob")
+		refuse_fume_sequence(
+			fs,
+			platform,
+			seq,
+			{version = version},
+			data,
+			nil,
+			"is not a fume's blob",
+		)
 		return
 	}
-	mip := fume_mip(blob, copy)
+	mip := fume_mip(blob.mip_count, copy)
 	records := format.fume_frames(data, blob)[mip * blob.frame_count:][:blob.frame_count]
 	for record, i in records {
 		if record.size > MAX_FUME_FRAME_BYTES {
@@ -1219,7 +1248,8 @@ begin_fume_stream :: proc(
 				f64(record.size) / mem.Megabyte,
 				MAX_FUME_FRAME_BYTES / mem.Megabyte,
 			)
-			refuse_fume_sequence(fs, platform, seq, version, data, blob, reason)
+			refused := Sequence_Refused{version, mip, blob.mip_count}
+			refuse_fume_sequence(fs, platform, seq, refused, data, blob, reason)
 			return
 		}
 	}
@@ -1232,10 +1262,10 @@ begin_fume_stream :: proc(
 		records  = slice.clone(records, platform.heap_allocator),
 		frames   = make([]Fume_Stream_Frame, blob.frame_count, platform.heap_allocator),
 	}
-	// A frame without density is resident at once, in no range.
+	// A frame without density is empty at once.
 	for record, i in stream.records {
 		if record.size == 0 {
-			change_fume_frame(fs, platform, &stream.frames[i], Frame_Without_Density{fs.frame})
+			change_fume_frame(fs, platform, &stream.frames[i], Frame_Without_Density{})
 		}
 	}
 	streaming, is_streaming := &seq.state.(Sequence_Streaming)
@@ -1247,7 +1277,8 @@ begin_fume_stream :: proc(
 		end_fume_stream(fs, platform, old)
 	}
 	for &frame in streaming.current.frames {
-		if _, resident := frame.state.(Frame_Resident); !resident && frame.state != nil {
+		#partial switch _ in frame.state {
+		case Frame_Reading, Frame_Copying:
 			change_fume_frame(fs, platform, &frame, Frame_Left{})
 		}
 	}
@@ -1281,19 +1312,19 @@ end_fume_stream :: proc(fs: ^Fumes, platform: ^core.Platform_API, stream: ^Fume_
 	stream^ = {}
 }
 
-// refuse_fume_sequence refuses a version of a sequence's blob, which logs it with reason. blob is nil for a blob that is
-// not a fume's.
+// refuse_fume_sequence refuses a version of a sequence's blob, or one copy of it, which logs it with reason. blob is nil
+// for a blob that is not a fume's.
 @(private = "file")
 refuse_fume_sequence :: proc(
 	fs: ^Fumes,
 	platform: ^core.Platform_API,
 	seq: ^Fume_Sequence,
-	version: u32,
+	refused: Sequence_Refused,
 	data: []byte,
 	blob: ^format.Fume_Blob,
 	reason: string,
 ) {
-	change_fume_sequence(fs, platform, seq, Sequence_Refused{version})
+	change_fume_sequence(fs, platform, seq, refused)
 	buffer: [32]u8
 	name := format.guid_format(seq.guid, &buffer)
 	if blob != nil {
@@ -1380,7 +1411,7 @@ change_fume_frame :: proc(
 		if frame.state != nil {
 			return false
 		}
-		frame.state = Frame_Resident{{}, e.frame}
+		frame.state = Frame_Empty{}
 	case Frame_Drawn:
 		resident := (&frame.state.(Frame_Resident)) or_return
 		resident.shown = e.frame
@@ -1393,6 +1424,7 @@ change_fume_frame :: proc(
 			give_fume_range(fs, s.range)
 		case Frame_Resident:
 			give_fume_range(fs, s.range)
+		case Frame_Empty:
 		case:
 			return false
 		}
@@ -1572,7 +1604,7 @@ fume_victims :: proc(fs: ^Fumes, allocator: mem.Allocator) -> []Fume_Victim {
 	) {
 		for f, i in stream.frames {
 			resident := f.state.(Frame_Resident) or_continue
-			if resident.range.count > 0 && resident.shown != frame {
+			if resident.shown != frame {
 				asked := f.asked == frame
 				append(
 					victims,
@@ -1718,7 +1750,7 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 				fs,
 				platform,
 				seq,
-				stream.version,
+				{version = stream.version},
 				data,
 				is_fume ? blob : nil,
 				reason,
@@ -1765,7 +1797,7 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 			case .Done:
 				block = result
 			}
-		case Frame_Copying, Frame_Resident:
+		case Frame_Copying, Frame_Resident, Frame_Empty:
 			continue plan
 		case:
 			data, loaded := asset.data(assets, seq.handle)
@@ -1857,7 +1889,8 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 			"has a frame, %d, that is not the one that its table names",
 			load.frame,
 		)
-		refuse_fume_sequence(fs, platform, seq, load.version, data, is_fume ? blob : nil, reason)
+		refused := Sequence_Refused{load.version, load.mip, is_fume ? blob.mip_count : 1}
+		refuse_fume_sequence(fs, platform, seq, refused, data, is_fume ? blob : nil, reason)
 	}
 	// A refused sequence's other frames have no ranges to copy into any more.
 	kept := 0

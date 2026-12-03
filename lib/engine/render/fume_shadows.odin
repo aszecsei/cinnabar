@@ -165,7 +165,7 @@ Fume_Shadow_Key :: struct {
 // Fume_View_Slot is a shadow view's state: free (nil); pending, a view that has a slot and has not marched yet, whose
 // light is not flagged; or ready, with the view as it was marched and the key of what it holds. commit_fume_shadows is
 // its one writer, when a frame executes, so a frame that fails leaves every slot as it was. The one exception is a new
-// atlas, which frees every slot with the texels that it held (follow_fume_shadow_level).
+// atlas that goes, which frees every slot with the texels that it held (change_fume_shadow_atlas).
 Fume_View_Slot :: union {
 	Fume_View_Pending,
 	Fume_View_Ready,
@@ -191,13 +191,13 @@ Fume_View_Ready :: struct {
 	marched: u64,
 }
 
-// Fume_Shadows is the shadows' state between frames, in Fumes: the atlas's two textures, made when a light first wants
-// a view, the march's pipeline, the own view's level's parameters, which the atlas is made at and every view's records
-// take, the views' slots and the stats of the last frame that executed.
+// Fume_Shadows is the shadows' state between frames, in Fumes: the march's pipeline, the atlas, made when a light first
+// wants a view, the own view's level's parameters, which every view's records take, the views' slots and the stats of
+// the last frame that executed.
 Fume_Shadows :: struct {
 	march:          Shader_Pipeline,
-	zeroth:         gpu.Texture,
-	moments:        gpu.Texture,
+	// nil until a light first wants a view. change_fume_shadow_atlas is its one writer.
+	atlas:          Maybe(Fume_Shadow_Atlas),
 	params:         Fume_Shadow_Params,
 	slots:          [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot,
 	frame:          u64,
@@ -330,12 +330,7 @@ fume_shadows_init :: proc(s: ^Fume_Shadows) {
 }
 
 fume_shadows_destroy :: proc(s: ^Fume_Shadows, platform: ^core.Platform_API) {
-	if s.zeroth != {} {
-		platform.gpu_destroy_texture(s.zeroth)
-	}
-	if s.moments != {} {
-		platform.gpu_destroy_texture(s.moments)
-	}
+	change_fume_shadow_atlas(s, platform, nil)
 	destroy_shader_pipeline(&s.march, platform)
 	s^ = {}
 }
@@ -824,56 +819,72 @@ fume_shadow_wants :: proc(
 	return wants
 }
 
-// follow_fume_shadow_level takes the own view's level's parameters. A new atlas size makes the atlas again: its textures
-// go, which the GPU releases once it is done with them, and so does every slot's view, since its texels go with them.
-// That is no work of a frame, so it does not wait for a commit: a frame that fails leaves the slots free, with no atlas.
+// Fume_Shadow_Atlas is the atlas's two textures, the zeroth moment's and the four moments', and the side that they were
+// made at.
+Fume_Shadow_Atlas :: struct {
+	zeroth:  gpu.Texture,
+	moments: gpu.Texture,
+	size:    int,
+}
+
+// change_fume_shadow_atlas is the one writer of the atlas. An atlas that goes destroys its textures, which the GPU
+// releases once it is done with them, and every slot's view goes with it, since its texels were in them. That is no work
+// of a frame, so it does not wait for a commit: a frame that fails leaves the slots free, with no atlas.
+@(private = "file")
+change_fume_shadow_atlas :: proc(
+	s: ^Fume_Shadows,
+	platform: ^core.Platform_API,
+	atlas: Maybe(Fume_Shadow_Atlas),
+) {
+	if old, made := s.atlas.?; made {
+		platform.gpu_destroy_texture(old.zeroth)
+		platform.gpu_destroy_texture(old.moments)
+		s.slots = {}
+	}
+	s.atlas = atlas
+}
+
+// follow_fume_shadow_level takes the own view's level's parameters. An atlas of another size goes, and is made again at
+// the new size when a light next wants a view.
 @(private = "file")
 follow_fume_shadow_level :: proc(
 	s: ^Fume_Shadows,
 	platform: ^core.Platform_API,
 	p: Fume_Shadow_Params,
 ) {
-	if p.atlas != s.params.atlas {
-		if s.zeroth != {} {
-			platform.gpu_destroy_texture(s.zeroth)
-		}
-		if s.moments != {} {
-			platform.gpu_destroy_texture(s.moments)
-		}
-		s.zeroth, s.moments = {}, {}
-		s.slots = {}
+	if atlas, made := s.atlas.?; made && atlas.size != p.atlas {
+		change_fume_shadow_atlas(s, platform, nil)
 	}
 	s.params = p
 }
 
-// ensure_fume_shadow_atlas makes the atlas's two textures when a light first wants a view.
+// ensure_fume_shadow_atlas makes the atlas's two textures when a light first wants a view. It is false while they cannot
+// be made.
 @(private = "file")
 ensure_fume_shadow_atlas :: proc(r: ^Renderer, p: Fume_Shadow_Params) -> bool {
 	s := &r.fumes.shadows
+	if _, made := s.atlas.?; made {
+		return true
+	}
 	size := u32(p.atlas)
-	if s.zeroth == {} {
-		s.zeroth = r.platform.gpu_create_texture(
-			{
-				size = {size, size},
-				format = FUME_SHADOW_ZEROTH_FORMAT,
-				usage = {.Sampled, .Storage},
-				label = "fume shadow zeroth",
-			},
+	texture :: proc(r: ^Renderer, size: u32, format: gpu.Format, label: string) -> gpu.Texture {
+		return r.platform.gpu_create_texture(
+			{size = {size, size}, format = format, usage = {.Sampled, .Storage}, label = label},
 			nil,
 		)
 	}
-	if s.moments == {} {
-		s.moments = r.platform.gpu_create_texture(
-			{
-				size = {size, size},
-				format = FUME_SHADOW_MOMENTS_FORMAT,
-				usage = {.Sampled, .Storage},
-				label = "fume shadow moments",
-			},
-			nil,
-		)
+	zeroth := texture(r, size, FUME_SHADOW_ZEROTH_FORMAT, "fume shadow zeroth")
+	moments := texture(r, size, FUME_SHADOW_MOMENTS_FORMAT, "fume shadow moments")
+	if zeroth == {} || moments == {} {
+		for t in ([2]gpu.Texture{zeroth, moments}) {
+			if t != {} {
+				r.platform.gpu_destroy_texture(t)
+			}
+		}
+		return false
 	}
-	return s.zeroth != {} && s.moments != {}
+	change_fume_shadow_atlas(s, r.platform, Fume_Shadow_Atlas{zeroth, moments, p.atlas})
+	return true
 }
 
 // begin_fume_shadows gives a view its lights' shadow views of the fumes, after begin_fumes and before the lights are
@@ -960,9 +971,11 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 		}
 		return
 	}
-	// The atlas rests in the storage layout that it is made in, as the cloud shadow map does.
-	sf.zeroth = import_texture(f.graph, s.zeroth, .Storage)
-	sf.moments = import_texture(f.graph, s.moments, .Storage)
+	// The atlas rests in the storage layout that it is made in, as the cloud shadow map does. A slot's view is ready only
+	// while the atlas that holds its texels is made.
+	atlas := s.atlas.? or_else {}
+	sf.zeroth = import_texture(f.graph, atlas.zeroth, .Storage)
+	sf.moments = import_texture(f.graph, atlas.moments, .Storage)
 }
 
 // fume_shadow_marches finds the views that the own view's plan marches, with their casters' records relative to its
@@ -1029,9 +1042,10 @@ fume_shadow_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
 	if sf == nil || sf.zeroth == 0 {
 		return
 	}
+	atlas := f.renderer.fumes.shadows.atlas.? or_else {}
 	r := f.renderer
-	c.fume_shadow_zeroth = gpu.read_index(r.fumes.shadows.zeroth)
-	c.fume_shadow_moments = gpu.read_index(r.fumes.shadows.moments)
+	c.fume_shadow_zeroth = gpu.read_index(atlas.zeroth)
+	c.fume_shadow_moments = gpu.read_index(atlas.moments)
 	c.fume_shadow_sampler = gpu.sampler_index(r.post.sampler)
 	c.fume_shadow_views, c.fume_shadow_views_offset =
 		gpu.read_index(sf.views.buffer), sf.views.offset
