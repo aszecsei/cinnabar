@@ -73,3 +73,4 @@ component_types :: proc(w: ^ecs.World, allocator: runtime.Allocator) -> link.Com
 )
 #assert(int(render.Debug_View.Circle_Of_Confusion) == int(link.Debug_View.Circle_Of_Confusion))
 #assert(int(render.Debug_View.Fume_Rate) == int(link.Debug_View.Fume_Rate))
+#assert(int(render.Debug_View.Fumes) == int(link.Debug_View.Fumes))

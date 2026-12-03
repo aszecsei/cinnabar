@@ -51,6 +51,7 @@ public sealed class MaterialTests : IDisposable
     const string MaterialGuid = "f7eadea8bd278c0ae71b61b681352a82";
     const string FunctionGuid = "11112222333344445555666677778888";
     const string EffectGuid = "99998888777766665555444433332222";
+    const string FumeGuid = "46000000000000000000000000000021";
 
     static string Text(string text) => text.Replace("\r\n", "\n");
 
@@ -385,6 +386,7 @@ public sealed class MaterialTests : IDisposable
         File.WriteAllText(_temp.Combine("rim.material_function"), Text(Rim));
         File.WriteAllText(_temp.Combine("glow.material"), "material 1\nshading = lit\n---\nSurface evaluate(Material_Inputs inputs) { return default_surface(); }\n");
         File.WriteAllText(_temp.Combine("smoke.effect"), "effect 1\nemitter puffs\n");
+        File.WriteAllText(_temp.Combine("puff.fume"), "fume 1\nsource = puff.vdb\n");
         var shell = TestShell.Open(_temp, scene == null ? null : "door.scene", scene);
         shell.Assets.Apply(new Welcome(1, "dev", [new Root("game", _temp.Path)], [], Nodes, []));
         shell.Assets.Apply(new ShadingModels(Shading));
@@ -394,6 +396,7 @@ public sealed class MaterialTests : IDisposable
             TestAssets.Make(FunctionGuid, AssetKind.MaterialFunction, "rim.material_function"),
             TestAssets.Make("22", AssetKind.Material, "glow.material", permutations: 1),
             TestAssets.Make(EffectGuid, AssetKind.Effect, "smoke.effect"),
+            TestAssets.Make(FumeGuid, AssetKind.Fume, "puff.fume"),
         ], []));
         return shell;
     }
@@ -496,6 +499,24 @@ public sealed class MaterialTests : IDisposable
         Assert.Empty(shell.Effects);
         shell.CloseGraph(material, discard: true);
         Assert.Equal(0, shell.OpenEffect(shell.Assets.Find(EffectGuid)!)!.PreviewId);
+    }
+
+    [Fact]
+    public void AFumeOpensInAPreviewAsAnEffectDoes()
+    {
+        using var shell = NewShell();
+        var asset = shell.Assets.Find(FumeGuid)!;
+        Assert.True(EditorShell.CanOpen(asset));
+        Assert.Equal("Open Preview", shell.OpenLabel(asset));
+        // A double click opens its preview, not its text, which the preview's button opens.
+        shell.OpenAsset(asset);
+        var fume = Assert.Single(shell.Effects);
+        Assert.Equal(FumeGuid, fume.Guid);
+        Assert.Equal("fume", fume.Kind);
+        Assert.Equal("The preview draws once the fume cooks.", fume.Waiting);
+        Assert.Equal(_temp.Combine("puff.fume"), fume.Path);
+        Assert.False(fume.PicksMesh);
+        Assert.Equal("effect", shell.OpenEffect(shell.Assets.Find(EffectGuid)!)!.Kind);
     }
 
     public void Dispose() => _temp.Dispose();

@@ -43,6 +43,11 @@ struct Fume_March_Push {
 	uint turn;
 	uint ambient;
 	uint accel;
+	// Under keep_ids, the write indices plus 1 of the march's pick, its entity IDs and their device depths, and the
+	// records' entity IDs' offset in the records' buffer, a uint for each record after the records. 0 without IDs.
+	uint pick_ids;
+	uint pick_depth;
+	uint ids_offset;
 };
 #define MATERIAL_PUSH Fume_March_Push
 // No shading model: the march needs only the light loop's lookups.
@@ -232,6 +237,32 @@ void fume_march_step(inout Fume_March m, float tau, float z, float t, float othe
 	m.b0 += tau;
 	m.moments += depth_moments(z, tau);
 	m.own *= through;
+}
+
+// Fume_Pick is what a click on a lane's pixel picks (see docs/rendering/fumes.md#picking): the record whose volume took
+// most of the extinction at the step where the march's coverage first reached TRANSPARENT_ID_CUTOFF, plus 1, 0 before
+// then, and that step's t. Matches Fume_Pick in lib/engine/render/fumes.odin.
+struct Fume_Pick {
+	uint record;
+	float t;
+};
+
+// fume_pick_step takes a step after fume_march_step added it: the step's record, its t, and the march's coverage so far,
+// with its span's, which the flush adds without the fog. In a frame that reads the other surfaces once for each span,
+// that is more than the coverage that the flush gives, so the march checks its coverage at its end too. As
+// fume_pick_step in lib/engine/render/fumes.odin has it.
+void fume_pick_step(inout Fume_Pick p, Fume_March m, uint record, float t) {
+	if (p.record == 0 && m.coverage + m.span_coverage >= TRANSPARENT_ID_CUTOFF) {
+		p.record = record + 1;
+		p.t = t;
+	}
+}
+
+// fume_dominant is which of a sample's four volumes has the most of its extinction, the first of those that tie, with no
+// index into the vector.
+uint fume_dominant(float4 sigmas) {
+	float most = max(max(sigmas.x, sigmas.y), max(sigmas.z, sigmas.w));
+	return sigmas.x == most ? 0 : (sigmas.y == most ? 1 : (sigmas.z == most ? 2 : 3));
 }
 
 // fume_march_flush adds a span to the march through the air and the fog in front of it, fog as air_and_fog_at gives it:

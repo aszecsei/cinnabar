@@ -33,6 +33,9 @@ ACCUMULATED_COLORS :: []gpu.Color_Target{{format = ACCUMULATED_FORMAT, blend = .
 OVER_COLORS :: []gpu.Color_Target{{format = SCENE_FORMAT, blend = .Premultiplied}}
 ADDITIVE_COLORS :: []gpu.Color_Target{{format = SCENE_FORMAT, blend = .Additive}}
 TRANSPARENT_ID_COLORS :: []gpu.Color_Target{{format = ID_FORMAT}}
+// The opacity from which a transparent surface writes its ID and depth for the editor, and the coverage from which the
+// fumes' march writes its pick (see docs/rendering/fumes.md#picking). Matches TRANSPARENT_ID_CUTOFF in moments.hlsli.
+TRANSPARENT_ID_CUTOFF :: 1.0 / 255.0
 // The depth bias of the transparent passes' pipelines, toward the camera, since depth is reversed. A transparent face in
 // the plane of an opaque one, such as the bottom of a glass box on a floor, then always passes the depth test. Without
 // it, which of the two is in front changes from pixel to pixel with rounding, and from frame to frame with temporal

@@ -15,7 +15,7 @@ public sealed partial class EditorShell
 
     public IReadOnlyList<EffectPreview> Effects => _effects;
 
-    /// <summary>Opens an effect's preview, or shows its open one.</summary>
+    /// <summary>Opens an effect's or a fume's preview, or shows its open one.</summary>
     public EffectPreview? OpenEffect(Link.Cook.Asset asset)
     {
         if (_effects.Find(e => e.Guid == asset.Guid) is { } open)
@@ -30,7 +30,7 @@ public sealed partial class EditorShell
         var previewId = _previewSlots.Free();
         if (previewId == null)
         {
-            Console.Add(LogLevel.Warning, $"effect: {MaxPreviews} previews are open, so {Path.GetFileName(path)} has none");
+            Console.Add(LogLevel.Warning, $"{EffectPreview.KindName(asset.Kind)}: {MaxPreviews} previews are open, so {Path.GetFileName(path)} has none");
         }
         var preview = new EffectPreview(this, asset, path, previewId);
         _effects.Add(preview);

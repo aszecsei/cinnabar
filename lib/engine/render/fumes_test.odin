@@ -213,6 +213,51 @@ a_fume_record_maps_the_world_to_its_frames_grid :: proc(t: ^testing.T) {
 	testing.expect_value(t, record.voxel, 0.125)
 }
 
+// A click on smoke picks the volume at the step where the march's coverage reaches TRANSPARENT_ID_CUTOFF, as a glass's
+// opacity does: a thin volume in front of a dense one picks the dense one, at the step where it starts; a ray whose
+// coverage stays under the cutoff picks nothing, so the click goes to what is behind; and glass in front, which dims
+// every step's weight, moves the pick deeper.
+@(test)
+a_pick_is_the_volume_where_the_coverage_reaches_the_cutoff :: proc(t: ^testing.T) {
+	// A ray's steps of one meter, each the extinction of the four volumes there, with the other surfaces'
+	// transmittance in front of every step at others, as the march takes them where they are even.
+	march :: proc(steps: [][4]f32, others: f32) -> (Fume_March, Fume_Pick) {
+		m := FUME_MARCH_START
+		pick: Fume_Pick
+		for sigmas, i in steps {
+			tau := sigmas[0] + sigmas[1] + sigmas[2] + sigmas[3]
+			fume_march_step(&m, tau, 0, f32(i), others, {1, 1, 1})
+			fume_pick_step(&pick, m, fume_dominant(sigmas), f32(i))
+		}
+		fume_march_flush(&m, {0, 0, 0, 1}, 1)
+		return m, pick
+	}
+	thin := [4]f32{0.0002, 0, 0, 0}
+	dense := [4]f32{0.0001, 0.5, 0, 0}
+	m, pick := march({thin, thin, thin, dense, dense}, 1)
+	testing.expect(t, fume_pick_kept(pick, m))
+	testing.expect_value(t, pick, Fume_Pick{record = 2, t = 3})
+
+	m, pick = march({thin, thin, thin, thin}, 1)
+	testing.expectf(t, m.coverage < TRANSPARENT_ID_CUTOFF, "thin smoke covers %v", m.coverage)
+	testing.expect(t, !fume_pick_kept(pick, m))
+	testing.expect_value(t, pick.record, 0)
+
+	// Even smoke reaches the cutoff at its second step alone, and at its fourth behind glass that lets half through.
+	even := [4]f32{0, 0, 0.002, 0}
+	m, pick = march({even, even, even, even, even}, 1)
+	testing.expect(t, fume_pick_kept(pick, m))
+	testing.expect_value(t, pick, Fume_Pick{record = 3, t = 1})
+	m, pick = march({even, even, even, even, even}, 0.5)
+	testing.expect(t, fume_pick_kept(pick, m))
+	testing.expect_value(t, pick, Fume_Pick{record = 3, t = 3})
+
+	// The volume with the most of a sample's extinction, and the first where they tie.
+	testing.expect_value(t, fume_dominant({0.1, 0.3, 0, 0.2}), 1)
+	testing.expect_value(t, fume_dominant({0.2, 0.2, 0, 0}), 0)
+	testing.expect_value(t, fume_dominant({0, 0, 0, 0.4}), 3)
+}
+
 // The march's weights add up to its coverage, one minus the volume's own transmittance for the optical depth that it adds
 // to b0, also when it stops behind most of the volume. So the composite gives the scene through the volume plus the
 // volume's light, and with a glass in front, the glass over the volume over the scene, with no error from the moments.

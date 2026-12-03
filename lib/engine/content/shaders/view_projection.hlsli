@@ -16,6 +16,11 @@ float view_z(float4 projection, float depth) {
 	return is_orthographic(projection) ? projection.w - depth * (projection.w - projection.z) : projection.z / max(depth, 1e-7);
 }
 
+// device_depth is the depth of a view-space z: the inverse of view_z.
+float device_depth(float4 projection, float z) {
+	return is_orthographic(projection) ? (projection.w - z) / (projection.w - projection.z) : projection.z / max(z, 1e-7);
+}
+
 // clip_view_z is the view-space z of a clip-space position that the projection gave.
 float clip_view_z(float4 projection, float4 clip) {
 	return is_orthographic(projection) ? projection.w - clip.z * (projection.w - projection.z) : clip.w;

@@ -96,6 +96,7 @@ The editor shows an effect in a preview of its own, as it shows a material (see 
 
 `add_preview_passes` draws an effect's preview into its target:
 - **The ground:** the engine's default material on the preview plane, `EFFECT_PREVIEW_GROUND` (6 m) a side, drawn as a material preview draws its mesh, with the camera orbiting a point `EFFECT_PREVIEW_HEIGHT` (0.75 m) over it. Until the plane and the material are ready, the effect plays over the background.
-- **A frame of its own:** the preview's targets, its constants as its camera's, one directional light and the ambient light. Its sprites have buffers of their own (`Sprites.preview`), since the frame's are in use, and its particles a history of their own, so they collide with the ground.
+- **A frame of its own:** the preview's targets, its constants as its camera's, with the view's projection, one directional light and the ambient light. Its sprites have buffers of their own (`Sprites.preview`), since the frame's are in use, and its particles a history of their own, so they collide with the ground.
 - **The system:** a slot for each preview (`Particles.previews`), which plays the effect at the preview's origin by the host's time. A new effect, or a new version of its blob, starts it again, so each save of the effect restarts it once it cooks.
 - Then the moments, the sprites' passes and the composite, and the output pass's tone mapping into the target.
+- **A fume** opens in the same preview, with `Preview_Desc.fume`: its volume stands on the ground in place of the particles, and its clock is the renderer's (see [Fumes: Previews](fumes.md#previews)).

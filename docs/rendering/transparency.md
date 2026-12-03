@@ -40,6 +40,7 @@ Between the moments pass and the transparent pass, the sprites add their optical
 - When `Frame_Desc.keep_ids` is set, a pass after post-processing draws every transparent item where its opacity is at least `TRANSPARENT_ID_CUTOFF` (1/255), so wherever it shows. It writes their IDs and their depth (`Transparent_Ids`).
 - So a click on glass selects the glass, whatever its opacity, as in other editors; an object behind it is selected from the outliner. Only a surface's fully transparent parts, such as a texture's cut-out texels, let a click through.
 - So the editor picks glass, and its tools and tested debug lines see it. Temporal AA and the exposure have already run, so the scene looks as the game's does.
+- The fumes' volumes write their IDs and their depth after the transparent items, where their coverage reaches the same cutoff (see [Fumes: Picking](fumes.md#picking)).
 - In a game without an editor, tested debug lines draw over transparent surfaces.
 
 **The overdraw view.** The `Transparent_Overdraw` debug view counts the transparent layers at each pixel, sorted ones, sprites and fumes included: the moments pass, the sprites' moments pass and the fumes' march add 1 for each layer in place of its optical depth. A fume counts where the pixel's ray finds density in it. The view shows the layers as heat colors from 1 to 8. Additive surfaces have no moments, so the view leaves them out.

@@ -890,12 +890,13 @@ ensure_fume_shadow_atlas :: proc(r: ^Renderer, p: Fume_Shadow_Params) -> bool {
 
 // begin_fume_shadows gives a view its lights' shadow views of the fumes, after begin_fumes and before the lights are
 // uploaded. The frame's own view plans them, and its commit makes the plan the slots' state when the frame executes,
-// also when no light wants a view, as without casters, without the march's pipeline or with off (noShadows): then
-// every slot is free. Each view flags the lights that have a view with its index, and writes the views' records
-// relative to its camera: the own view from its plan, and the other views from the slots as the own view's commit left
-// them, so they read the atlas as the own view left it.
+// also when no light wants a view, as without casters or without the march's pipeline: then every slot is free. Each
+// view flags the lights that have a view with its index, and writes the views' records relative to its camera: the own
+// view from its plan, and the other views from the slots as the own view's commit left them, so they read the atlas as
+// the own view left it. A view with hidden, the viewport's Shadows or Fumes toggle off, flags no light, so it reads no
+// view. The own view still plans and marches them for the other views.
 @(private)
-begin_fume_shadows :: proc(f: ^Frame, off: bool) {
+begin_fume_shadows :: proc(f: ^Frame, hidden: bool) {
 	r := f.renderer
 	s := &r.fumes.shadows
 	platform := r.platform
@@ -910,7 +911,7 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 	records := make([]Fume_Shadow_View, MAX_FUME_SHADOW_VIEWS, platform.frame_allocator)
 	count := 0
 	if f.extra {
-		if lf == nil || off {
+		if lf == nil || hidden {
 			return
 		}
 		for slot, j in s.slots {
@@ -930,7 +931,7 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 		}
 	} else {
 		s.frame += 1
-		if !off && f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
+		if f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
 			sf.wants = fume_shadow_wants(f, f.world.fumes, p)
 			if len(sf.wants) > 0 && !ensure_fume_shadow_atlas(r, p) {
 				sf.wants = nil
@@ -943,7 +944,9 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 			if planned.outcome != .Kept && planned.outcome != .Marches {
 				continue
 			}
-			set_fume_shadow_view(&lf.records[sf.wants[i].record], planned.slot)
+			if !hidden {
+				set_fume_shadow_view(&lf.records[sf.wants[i].record], planned.slot)
+			}
 			records[planned.slot] = fume_shadow_view_record(
 				planned.view,
 				planned.atlas,

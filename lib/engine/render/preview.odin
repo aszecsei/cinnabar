@@ -6,6 +6,7 @@ import "core:slice"
 
 import "cinnabar:core/gpu"
 import format "cinnabar:engine/asset/format"
+import "cinnabar:engine/ecs"
 
 // Material previews (see docs/rendering/materials.md#material-previews): a frame can draw a material on one mesh into a target of
 // its own, as the editor's material editor shows it. A preview draws no world: its mesh, lit by one directional light
@@ -27,6 +28,10 @@ Preview_Shape :: enum {
 // docs/rendering/particles.md#previews).
 EFFECT_PREVIEW_GROUND :: 6
 EFFECT_PREVIEW_HEIGHT :: 0.75
+// The radius, in meters, of a fume's box that the editor's starting distance of 4 m frames. A larger fume's camera is
+// farther by its box's radius over this, so the whole fume shows at first and the orbit's zoom keeps its steps (see
+// docs/rendering/fumes.md#previews).
+FUME_PREVIEW_RADIUS :: 1.5
 
 // The preview's camera, its light and its background.
 PREVIEW_FOV :: math.PI / 4
@@ -41,10 +46,11 @@ Preview_Desc :: struct {
 	size:       [2]u32,
 	// Which preview this is, below gpu.MAX_PREVIEW_TARGETS: it keeps the pipelines of its unsaved material.
 	id:         int,
-	// The material or instance, or with effect the effect. With data, its blob instead of the cooked one, as the editor's
-	// unsaved graph cooks it, and a version that changes with the data.
+	// The material or instance, or with effect the effect, or with fume the fume. With data, its blob instead of the
+	// cooked one, as the editor's unsaved graph cooks it, and a version that changes with the data.
 	material:   format.Guid,
 	effect:     bool,
+	fume:       bool,
 	data:       []byte,
 	version:    u32,
 	mesh:       format.Guid,
@@ -165,9 +171,13 @@ previews_destroy :: proc(p: ^Previews, r: ^Renderer) {
 	p^ = {}
 }
 
-// preview_release gives back what a preview that closed kept between its frames.
+// preview_release gives back what a preview that closed, or that shows another asset, kept between its frames: its posed
+// mesh and its fume's clock.
 preview_release :: proc(r: ^Renderer, id: int) {
 	skin_release(&r.previews.skins, r.platform, u32(id))
+	if id >= 0 && id < gpu.MAX_PREVIEW_TARGETS {
+		set_fume_preview(&r.fumes, id, nil)
+	}
 }
 
 // pose_preview readies a preview's posed copy of its mesh and uploads its one job, once the skinning pipeline has
@@ -272,7 +282,7 @@ add_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 		add_preview_item_passes(f, desc)
 		return
 	}
-	if desc.effect {
+	if desc.effect || desc.fume {
 		add_effect_preview_passes(f, desc)
 		return
 	}
@@ -465,6 +475,9 @@ add_ui_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 // default material under the effect, drawn as a material preview draws its mesh, then the effect's particles and
 // sprites with the moments and their composite, on a frame of the preview's own, then the output pass into its
 // target. The preview's sprites have buffers of their own, since the frame's are in use, and its particles a history.
+// A fume's preview is the same, with the fume's volume, which begin_fumes played, in place of the particles, its box
+// on the ground, and the camera about the box's middle once the fume's head is read (see
+// docs/rendering/fumes.md#previews).
 @(private = "file")
 add_effect_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 	r := f.renderer
@@ -480,7 +493,20 @@ add_effect_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 		rotation   = desc.rotation,
 		projection = Perspective{PREVIEW_FOV, PREVIEW_NEAR},
 	}
-	view_projection := view_projection(view, f32(size.x) / f32(max(size.y, 1)))
+	aspect := f32(size.x) / f32(max(size.y, 1))
+	view_projection := view_projection(view, aspect)
+	orbit := [3]f32{0, EFFECT_PREVIEW_HEIGHT, 0}
+	ground_scale := f32(EFFECT_PREVIEW_GROUND)
+	fume: Maybe(Fume_Preview_View)
+	if desc.fume && f.fume_previews != nil && desc.id >= 0 && desc.id < len(f.fume_previews) {
+		fume = f.fume_previews[desc.id]
+	}
+	if v, has_fume := fume.?; has_fume {
+		extent := v.bounds_max - v.bounds_min
+		orbit = {0, extent.y * 0.5, 0}
+		ground_scale = max(ground_scale, 2 * max(extent.x, extent.z))
+		ground.distance *= max(1, linalg.length(extent) * 0.5 / FUME_PREVIEW_RADIUS)
+	}
 	table := Material_Table {
 		uses  = make(map[format.Guid]Material_Use, platform.frame_allocator),
 		bytes = make([dynamic]byte, platform.frame_allocator),
@@ -499,11 +525,11 @@ add_effect_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 		block,
 		&table,
 		view_projection,
-		[3]f32{0, EFFECT_PREVIEW_HEIGHT, 0},
-		EFFECT_PREVIEW_GROUND,
+		orbit,
+		ground_scale,
 	)
 	if desc.complete != nil {
-		// An effect plays, so its preview draws again in every frame that it can.
+		// An effect or a fume plays, so its preview draws again in every frame that it can.
 		desc.complete^ = false
 	}
 	pf.target = import_texture(g, desc.target, .Color)
@@ -529,6 +555,7 @@ add_effect_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 		output_size     = size,
 		scene_size      = size,
 		view_projection = view_projection,
+		projection      = projection_constants(view, aspect),
 		scene           = pf.scene,
 		depth           = pf.depth,
 		normals         = create_texture(
@@ -544,9 +571,25 @@ add_effect_preview_passes :: proc(f: ^Frame, desc: ^Preview_Desc) {
 	sf.view_constants = make([]gpu.Upload, 2, platform.frame_allocator)
 	sf.view_constants[VIEW_CAMERA], sf.view_constants[VIEW_VIEW_MODEL] = pf.constants, pf.constants
 	sub.scene_frame = sf
-	begin_sprites(sub, nil, &r.sprites.preview)
-	begin_preview_particles(sub, desc, pf.camera)
-	add_particle_passes(sub)
+	if desc.fume {
+		// The preview marches at the frame's own view's level, whatever its viewport's toggle, with no shadow views, no
+		// clusters and no global illumination: the preview's one light and the ambient light.
+		sub.fume_settings = {
+			level = f.fume_settings.level,
+		}
+		if v, has_fume := fume.?; has_fume {
+			if shown, has_shown := v.shown.?; has_shown {
+				camera := ecs.position_from_meters(
+					{f64(pf.camera.x), f64(pf.camera.y), f64(pf.camera.z)},
+				)
+				fume_view_draws(sub, {shown}, camera)
+			}
+		}
+	} else {
+		begin_sprites(sub, nil, &r.sprites.preview)
+		begin_preview_particles(sub, desc, pf.camera)
+		add_particle_passes(sub)
+	}
 
 	velocity := create_texture(
 		g,
@@ -726,6 +769,10 @@ preview_write_constants :: proc(
 	platform := r.platform
 	buffer := gpu.read_index(upload.buffer)
 	right, up, _ := view_axes({rotation = desc.rotation})
+	preview_view := View {
+		rotation   = desc.rotation,
+		projection = Perspective{PREVIEW_FOV, near},
+	}
 	constants := Frame_Constants {
 		// A billboard faces the orbiting camera.
 		camera_right             = {right.x, right.y, right.z, 0},
@@ -735,6 +782,10 @@ preview_write_constants :: proc(
 		view_projection          = view_projection,
 		previous_view_projection = view_projection,
 		cluster_view_projection  = view_projection,
+		projection               = projection_constants(
+			preview_view,
+			f32(desc.size.x) / f32(max(desc.size.y, 1)),
+		),
 		// The preview's world has its origin at the mesh's middle, or an effect's at the effect.
 		origin_offset            = {origin.x, origin.y, origin.z, 0},
 		ambient                  = ambient_constants(DEFAULT_AMBIENT),

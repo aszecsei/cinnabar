@@ -730,6 +730,7 @@ Debug_View :: enum u8 {
 	Shadow_Virtual_Invalidated,
 	Circle_Of_Confusion,
 	Fume_Rate,
+	Fumes,
 }
 
 // Which entities the viewport draws the shapes of: lights' ranges and cones, volumes and cameras.
@@ -815,6 +816,7 @@ Viewport_Settings :: struct {
 	no_occlusion_culling: bool,
 	no_meshlet_hierarchy: bool,
 	no_clouds:            bool,
+	no_fumes:             bool,
 	// Count the forward pass's quads for Game_Stats (see docs/rendering/lighting-and-shadows.md#quad-overdraw).
 	shading_stats:        bool,
 	// Stops added to the exposure.
@@ -1489,13 +1491,15 @@ Game_Stats :: struct {
 	// The pool of fume frames: the frames that are resident, the bytes that they take of it, and its bytes, 0 before a
 	// frame takes a range of it; the frames that the renderers asked for in the last frame that are not resident, the
 	// renderers that drew another frame than their clock's or none, and the bytes a second that the frames since the last
-	// stats copied into it (see docs/rendering/fumes.md#the-pool-and-the-stream).
+	// stats copied into it (see docs/rendering/fumes.md#the-pool-and-the-stream); and the views whose march ran in the last
+	// frame.
 	fume_frames:                u32,
 	fume_pool_bytes:            u64,
 	fume_pool_capacity:         u64,
 	fume_frames_wanted:         u32,
 	fume_late:                  u32,
 	fume_streamed_bytes:        u32,
+	fume_views:                 u32,
 	// The lights' shadow views of the fumes, as the last frame that executed planned them: the views with a slot, those
 	// whose light reads them, those that wait for their first march, those that marched in it, and the most frames that a
 	// view's texels are old (see docs/rendering/fumes.md#shadows).

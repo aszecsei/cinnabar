@@ -30,6 +30,20 @@ import "cinnabar:engine/ecs"
 FUME_MARCH_SHADER :: #load("../content/shaders/fume_march.hlsl.meta", string)
 FUME_MARCH_TRACED_SHADER :: #load("../content/shaders/fume_march_traced.hlsl.meta", string)
 FUME_AMBIENT_SHADER :: #load("../content/shaders/fume_ambient.hlsl.meta", string)
+// The editor's pass that writes the march's pick into the IDs and the depth (see add_fume_id_pass).
+FUME_IDS_SHADER :: #load("../content/shaders/fume_ids.hlsl.meta", string)
+
+// FUME_IDS_PIPELINE writes a pick where it is nearer than the IDs' depth and not on the view model, as the transparent
+// IDs do (see the Transparent_Ids pipeline in materials.odin).
+@(private = "file")
+FUME_IDS_PIPELINE :: gpu.Graphics_Pipeline_Desc {
+	colors = {{format = ID_FORMAT}},
+	depth_format = DEPTH_FORMAT,
+	depth_compare = .Greater,
+	depth_write = true,
+	stencil = {compare = .Equal, read_mask = VIEW_MODEL_STENCIL},
+	label = "fume ids",
+}
 
 // The most renderers that play at once, which is also the most sequences that they ask for.
 MAX_FUMES :: 256
@@ -62,9 +76,12 @@ MAX_FUME_DELTA :: 0.1
 MAX_FUME_SECONDS :: 1e12
 
 // Fume_Settings are a frame's fumes, in Frame_Settings: the quality's level, whose FUME_PARAMS and FUME_SHADOW_PARAMS
-// the frame takes (see docs/rendering/fumes.md#levels).
+// the frame takes (see docs/rendering/fumes.md#levels), and off, which only the viewport's Fumes toggle sets (see
+// apply_debug): the view draws no volume and its lights read no shadow view of them, while the other views do. No level
+// is off.
 Fume_Settings :: struct {
 	level: Quality_Level,
+	off:   bool,
 }
 
 // Fume_Params are a level's: the copy of each fume that streams, the march's step, in voxels of that copy, the most
@@ -155,6 +172,7 @@ Fumes :: struct {
 	march:         Shader_Pipeline,
 	march_traced:  Shader_Pipeline,
 	ambient:       Shader_Pipeline,
+	ids:           Shader_Pipeline,
 	// The ambient pass's output, which each view's pass writes before its march reads it: an extra view's first submission
 	// on each queue waits for the views before it (see begin_extra). Made when a view first runs it.
 	ambient_light: gpu.Buffer,
@@ -169,12 +187,18 @@ Fumes :: struct {
 	open_reads:    int,
 	slots:         [MAX_FUMES]Maybe(Fume_Slot),
 	sequences:     [MAX_FUMES]Maybe(Fume_Sequence),
+	// Each asset preview's fume, by the preview's id, whose slot's fume is the asset: open from the first frame that
+	// draws it until preview_release (see set_fume_preview).
+	previews:      [gpu.MAX_PREVIEW_TARGETS]Maybe(Fume_Slot),
 	frame:         u64,
 	// The renderers that drew another frame than their clock's, or none, in the last frame, the bytes that the last
 	// frame copied into the pool, once it executed, and the bytes that every frame has copied.
 	late:          u32,
 	copied:        u64,
 	streamed:      u64,
+	// The views whose march ran in the last frame: each adds itself once its graph executes (see draw_view), and
+	// draw_frame starts the count again.
+	views:         u32,
 	// The host's time at the last frame, and the time since then, which the renderers that the editor plays step by.
 	last_wall:     f64,
 	wall_delta:    f32,
@@ -437,7 +461,8 @@ Fume_Record :: struct {
 
 // Fume_Draws is what a view draws of the fumes this frame, in frame memory: its records, the nearest first, and its
 // tiles' bits, FUME_TILE_WORDS words for each tile with a bit for each record, x fastest, with the pool that the
-// records point into, and each record's ambient light, 0 in a view without the ambient pass.
+// records point into, and each record's ambient light, 0 in a view without the ambient pass. marched is whether the
+// view added the march.
 Fume_Draws :: struct {
 	records:    gpu.Upload,
 	count:      int,
@@ -445,6 +470,7 @@ Fume_Draws :: struct {
 	tile_count: [2]u32,
 	pool:       Buffer,
 	ambient:    Buffer,
+	marched:    bool,
 }
 
 // Fume_Tiles is what a box covers of a view's tiles: nothing (nil), a rect of them, or every tile for a box across the
@@ -463,8 +489,9 @@ Fume_Every_Tile :: struct {}
 
 // Fume_Stats is what the Resource Monitor shows of the pool: the frames that are resident in it, the bytes that their
 // ranges take, and the pool's bytes, 0 before a frame makes it; the frames that the renderers ask for that are not
-// resident; the renderers that drew another frame than their clock's, or none, in the last frame; and the bytes that the
-// last frame copied into the pool, and that every frame has, which a rate is taken from.
+// resident; the renderers that drew another frame than their clock's, or none, in the last frame; the bytes that the
+// last frame copied into the pool, and that every frame has, which a rate is taken from; and the views whose march ran
+// in the last frame.
 Fume_Stats :: struct {
 	frames:   u32,
 	bytes:    u64,
@@ -473,6 +500,7 @@ Fume_Stats :: struct {
 	late:     u32,
 	copied:   u64,
 	streamed: u64,
+	views:    u32,
 }
 
 // Fume_Ask is a frame that a renderer asks for this frame: which frame of which sequence's current stream, and how many
@@ -547,6 +575,7 @@ fumes_init :: proc(fs: ^Fumes, platform: ^core.Platform_API, w: ^ecs.World) {
 	fs.march = shader_pipeline(FUME_MARCH_SHADER)
 	fs.march_traced = shader_pipeline(FUME_MARCH_TRACED_SHADER)
 	fs.ambient = shader_pipeline(FUME_AMBIENT_SHADER)
+	fs.ids = shader_pipeline(FUME_IDS_SHADER)
 	fume_shadows_init(&fs.shadows)
 	fumes_register(fs, w)
 }
@@ -567,7 +596,7 @@ fumes_destroy :: proc(fs: ^Fumes, platform: ^core.Platform_API, assets: ^asset.A
 	if fs.ambient_light != {} {
 		platform.gpu_destroy_buffer(fs.ambient_light)
 	}
-	for p in ([]^Shader_Pipeline{&fs.march, &fs.march_traced, &fs.ambient}) {
+	for p in ([]^Shader_Pipeline{&fs.march, &fs.march_traced, &fs.ambient, &fs.ids}) {
 		destroy_shader_pipeline(p, platform)
 	}
 	fume_shadows_destroy(&fs.shadows, platform)
@@ -588,6 +617,14 @@ sync_fume_pipelines :: proc(r: ^Renderer, force: bool) {
 		r.platform,
 		r.residency.assets,
 		{label = "fume shadows"},
+		force,
+	)
+	sync_graphics_pipeline(
+		&r.fumes.ids,
+		r.platform,
+		r.residency.assets,
+		{.Vertex, .Pixel},
+		FUME_IDS_PIPELINE,
 		force,
 	)
 	// A device without Ray_Query cannot create the traced march, and has neither a shadow mask nor world probes.
@@ -616,7 +653,14 @@ sync_fume_pipelines :: proc(r: ^Renderer, force: bool) {
 // simulation time, in seconds; a renderer in playing steps by the host's time instead while delta is 0, as the editor
 // plays its selection.
 @(private)
-begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing: []ecs.Entity) {
+begin_fumes :: proc(
+	f: ^Frame,
+	w: ^ecs.World,
+	delta: f32,
+	hidden: []u32,
+	playing: []ecs.Entity,
+	previews: []Preview_Desc,
+) {
 	r := f.renderer
 	fs := &r.fumes
 	platform := r.platform
@@ -643,8 +687,21 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 		}
 	}
 	fume_pool_follow_budget(fs, platform)
-	// What stays first: each renderer with a fume keeps its slot and its fume's sequence. What goes gives back its slot
-	// and its frames before a new renderer or a new sequence takes any.
+	// An asset preview of a fume in this frame starts its clock, or starts it again for another fume.
+	for desc in previews {
+		if desc.fume && desc.id >= 0 && desc.id < gpu.MAX_PREVIEW_TARGETS {
+			set_fume_preview(fs, desc.id, desc.material)
+		}
+	}
+	// What stays first: each renderer with a fume keeps its slot and its fume's sequence, and each preview that is open
+	// its sequence. What goes gives back its slot and its frames before a new renderer or a new sequence takes any.
+	for entry in fs.previews {
+		if slot, open := entry.?; open {
+			if seq := find_fume_sequence(fs, slot.fume); seq != nil {
+				seq.seen = fs.frame
+			}
+		}
+	}
 	keep := ecs.query_iter(w, fs.renderers.query)
 	for view in ecs.query_next(&keep) {
 		for e, i in ecs.entities(view) {
@@ -703,65 +760,60 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 			if !visible {
 				continue
 			}
-			stream := &streaming.current
-			seconds := step_fume_slot(
-				slot,
-				renderer,
-				stream.version,
-				fume_duration(stream.blob.frame_count, stream.blob.rate),
-				stream.blob.end,
-				fume_step_delta(delta, fs.wall_delta, slice_has(playing, e)),
-			)
-			index := fume_frame_at(
-				seconds,
-				stream.blob.rate,
-				stream.blob.frame_count,
-				stream.blob.end,
-			) or_continue
-			asked, count := fume_frames_asked(
-				index,
-				stream.blob.frame_count,
-				stream.blob.end,
-				renderer.paused,
-			)
-			for k in 0 ..< count {
-				append(&asks, Fume_Ask{s, asked[k], u32(k)})
-				frame := &stream.frames[asked[k]]
-				if frame.asked != fs.frame {
-					frame.asked, frame.ahead = fs.frame, u32(k)
-				} else {
-					frame.ahead = min(frame.ahead, u32(k))
-				}
-			}
-			// The clock's frame, or the nearest earlier one that is resident, or the old stream's at the same time.
-			drawn, found := fume_frame_drawn(stream.frames, index, stream.blob.end)
-			if old, has_old := &streaming.old.?; has_old && !found {
-				if old_index, old_shown := fume_frame_at(
-					seconds,
-					old.blob.rate,
-					old.blob.frame_count,
-					old.blob.end,
-				); old_shown {
-					drawn, found = fume_frame_drawn(old.frames, old_index, old.blob.end)
-					if found {
-						stream = old
-						drew_old[s] = true
-					}
-				}
-			}
-			if !found || stream != &streaming.current || drawn != index {
+			step := fume_step_delta(delta, fs.wall_delta, slice_has(playing, e))
+			played := play_fume(fs, slot, renderer, streaming, s, step, &asks, &drew_old)
+			if played.late {
 				fs.late += 1
 			}
-			if !found {
-				continue
-			}
 			// An empty frame draws nothing.
-			frame := &stream.frames[drawn]
-			if resident, is_resident := frame.state.(Frame_Resident); is_resident {
-				change_fume_frame(fs, platform, frame, Frame_Drawn{fs.frame})
-				append(&shown, fume_shown(e, pose, renderer, stream, drawn, resident.range))
+			if range, drawn := fume_draw_played(fs, platform, played); drawn {
+				append(&shown, fume_shown(e, pose, renderer, played.stream, played.index, range))
 			}
 		}
+	}
+	// The previews' fumes play by the host's time in every frame, also one in which their preview does not draw, and are
+	// not late renderers, so a render out does not wait for one. Only a preview that draws in this frame marks its frame
+	// drawn, which keeps it from eviction (see docs/rendering/fumes.md#previews).
+	for &entry, id in fs.previews {
+		slot := (&entry.?) or_continue
+		seq, s := ask_fume_sequence(fs, platform, assets, slot.fume)
+		if seq == nil {
+			log_fumes_full(fs, "fumes")
+			continue
+		}
+		streaming := fume_sequence_stream(fs, platform, assets, seq, params.copy)
+		if streaming == nil {
+			continue
+		}
+		renderer := DEFAULT_FUME_RENDERER
+		renderer.fume = slot.fume
+		played := play_fume(fs, slot, renderer, streaming, s, fs.wall_delta, &asks, &drew_old)
+		if !fume_preview_drawn(previews, id) {
+			continue
+		}
+		blob := streaming.current.blob
+		view := Fume_Preview_View {
+			bounds_min = blob.bounds_min,
+			bounds_max = blob.bounds_max,
+		}
+		if range, drawn := fume_draw_played(fs, platform, played); drawn {
+			view.shown = fume_shown(
+				{},
+				fume_preview_pose(blob.bounds_min, blob.bounds_max),
+				renderer,
+				played.stream,
+				played.index,
+				range,
+			)
+		}
+		if f.fume_previews == nil {
+			f.fume_previews = make(
+				[]Maybe(Fume_Preview_View),
+				gpu.MAX_PREVIEW_TARGETS,
+				platform.frame_allocator,
+			)
+		}
+		f.fume_previews[id] = view
 	}
 	for &entry, s in fs.sequences {
 		seq := (&entry.?) or_continue
@@ -774,15 +826,167 @@ begin_fumes :: proc(f: ^Frame, w: ^ecs.World, delta: f32, hidden: []u32, playing
 	if f.world != nil {
 		f.world.fumes = shown[:]
 	}
-	fume_view_draws(f, shown[:])
 }
 
-// begin_fumes_draw gives a view other than the frame's own the renderers that the frame's own view found, culled and
-// binned for this view's camera. It steps no clock and asks for no sequence.
+// Fume_Played is what a clock plays this frame (see play_fume): the stream and the frame that it draws, if it found one,
+// and whether that is late, another frame than its clock's or none.
+@(private = "file")
+Fume_Played :: struct {
+	stream: ^Fume_Stream,
+	index:  u32,
+	found:  bool,
+	late:   bool,
+}
+
+// play_fume steps a clock, a renderer's or a preview's, by step and asks for the frame that it shows and the frames
+// ahead of it. It plays the frame of its clock, or the nearest earlier one that is resident, or the old stream's at the
+// same time, which marks the sequence's old stream as drawn from in drew_old so it stays. A sequence that ends by
+// clearing plays nothing after its end, and is not late.
+@(private = "file")
+play_fume :: proc(
+	fs: ^Fumes,
+	slot: ^Fume_Slot,
+	renderer: Fume_Renderer,
+	streaming: ^Sequence_Streaming,
+	s: int,
+	step: f32,
+	asks: ^[dynamic]Fume_Ask,
+	drew_old: ^[MAX_FUMES]bool,
+) -> (
+	played: Fume_Played,
+) {
+	stream := &streaming.current
+	seconds := step_fume_slot(
+		slot,
+		renderer,
+		stream.version,
+		fume_duration(stream.blob.frame_count, stream.blob.rate),
+		stream.blob.end,
+		step,
+	)
+	index, shown := fume_frame_at(
+		seconds,
+		stream.blob.rate,
+		stream.blob.frame_count,
+		stream.blob.end,
+	)
+	if !shown {
+		return
+	}
+	asked, count := fume_frames_asked(
+		index,
+		stream.blob.frame_count,
+		stream.blob.end,
+		renderer.paused,
+	)
+	for k in 0 ..< count {
+		append(asks, Fume_Ask{s, asked[k], u32(k)})
+		frame := &stream.frames[asked[k]]
+		if frame.asked != fs.frame {
+			frame.asked, frame.ahead = fs.frame, u32(k)
+		} else {
+			frame.ahead = min(frame.ahead, u32(k))
+		}
+	}
+	drawn, found := fume_frame_drawn(stream.frames, index, stream.blob.end)
+	if old, has_old := &streaming.old.?; has_old && !found {
+		if old_index, old_shown := fume_frame_at(
+			seconds,
+			old.blob.rate,
+			old.blob.frame_count,
+			old.blob.end,
+		); old_shown {
+			drawn, found = fume_frame_drawn(old.frames, old_index, old.blob.end)
+			if found {
+				stream = old
+				drew_old[s] = true
+			}
+		}
+	}
+	played.late = !found || stream != &streaming.current || drawn != index
+	if found {
+		played.stream, played.index, played.found = stream, drawn, true
+	}
+	return
+}
+
+// fume_draw_played marks the frame that a clock played as drawn in this frame, so it is not evicted, and gives its
+// range of the pool. An empty frame, or none, draws nothing.
+@(private = "file")
+fume_draw_played :: proc(
+	fs: ^Fumes,
+	platform: ^core.Platform_API,
+	played: Fume_Played,
+) -> (
+	range: Pool_Range,
+	drawn: bool,
+) {
+	if !played.found {
+		return
+	}
+	frame := &played.stream.frames[played.index]
+	resident := frame.state.(Frame_Resident) or_return
+	change_fume_frame(fs, platform, frame, Frame_Drawn{fs.frame})
+	return resident.range, true
+}
+
+// Fume_Preview_View is an asset preview's fume as the frame's preview of it draws it (see
+// docs/rendering/fumes.md#previews), in frame memory: its sequence's box, and its frame, none while no frame is resident.
+@(private)
+Fume_Preview_View :: struct {
+	bounds_min: [3]f32,
+	bounds_max: [3]f32,
+	shown:      Maybe(Fume_Shown),
+}
+
+// set_fume_preview is the one writer of a preview's fume: a fume preview in a frame sets it, which starts its clock, or
+// starts it again for another fume, and nil, which preview_release and fumes_destroy give, closes it, so its sequence
+// leaves in the next frame that nothing else asks for it.
+@(private)
+set_fume_preview :: proc(fs: ^Fumes, id: int, fume: Maybe(format.Guid)) {
+	guid, open := fume.?
+	if !open {
+		fs.previews[id] = nil
+		return
+	}
+	if slot, was_open := fs.previews[id].?; was_open && slot.fume == guid {
+		return
+	}
+	fs.previews[id] = Fume_Slot {
+		fume = guid,
+	}
+}
+
+// fume_preview_drawn is whether a fume preview with this id draws in this frame.
+@(private = "file")
+fume_preview_drawn :: proc(previews: []Preview_Desc, id: int) -> bool {
+	for desc in previews {
+		if desc.fume && desc.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// fume_preview_pose is where a preview stands its fume: its sequence's box on the ground, its middle over the ground's
+// middle, unscaled and unturned.
+@(private)
+fume_preview_pose :: proc(bounds_min, bounds_max: [3]f32) -> ecs.Transform {
+	middle := (bounds_min + bounds_max) * 0.5
+	return {
+		position = ecs.position_from_meters({f64(-middle.x), f64(-bounds_min.y), f64(-middle.z)}),
+		rotation = 1,
+		scale = 1,
+	}
+}
+
+// begin_fumes_draw gives a view the renderers that the frame's own view found, culled and binned for this view's camera:
+// the frame's own view after begin_fumes, and each other view. It steps no clock and asks for no sequence. A view whose
+// Fumes toggle is off does not call it, so it draws no volume, while begin_fumes still streams them for the others.
 @(private)
 begin_fumes_draw :: proc(f: ^Frame) {
 	if f.world != nil {
-		fume_view_draws(f, f.world.fumes)
+		fume_view_draws(f, f.world.fumes, f.view.position)
 	}
 }
 
@@ -794,7 +998,8 @@ fumes_set_pool :: proc(fs: ^Fumes, megabytes: u32) {
 // fume_stats is the pool's stats now.
 fume_stats :: proc(r: ^Renderer) -> (stats: Fume_Stats) {
 	fs := &r.fumes
-	stats.late, stats.copied, stats.streamed = fs.late, fs.copied, fs.streamed
+	stats.late, stats.copied, stats.streamed, stats.views =
+		fs.late, fs.copied, fs.streamed, fs.views
 	if made, ok := fs.pool.(Fume_Pool_Made); ok {
 		stats.capacity = made.bytes
 	}
@@ -2053,10 +2258,11 @@ commit_fume_stream :: proc(data: rawptr) {
 	}
 }
 
-// fume_view_draws writes a view's records and tiles: of the renderers whose sequence's box the view sees, the nearest
-// MAX_FRAME_FUMES, each whose shown frame's box covers a tile. A view without any draws no fumes.
-@(private = "file")
-fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
+// fume_view_draws writes a view's records and tiles, relative to its camera: of the renderers whose sequence's box the
+// view sees, the nearest MAX_FRAME_FUMES, each whose shown frame's box covers a tile. After the records, their entities'
+// IDs, a u32 for each, which the march's pick reads. A view without any draws no fumes.
+@(private)
+fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown, camera: ecs.World_Position) {
 	if len(shown) == 0 {
 		return
 	}
@@ -2070,7 +2276,7 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 	}
 	candidates := make([dynamic]Candidate, platform.frame_allocator)
 	for s, i in shown {
-		center, half := fume_view_box(s, s.bounds_min, s.bounds_max, f.view.position)
+		center, half := fume_view_box(s, s.bounds_min, s.bounds_max, camera)
 		corners := fume_box_corners(center, half, s.pose.rotation)
 		if fume_box_tiles(f.view_projection, f.view.rotation, f.projection, f.size, corners) ==
 		   nil {
@@ -2090,6 +2296,7 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 	tiles := (f.size + FUME_TILE - 1) / FUME_TILE
 	bits := make([]u32, int(tiles.x * tiles.y) * FUME_TILE_WORDS, platform.frame_allocator)
 	records := make([dynamic]Fume_Record, platform.frame_allocator)
+	ids := make([dynamic]u32, platform.frame_allocator)
 	for c in candidates {
 		if len(records) == MAX_FRAME_FUMES {
 			if !fs.view_logged {
@@ -2102,8 +2309,8 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 			break
 		}
 		s := shown[c.index]
-		record := fume_record(s, f.view.position) or_continue
-		center, half := fume_view_box(s, s.frame.bounds_min, s.frame.bounds_max, f.view.position)
+		record := fume_record(s, camera) or_continue
+		center, half := fume_view_box(s, s.frame.bounds_min, s.frame.bounds_max, camera)
 		covered := fume_box_tiles(
 			f.view_projection,
 			f.view.rotation,
@@ -2116,15 +2323,19 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown) {
 		}
 		set_fume_tile_bits(bits, tiles, covered, len(records))
 		append(&records, record)
+		append(&ids, entity_id(s.entity))
 	}
 	if len(records) == 0 {
 		return
 	}
 	draws := new(Fume_Draws, platform.frame_allocator)
+	records_bytes := slice.to_bytes(records[:])
 	ok: bool
-	if draws.records, ok = upload_bytes(platform, slice.to_bytes(records[:])); !ok {
+	if draws.records, ok = platform.gpu_upload(len(records_bytes) + 4 * len(ids), 16); !ok {
 		return
 	}
+	copy(draws.records.data, records_bytes)
+	copy(draws.records.data[len(records_bytes):], slice.to_bytes(ids[:]))
 	if draws.tiles, ok = upload_bytes(platform, slice.to_bytes(bits)); !ok {
 		return
 	}
@@ -2247,6 +2458,10 @@ Fume_March_Push :: struct {
 	// The ambient light's read index plus 1, and 0 without the ambient pass, since 0 is a buffer's index too.
 	ambient:        u32,
 	accel:          u32,
+	// Under keep_ids, the pick's write indices plus 1, and the records' entity IDs' offset in their buffer. 0 without.
+	pick_ids:       u32,
+	pick_depth:     u32,
+	ids_offset:     u32,
 }
 
 #assert(size_of(Fume_March_Push) <= gpu.MAX_PUSH_CONSTANTS_SIZE)
@@ -2377,6 +2592,7 @@ add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 	   pipeline_ready(r.platform, &r.fumes.march_traced) {
 		m.accel = ray_scene_accel(f)
 	}
+	f.fumes.marched = true
 	p := add_compute_pass(g, "fume march", run_fume_march, m)
 	read(g, p, f.depth)
 	read(g, p, f.fumes.pool)
@@ -2391,8 +2607,53 @@ add_fume_march_pass :: proc(f: ^Frame, overdraw: bool) -> (light: Texture) {
 			read_accel(g, p, m.accel)
 		}
 		write(g, p, m.light)
+		// The pick, for the fume IDs pass, which is ready to draw it.
+		if f.keep_ids && pipeline_ready(r.platform, &r.fumes.ids) {
+			f.fume_ids = create_texture(g, {size = f.size, format = ID_FORMAT, label = "fume ids"})
+			f.fume_id_depth = create_texture(
+				g,
+				{size = f.size, format = .R32_Float, label = "fume id depth"},
+			)
+			write(g, p, f.fume_ids)
+			write(g, p, f.fume_id_depth)
+		}
 	}
 	return m.light
+}
+
+// add_fume_id_pass writes the march's pick into the IDs and the depth, under keep_ids, after the transparent IDs: each
+// pixel's entity ID and its depth where its coverage reaches TRANSPARENT_ID_CUTOFF, where that depth is nearer than what
+// the pixel holds and not on the view model, as glass's IDs are (see docs/rendering/fumes.md#picking). A frame whose
+// march wrote no pick, as in the overdraw view, adds nothing.
+@(private)
+add_fume_id_pass :: proc(f: ^Frame) {
+	if f.fume_ids == 0 {
+		return
+	}
+	g := f.graph
+	p := add_render_pass(g, "fume ids", proc(ctx: ^Pass_Context) {
+			f := (^Frame)(ctx.data)
+			g := ctx.graph
+			push := Fume_Ids_Push {
+				ids   = gpu.read_index(gpu_texture(g, f.fume_ids)),
+				depth = gpu.read_index(gpu_texture(g, f.fume_id_depth)),
+			}
+			gpu.cmd_set_pipeline(ctx.cb, f.renderer.fumes.ids.pipeline)
+			gpu.cmd_set_stencil_reference(ctx.cb, 0)
+			gpu.cmd_push_constants(ctx.cb, &push)
+			gpu.cmd_draw(ctx.cb, 3)
+		}, f)
+	read(g, p, f.fume_ids)
+	read(g, p, f.fume_id_depth)
+	color(g, p, f.ids, .Load)
+	depth(g, p, f.depth, .Load)
+}
+
+// Fume_Ids_Push matches Push in fume_ids.hlsl.
+@(private = "file")
+Fume_Ids_Push :: struct {
+	ids:   u32,
+	depth: u32,
 }
 
 @(private = "file")
@@ -2428,6 +2689,11 @@ run_fume_march :: proc(ctx: ^Pass_Context) {
 		half_under     = params.half_under,
 		quarter_under  = params.quarter_under,
 		turn           = temporal ? u32(f.state.frames) : 0,
+	}
+	if f.fume_ids != 0 {
+		push.pick_ids = gpu.write_index(gpu_texture(g, f.fume_ids)) + 1
+		push.pick_depth = gpu.write_index(gpu_texture(g, f.fume_id_depth)) + 1
+		push.ids_offset = draws.records.offset + u32(draws.count * size_of(Fume_Record))
 	}
 	if m.noise != {} {
 		push.noise = gpu.read_index(m.noise)
@@ -2495,6 +2761,41 @@ fume_march_step :: proc(m: ^Fume_March, tau, z, t, others: f32, light: [3]f32) {
 	z2 := z * z
 	m.moments += [4]f32{z, z2, z2 * z, z2 * z2} * tau
 	m.own *= through
+}
+
+// Fume_Pick is what a click on a ray's pixel picks (see docs/rendering/fumes.md#picking): the record whose volume took
+// most of the extinction at the step where the march's coverage first reached TRANSPARENT_ID_CUTOFF, plus 1, 0 before
+// then, and that step's t. Matches Fume_Pick in fume_march.hlsli.
+Fume_Pick :: struct {
+	record: u32,
+	t:      f32,
+}
+
+// fume_pick_step takes a step after fume_march_step added it: its record, its t, and the march's coverage so far, with
+// its span's, as fume_pick_step in fume_march.hlsli has it. The march keeps the pick only where its coverage at its end
+// reaches the cutoff too (see fume_pick_kept).
+fume_pick_step :: proc(p: ^Fume_Pick, m: Fume_March, record: u32, t: f32) {
+	if p.record == 0 && m.coverage + m.span_coverage >= TRANSPARENT_ID_CUTOFF {
+		p.record, p.t = record + 1, t
+	}
+}
+
+// fume_pick_kept is whether the march writes its pick: it has one, and its coverage at its end, which the composite
+// takes, reaches the cutoff, as the end of the march in fume_march_pass.hlsli has it.
+fume_pick_kept :: proc(p: Fume_Pick, m: Fume_March) -> bool {
+	return p.record != 0 && m.coverage >= TRANSPARENT_ID_CUTOFF
+}
+
+// fume_dominant is which of a sample's four volumes has the most of its extinction, the first of those that tie, as
+// fume_dominant in fume_march.hlsli has it.
+fume_dominant :: proc(sigmas: [4]f32) -> u32 {
+	most := max(sigmas[0], sigmas[1], sigmas[2], sigmas[3])
+	for k in 0 ..< 3 {
+		if sigmas[k] == most {
+			return u32(k)
+		}
+	}
+	return 3
 }
 
 // fume_march_flush adds the span to the march through the air and the fog in front of it, fog as air_and_fog_at gives

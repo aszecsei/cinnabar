@@ -631,6 +631,7 @@ poll :: proc(
 			stats.fume_frames, stats.fume_pool_bytes, stats.fume_pool_capacity =
 				fumes.frames, fumes.bytes, fumes.capacity
 			stats.fume_frames_wanted, stats.fume_late = fumes.wanted, fumes.late
+			stats.fume_views = fumes.views
 			if fumes.streamed >= s.fume_bytes && stats_interval > 0 {
 				stats.fume_streamed_bytes = u32(
 					min(f64(fumes.streamed - s.fume_bytes) / stats_interval, f64(max(u32))),
