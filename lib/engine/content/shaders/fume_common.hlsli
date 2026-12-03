@@ -135,7 +135,10 @@ Fume_Brick_Place fume_brick_place(ByteAddressBuffer pool, Fume_Record f, float3 
 	uint3 group = brick >> uint3(2, 2, 1);
 	uint2 entry = pool.Load2(f.groups + 8 * (group.x + f.extent.x * (group.y + f.extent.y * group.z)));
 	uint bit = (brick.x & 3) | (brick.y & 3) << 2 | (brick.z & 1) << 4;
-	b.found = (entry.x >> bit & 1) != 0;
+	if ((entry.x >> bit & 1) == 0) {
+		return b;
+	}
+	b.found = true;
 	b.index = entry.y + countbits(entry.x & ((1u << bit) - 1));
 	// In [0, 4) on each axis of the brick, whose 5 samples a side reach the next brick's first.
 	float3 p = v - float3(brick << 2);
