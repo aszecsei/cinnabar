@@ -29,18 +29,18 @@ just edit reference_room_probe
 just reference room
 ```
 
-On an RTX 5090, one run of 8 screenshots after 25 s at each preset, in stops against Cycles. The regions are pixel columns: the glossy east wall at the right edge (1185 to 1280), the east wall's sunlit corner (1137 to 1173, rows 110 to 620), the west wall (124 to 146), and the end wall's left part (160 to 490), at roughness 0.5, which takes no probe's light.
+On an RTX 5090, 8 screenshots after 25 s at each preset with its own GI, in stops against Cycles. The regions are pixel columns: the glossy east wall at the right edge (1185 to 1280), the east wall's sunlit corner (1137 to 1173, rows 110 to 620), the west wall (124 to 146), and the end wall's left part (160 to 490), at roughness 0.5, which takes no probe's light.
 
-| | Ultra (ReSTIR GI) | High (split cascades) |
-|---|---|---|
-| Mean luminance | +0.18 | +0.16 |
-| The east wall | +0.40 | +0.15 |
-| The sunlit corner | +0.36 | +0.32 |
-| The west wall | +0.36 | +0.76 |
-| The end wall | +0.82 | +0.73 |
-| The east wall with the reflections off | +0.11 | +0.08 |
+| | Ultra (ReSTIR GI) | High (split cascades) | Low (screen cascades) |
+|---|---|---|---|
+| Mean luminance | +0.18 | +0.16 | -0.29 |
+| The east wall | +0.40 | +0.15 | -2.27 |
+| The sunlit corner | +0.36 | +0.32 | +0.23 |
+| The west wall | +0.36 | +0.76 | -2.83 |
+| The end wall | +0.82 | +0.73 | -3.18 |
+| The east wall with the reflections off | +0.11 | +0.08 | -1.63 |
 
-The probe makes the glossy walls 0.08 to 0.3 stops brighter. The GI's diffuse light on them is more than the cube's irradiance, so the scale stays at its cap of 1, and every region is within 0.02 stops of the same room without the scale. In this room, a cap of 2 or 4 raised the end wall, which takes no probe's light, by 0.31 or 0.91 stops at Ultra, through the GI's next frame, which is why the scale only dims.
+At High and Ultra, the probe makes the glossy walls 0.08 to 0.3 stops brighter. At Low, the screen cascades miss the bounced light, which is off the screen, so the walls in shade are 2.3 to 3.2 stops darker than Cycles. The faces take only the ambient light, which is black here, so the cube holds only the sunlit surfaces, and the probe's light over the GI's specular light leaves the east wall darker than without the reflections. At every preset, the GI's diffuse light on the glossy walls is more than the cube's irradiance, so the scale stays at its cap of 1, and every region is within 0.02 stops of the same room with the scale forced to 1. In this room, a cap of 2 or 4 raised the end wall, which takes no probe's light, by 0.31 or 0.91 stops at Ultra, through the GI's next frame, which is why the scale only dims.
 
 ## The metal scene
 
