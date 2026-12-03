@@ -675,12 +675,13 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
 | Spot | A square perspective view as wide as the cone, up to a half angle of 85°. | The distance from the light over its range. |
 | Point, and an area light at its middle | One octahedral map of every direction, as the talk has. | The distance from the light over its range. |
 
-- **Which lights.** A light has a view when it has light and its reach meets the sequence's box of a renderer that casts (`cast_shadows`).
+- **Which lights.** A light has a view when it has light, its [`Light_Options`](lighting-and-shadows.md#lights-and-clusters) leave `fume_shadows` on, and its reach meets the sequence's box of a renderer that casts (`cast_shadows`).
+  - A light without `Light_Options` keeps the default, on. A light with it off takes no place of the level's `views`, and no view of the frame flags it. That includes an extra view after an own view that failed: the failed frame did not commit, so the light's slot is still ready from an earlier frame.
   - A directional light reaches the casters within the shadows' distance (100 m) of the frame's views: the own view and the extra views.
   - Any other light reaches the casters that the sphere of its range meets.
   - The directional lights come first, in their order. Then come the others, by the light that they bring to the view, their brightest channel over their squared distance, as `assign_shadows` ranks them. At most the level's `views` (24 at High) lights have a view.
   - Whether the light casts the meshes' shadows does not count. A view whose `noShadows` or [Fumes toggle](#the-viewports-toggle) is on flags none of its lights, so it reads no view. The own view still plans and marches them while another view reads them (`fume_shadows_read`). When no view of the frame does, it plans none.
-  - The talk's shadows are on for every light, and its overlap test leaves 10 to 20.
+  - The talk's shadows are on for every light, and its overlap test leaves 10 to 20. An artist can turn one light's off there, as `fume_shadows` does here.
 - **Casters.** A view marches at most `FUME_SHADOW_CASTERS` (8) casters: the nearest to the light, and for a directional light the nearest to a view of the frame. A light that reaches more is logged once.
   - A renderer with no volume to march, as at a scale of about 0, is not a caster.
   - The key keeps the casters in their entities' order. So a camera that moves, and changes which caster is nearer to it, does not make the sun's view due.
@@ -784,6 +785,7 @@ The sun, the Lamp, the spinner's lamp and the Spot each have a view of the puff.
   - `two_lights_of_one_entity_keep_a_view_each`.
 - `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas and no pass reads it before the march. A fume that does not cast makes no atlas. A frame that fails leaves every slot as it was, the next marches the light that moved, a level with another atlas size makes the atlas again and marches every view again, and a renderer that stops casting leaves no views.
 - `a_sun_view_keeps_its_texels_as_the_camera_moves_between_its_casters` checks that the sun's view of two fumes does not march again when the camera moves from nearer one to nearer the other.
+- `a_light_has_a_fume_shadow_view_unless_its_options_turn_fume_shadows_off` has one light of each type with `fume_shadows` off. None of them has a view in the own view or in an extra view. A lamp without `Light_Options` and a lamp with the default have one each. With the option on, every light has one. When the option goes off again in a frame that fails, every slot stays as it was, and the extra view still flags none of those lights.
 
 ### The shadows' cost
 

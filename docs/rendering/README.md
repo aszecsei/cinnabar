@@ -45,7 +45,7 @@ Read them in this order the first time.
 | `quality.odin` | `Quality`, its presets, `Caps`, `default_quality`, `clamp_quality` and `apply_quality` ([Quality](quality.md#quality)) |
 | `scene.odin` | `Gpu_Scene`: every instance's record at a stable slot, the render origin, culling into bins, billboards' and impostors' items ([GPU scene](gpu-scene.md#gpu-scene)) |
 | `surfaces.odin` | `Surface_Record`, the patch surfaces' items, their selection and culling passes ([Surfaces](surfaces.md#surfaces)) |
-| `components.odin` | The render components' stable IDs: `Camera`, `Mesh_Renderer`, the lights, `View_Model`, `Fume_Renderer` ([Components](assets.md#components)) |
+| `components.odin` | The render components' stable IDs: `Camera`, `Mesh_Renderer`, the lights, `Light_Options`, `View_Model`, `Fume_Renderer` ([Components](assets.md#components)) |
 | `materials.odin` | `Material_Table`, pipelines by material, bins, the default material, the substitutes for pipelines that compile ([Runtime](materials.md#runtime)) |
 | `shaders.odin` | `Shader_Pipeline` and the `sync_*_pipeline` procedures that compile from shader assets ([GPU residency](assets.md#gpu-residency)) |
 | `residency.odin` | `Residency`: the GPU resources of texture and mesh assets ([GPU residency](assets.md#gpu-residency)) |

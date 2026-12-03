@@ -4116,6 +4116,137 @@ a_sun_view_keeps_its_texels_as_the_camera_moves_between_its_casters :: proc(t: ^
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
+// Beside a fume that casts, a light of each type whose Light_Options turn fume_shadows off has no shadow view in either
+// view, while a lamp without Light_Options and a lamp with the default have one each. With the option on, every light
+// has one. A frame that turns it off again and fails leaves every slot as it was, and the extra view, which reads the
+// slots as they were, still flags none of those lights.
+@(test)
+a_light_has_a_fume_shadow_view_unless_its_options_turn_fume_shadows_off :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.fumes.shadows.march, &r.transparency_composite}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x0a,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	place :: proc(w: ^ecs.World, x, y: f32) -> ecs.Entity {
+		e := ecs.spawn(w)
+		ecs.add(
+			w,
+			e,
+			ecs.Transform{position = ecs.position_offset({}, {x, y, 5}), rotation = 1, scale = 1},
+		)
+		return e
+	}
+	fume := place(rig.w, 0, 0)
+	ecs.add(rig.w, fume, DEFAULT_FUME_RENDERER)
+	ecs.get(rig.w, fume, Fume_Renderer).fume = guid
+	off: [Light_Type]ecs.Entity
+	for &e, type in off {
+		e = place(rig.w, f32(int(type)) * 0.5 - 1.25, 2)
+		ecs.add(rig.w, e, Light_Options{fume_shadows = false})
+	}
+	ecs.add(rig.w, off[.Directional], Directional_Light{color = 1, intensity = 1})
+	ecs.add(rig.w, off[.Point], Point_Light{color = 1, intensity = 1, range = 5})
+	ecs.add(rig.w, off[.Spot], Spot_Light{color = 1, intensity = 1, range = 5})
+	ecs.add(rig.w, off[.Quad], Quad_Light{color = 1, intensity = 1, range = 5})
+	ecs.add(rig.w, off[.Disk], Disk_Light{color = 1, intensity = 1, range = 5})
+	ecs.add(rig.w, off[.Line], Line_Light{color = 1, intensity = 1, range = 5})
+	bare := place(rig.w, -0.5, -2)
+	ecs.add(rig.w, bare, Point_Light{color = 1, intensity = 1, range = 5})
+	default_on := place(rig.w, 0.5, -2)
+	ecs.add(rig.w, default_on, Point_Light{color = 1, intensity = 1, range = 5})
+	ecs.add(rig.w, default_on, DEFAULT_LIGHT_OPTIONS)
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	extras := [1]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	// Only the lamps' views are ready.
+	expect_lamps :: proc(
+		t: ^testing.T,
+		r: ^Renderer,
+		bare, default_on: ecs.Entity,
+		loc := #caller_location,
+	) {
+		ready := 0
+		for slot in r.fumes.shadows.slots {
+			view := slot.(Fume_View_Ready) or_continue
+			testing.expectf(
+				t,
+				view.light.entity == bare || view.light.entity == default_on,
+				"a view of %v",
+				view.light,
+				loc = loc,
+			)
+			ready += 1
+		}
+		testing.expect_value(t, ready, 2, loc = loc)
+	}
+	set_off :: proc(w: ^ecs.World, off: [Light_Type]ecs.Entity, fume_shadows: bool) {
+		for e in off {
+			ecs.get(w, e, Light_Options).fume_shadows = fume_shadows
+		}
+	}
+
+	// The first frame copies the fume, which draws from the next.
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect(t, record_a.fume_lights == 2 && record_b.fume_lights == 2)
+	expect_lamps(t, r, bare, default_on)
+
+	set_off(rig.w, off, true)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.fume_lights == 8 && record_b.fume_lights == 8)
+
+	slots := r.fumes.shadows.slots
+	set_off(rig.w, off, false)
+	platform.gpu_submit = fail_submit
+	testing.expect(t, !draw_frame(r, rig.w, desc), "the frame executed with a submit that fails")
+	platform.gpu_submit = null.submit
+	testing.expect_value(t, r.fumes.shadows.slots, slots)
+	testing.expect_value(t, record_a.fume_lights, 2)
+	testing.expect_value(t, record_b.fume_lights, 2)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.fume_lights == 2 && record_b.fume_lights == 2)
+	expect_lamps(t, r, bare, default_on)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
 // With more probes than slots and two cameras far apart, the probes rank by the nearest of the views: each camera keeps
 // its nearest probes, and no frame moves a probe from one slot to another.
 @(test)
