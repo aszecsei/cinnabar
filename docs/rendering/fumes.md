@@ -846,7 +846,7 @@ A click on smoke selects the renderer whose volume is there, where the smoke sho
 - **The `fume ids` pass** comes after the transparent surfaces' IDs. It is a triangle over the view (`fume_ids.hlsl`) that writes each pick's ID and depth where its depth is nearer than the pixel's and its stencil is not the view model's, as glass's IDs are. So glass in front of the smoke keeps its ID, smoke in front of glass takes it, and a click on the view model never picks smoke behind it.
 - **The depth.** The pick's depth is the depth of its step, `device_depth` of the step's view depth, so a pick reports where the smoke reaches the cutoff. The outline follows the smoke's IDs, besides its box.
 - **The cutoff** is glass's, so smoke that shows at all takes the click. Smoke far thinner than its edges' fade lets a click through only where it does not show.
-- **What it costs.** In the fumes sample, at 1280×720 on an RTX 5090, with `editorctl timing` medians of 9 summaries, the march took the same with the pick as with it compiled out, within the summaries' spread. The `fume ids` pass takes 0.006 ms.
+- **What it costs.** In the fumes sample, at 1280×720 on an RTX 5090, with `editorctl timing` medians of 9 summaries, the march took the same with the pick as with it compiled out, within the summaries' spread. The sample's lights trace no shadows, so this is the plain march. The `fume ids` pass takes 0.006 ms.
 
   | View | Level | With the pick | Compiled out |
   |---|---|--:|--:|
@@ -919,6 +919,7 @@ The look is the asset's and the component's, the same at every level. The qualit
 - **The pick's depth is in front of what is behind it.** The `fume ids` pass writes the smoke's depth into the view's depth, as glass's IDs do. So an icon behind the smoke is hidden where the smoke reaches the cutoff, and tested debug lines behind it, a selected fume's own back edges among them, draw at the hidden part's alpha (see [Layers and output](layers-and-output.md#debug)).
 - **No pick in the overdraw view**, which writes no light and no coverage, and none on the view model's pixels.
 - **The pick is jittered.** The march's steps take blue noise, so where smoke is just at the cutoff, or where two volumes meet at about the same depth, a pixel's pick can change from frame to frame. In the fumes sample, the outline of a selected puff is steady around the smoke, and shows a few dashes that come and go where another puff stands in front of it.
+- **Fumes off in every view still streams.** The own view still steps the clocks and keeps the renderers' frames streaming and resident, so the volumes show at once when a view turns them on again. Only the shadow views stop.
 - **The previews have no shadows.** A fume's preview has one directional light and the ambient light, with no shadow views, no clustered lights, no GI and no fog.
 - **Frames of at most 8 MiB**, decompressed. A frame of a 256³ grid with 15% of its bricks occupied is about 2.5 MiB.
 - **Late frames.** A renderer whose frame is not resident yet draws an earlier one, or nothing (see [Late frames](#late-frames)). A sequence that plays faster than its frames stream steps unevenly.
