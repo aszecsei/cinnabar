@@ -1,6 +1,10 @@
 fume 1
-# A campfire's smoke. Its files also hold flame, temperature and velocity grids.
+# A campfire's smoke and its fire, which glows by its flame grid (see docs/content/kinds/fumes.md#emission). Its files
+# also hold temperature and velocity grids.
 frames = campfire/campfire_####.vdb 1 60
 grid = density
 up = z
 end = loop
+# The flame runs from 0 to about 1: dim red at its edges, orange, then yellow-white at its core.
+emission_grid = flame
+emission = 0:0,0,0 0.05:0.3,0.05,0 0.3:4,1.2,0.2 0.7:12,5,1.2 1:20,10,3
