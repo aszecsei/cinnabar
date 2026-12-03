@@ -406,11 +406,12 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		f.exposure = import_buffer(&g, exposure)
 		sf := new(Scene_Frame, platform.frame_allocator)
 		f.scene_frame = sf
-		sf.view_constants = make([]gpu.Upload, 1, platform.frame_allocator)
-		sf.view_constants[0], _ = platform.gpu_upload(
-			size_of(Frame_Constants),
-			gpu.PASS_CONSTANTS_ALIGN,
-		)
+		// The camera's views: the camera's and the view model's.
+		sf.view_constants = make([]gpu.Upload, 2, platform.frame_allocator)
+		for &c in sf.view_constants {
+			c, _ = platform.gpu_upload(size_of(Frame_Constants), gpu.PASS_CONSTANTS_ALIGN)
+			(^Frame_Constants)(raw_data(c.data))^ = {}
+		}
 		sf.instances = import_buffer(&g, instances)
 		sf.hit_instances, _ = platform.gpu_upload(size_of(Hit_Instance), 16)
 		sf.hit_submeshes, _ = platform.gpu_upload(size_of(Hit_Submesh), 16)
@@ -423,6 +424,20 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		}
 		f.ray_scene.accel = import_accel(&g, r.ray_scene.accel)
 		add_gi_world_probes(f)
+		// The camera's views take the world probes that the frame updates, whose irradiance their transparent surfaces'
+		// reflection probes take.
+		for c in sf.view_constants {
+			constants := (^Frame_Constants)(raw_data(c.data))
+			testing.expect_value(t, constants.world_probes, u32(f.gi.probes != nil))
+			if f.gi.probes != nil {
+				testing.expect_value(
+					t,
+					constants.world_probe_grid,
+					gpu.read_index(f.gi.probes.upload.buffer),
+				)
+				testing.expect_value(t, constants.world_probe_grid_offset, f.gi.probes.upload.offset)
+			}
+		}
 		add_gi_passes(f)
 		// The forward pass reads the light on the graphics queue.
 		p := add_compute_pass(&g, "forward", proc(_: ^Pass_Context) {}, nil)
@@ -462,6 +477,8 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		testing.expect_value(t, passes["gi split merge"], int(GI_SPLIT_PARAMS[.Low].cascades))
 		testing.expect_value(t, passes["gi split light"], 1)
 		testing.expect_value(t, passes["gi split stats"], 1)
+		// The world probes update with them, which the camera's views take.
+		testing.expect_value(t, passes["gi probe update"], 1)
 		testing.expect_value(t, passes["gi trace"], 0)
 		free_all(platform.frame_allocator)
 	}
