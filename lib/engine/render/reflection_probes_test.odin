@@ -804,7 +804,7 @@ run_probe_frame :: proc(
 }
 
 // A frame captures its budget of faces: each face's clusters, prepass, forward pass and copy, then with the last face
-// the source's mips and the prefilter. The capture has its own shadow view, its lights have no mask and the directional
+// the source's mips, the sum of its irradiance and the prefilter. The capture has its own shadow view, its lights have no mask and the directional
 // one takes that view. A frame with nothing to capture adds no passes, and Off frees the cubes.
 @(test)
 a_capture_draws_its_faces_in_the_graph :: proc(t: ^testing.T) {
@@ -829,7 +829,7 @@ a_capture_draws_its_faces_in_the_graph :: proc(t: ^testing.T) {
 	reflection_probes_init(&r.reflection_probes, r, w)
 	defer reflection_probes_destroy(&r.reflection_probes, r)
 	rp := &r.reflection_probes
-	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &r.sky.cube.prefilter, &r.lights.pipeline}) {
+	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &rp.irradiance, &r.sky.cube.prefilter, &r.lights.pipeline}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
 	}
 	defer destroy_shader_pipeline(&r.sky.cube.prefilter, &platform)
@@ -865,6 +865,8 @@ a_capture_draws_its_faces_in_the_graph :: proc(t: ^testing.T) {
 			k == 2 ? int(sky_cube_mips(128)) - 1 : 0,
 		)
 		testing.expect_value(t, run.passes["reflection probe prefilter"], k == 2 ? 1 : 0)
+		// The finishing frame sums the cube's irradiance once.
+		testing.expect_value(t, run.passes["reflection probe irradiance"], k == 2 ? 1 : 0)
 		testing.expect_value(
 			t,
 			run.stats,
@@ -904,6 +906,7 @@ a_capture_draws_its_faces_in_the_graph :: proc(t: ^testing.T) {
 	testing.expect(t, run.frame.first_face == 0 && run.frame.face_count == 6)
 	testing.expect_value(t, run.passes["reflection probe copy"], 6)
 	testing.expect_value(t, run.passes["reflection probe prefilter"], 1)
+	testing.expect_value(t, run.passes["reflection probe irradiance"], 1)
 	testing.expect_value(t, len(run.frame.records), 1)
 	testing.expect_value(t, run.frame.records[0].cube, run.frame.target)
 	testing.expect(t, run.frame.target != u32(old))
@@ -973,6 +976,7 @@ a_capture_takes_the_voxel_cones_or_its_own_ambient_occlusion :: proc(t: ^testing
 	pipelines := []^Shader_Pipeline {
 		&rp.face,
 		&rp.downsample,
+		&rp.irradiance,
 		&r.sky.cube.prefilter,
 		&r.lights.pipeline,
 		&gi.trace,
@@ -1136,7 +1140,7 @@ an_on_load_probe_captures_again_once_the_level_streams_in :: proc(t: ^testing.T)
 	reflection_probes_init(&r.reflection_probes, r, w)
 	defer reflection_probes_destroy(&r.reflection_probes, r)
 	rp := &r.reflection_probes
-	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &r.sky.cube.prefilter, &r.lights.pipeline}) {
+	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &rp.irradiance, &r.sky.cube.prefilter, &r.lights.pipeline}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
 	}
 	defer destroy_shader_pipeline(&r.sky.cube.prefilter, &platform)
@@ -1280,7 +1284,7 @@ the_probe_levels_fit_their_memory :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		reflection_probe_memory(REFLECTION_PARAMS[.Probes][.Low]),
-		u64(6 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) * 4 * 18),
+		u64(6 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) * 4 * 18 + 17 * REFLECTION_PROBE_IRRADIANCE_STRIDE),
 	)
 	testing.expect(t, reflection_probe_memory(REFLECTION_PARAMS[.Probes][.Ultra]) < 140 << 20)
 }
