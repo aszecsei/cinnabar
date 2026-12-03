@@ -389,7 +389,10 @@ A fume with emission adds its curve's light at each sample, for each unit of the
 - **The air, the fog and the exposure** take the glow with the rest of the step's light.
 
 - **In the campfire scene** (`scenes/campfire.scene`), the sample's campfire glows by its flame grid on a dark floor at night. At 1280 × 720 on an RTX 5090, from 5 m, the flame is orange at its edges and yellow-white in its core, through its own smoke, at High and at Low. Low draws the half-resolution copy, whose emission OpenVDB resampled onto the density's lattice too. The `Fumes` debug view shows the glow alone.
-- **The cost.** These are `fume march` medians of `editorctl timing` over 9 summaries, with the two cases in turn in one session. High takes the traced march, and Low the plain one. In the campfire scene from 5 m, the campfire's march takes 0.181 ms at High and 0.069 ms at Low with its glow, and 0.153 and 0.057 ms without its two settings, so the glow adds about 20%. In the fumes sample from 2.6 m, whose puffs do not glow, the march takes 3.91 ms at High and 0.672 ms at Low, the medians of 4 runs. The same march without the glow's code takes 3.81 and 0.669 ms. The difference is less than the spread of the runs at High, about 0.3 ms.
+- **The cost.** These are `fume march` medians of `editorctl timing` over 9 summaries, with the two cases in turn in one session. In the campfire scene from 5 m, the campfire's march takes 0.181 ms at High and 0.069 ms at Low with its glow, and 0.153 and 0.057 ms without its two settings, so the glow adds about 20%. Where no fume glows, the march takes at most about 1% more than the same march without the glow's code, in the medians of 4 runs each:
+  - **The fumes sample,** from 2.6 m: 3.91 ms at High and 0.672 ms at Low, against 3.81 and 0.669 ms. Both differences are less than the runs' spread, which is about 0.3 ms at High.
+  - **The fume shaft scene,** from its camera: 0.757 ms at High and 0.178 ms at Low, against 0.765 and 0.176 ms. At Low the runs' spread is about 0.001 ms, so the 1% there is real.
+  - **Which march.** Neither the campfire scene nor the fumes sample has a light that casts shadows, so both take the plain march at each level. The fume shaft's sun casts, so its High takes the traced march.
 
 #### The air and the fog
 
