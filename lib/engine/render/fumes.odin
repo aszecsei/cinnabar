@@ -791,7 +791,8 @@ begin_fumes :: proc(
 		if !fume_preview_drawn(previews, id) {
 			continue
 		}
-		blob := streaming.current.blob
+		// While a new blob streams, the old stream's frame stands and is framed by its own box.
+		blob := played.found ? played.stream.blob : streaming.current.blob
 		view := Fume_Preview_View {
 			bounds_min = blob.bounds_min,
 			bounds_max = blob.bounds_max,
@@ -939,9 +940,9 @@ Fume_Preview_View :: struct {
 	shown:      Maybe(Fume_Shown),
 }
 
-// set_fume_preview is the one writer of a preview's fume: a fume preview in a frame sets it, which starts its clock, or
-// starts it again for another fume, and nil, which preview_release and fumes_destroy give, closes it, so its sequence
-// leaves in the next frame that nothing else asks for it.
+// set_fume_preview is the one writer of a preview's fume, besides fumes_destroy, which clears every field: a fume
+// preview in a frame sets it, which starts its clock, or starts it again for another fume, and nil, which
+// preview_release gives, closes it, so its sequence leaves in the next frame that nothing else asks for it.
 @(private)
 set_fume_preview :: proc(fs: ^Fumes, id: int, fume: Maybe(format.Guid)) {
 	guid, open := fume.?

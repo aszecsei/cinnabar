@@ -888,15 +888,28 @@ ensure_fume_shadow_atlas :: proc(r: ^Renderer, p: Fume_Shadow_Params) -> bool {
 	return true
 }
 
+// fume_shadows_read is whether one of a frame's extra views reads the fumes' shadow views: one with neither its
+// Shadows nor its Fumes toggle off. A view past MAX_EXTRA_VIEWS does not draw.
+@(private)
+fume_shadows_read :: proc(views: []Extra_View) -> bool {
+	for v in views[:min(len(views), MAX_EXTRA_VIEWS)] {
+		if v.disable & {.Shadows, .Fumes} == {} {
+			return true
+		}
+	}
+	return false
+}
+
 // begin_fume_shadows gives a view its lights' shadow views of the fumes, after begin_fumes and before the lights are
 // uploaded. The frame's own view plans them, and its commit makes the plan the slots' state when the frame executes,
 // also when no light wants a view, as without casters or without the march's pipeline: then every slot is free. Each
 // view flags the lights that have a view with its index, and writes the views' records relative to its camera: the own
 // view from its plan, and the other views from the slots as the own view's commit left them, so they read the atlas as
 // the own view left it. A view with hidden, the viewport's Shadows or Fumes toggle off, flags no light, so it reads no
-// view. The own view still plans and marches them for the other views.
+// view. The own view still plans and marches them for the other views, unless read is false: no view of the frame reads
+// them, so it plans none and frees every slot, as without casters.
 @(private)
-begin_fume_shadows :: proc(f: ^Frame, hidden: bool) {
+begin_fume_shadows :: proc(f: ^Frame, hidden: bool, read: bool) {
 	r := f.renderer
 	s := &r.fumes.shadows
 	platform := r.platform
@@ -931,7 +944,7 @@ begin_fume_shadows :: proc(f: ^Frame, hidden: bool) {
 		}
 	} else {
 		s.frame += 1
-		if f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
+		if read && f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
 			sf.wants = fume_shadow_wants(f, f.world.fumes, p)
 			if len(sf.wants) > 0 && !ensure_fume_shadow_atlas(r, p) {
 				sf.wants = nil

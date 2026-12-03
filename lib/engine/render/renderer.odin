@@ -934,7 +934,8 @@ draw_view :: proc(
 	if !settings.fumes.off {
 		begin_fumes_draw(f)
 	}
-	begin_fume_shadows(f, .Shadows in desc.disable || settings.fumes.off)
+	hidden := .Shadows in desc.disable || settings.fumes.off
+	begin_fume_shadows(f, hidden, !hidden || fume_shadows_read(desc.extra_views))
 	begin_sky_cube(f, settings.sky, settings.reflections.level, ambient)
 	begin_reflection_probes(f, w, desc.hidden, settings.reflections, ambient)
 	assign_shadows(f)

@@ -3659,7 +3659,7 @@ a_fume_preview_plays_on_a_frame_of_its_own :: proc(t: ^testing.T) {
 // A viewport's Fumes toggle turns off the volumes and their shadows in that view alone: it marches nothing and flags
 // no light with a shadow view, while the other view marches and reads the views, which the own view still plans and
 // marches. The Shadows toggle in the own view leaves the volumes and keeps the views, and only its own lights read
-// none. The stats count the views that marched.
+// none. With no view that reads the views, the own view plans none. The stats count the views that marched.
 @(test)
 a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
@@ -3780,6 +3780,20 @@ a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
 	testing.expect_value(t, record_b.fume_lights, 2)
 	testing.expect_value(t, fume_stats(r).views, 2)
+	testing.expect_value(t, ready(r), 2)
+
+	// With no view that reads them, the own view plans none, and its commit frees every slot.
+	extras[0].disable = {.Fumes}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume march"], 1)
+	testing.expect_value(t, record_a.passes["fume shadows"], 0)
+	testing.expect(t, record_a.fume_lights == 0 && record_b.fume_lights == 0)
+	testing.expect_value(t, ready(r), 0)
+
+	// A view that reads them again has them planned and marched again.
+	extras[0].disable = {}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume shadows"], 1)
 	testing.expect_value(t, ready(r), 2)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
