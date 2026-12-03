@@ -1552,11 +1552,7 @@ declare_reflection_probe_face_lighting :: proc(f: ^Frame, p: Pass, face: u32) {
 			read(g, p, pf.face_clusters[pf.first_face + k])
 		}
 	}
-	if gf := f.gi; gf != nil && gf.probes != nil {
-		read(g, p, gf.probes.radiance)
-		read(g, p, gf.probes.irradiance)
-		read(g, p, gf.probes.states)
-	}
+	declare_probe_reads(f, p)
 	switch light in pf.face_light[face] {
 	case Reflection_Probe_Voxel_Light:
 		read(g, p, light.diffuse)

@@ -18,8 +18,9 @@ static const uint MAX_CLUSTER_PROBES = 7;
 static const uint REFLECTION_PROBE_IRRADIANCE_STRIDE = 64;
 // The most that a probe's light is scaled by: it is only ever dimmed. The irradiance at an opaque point is the global
 // illumination's, which reads the lit screen, so a probe's light scaled up would raise the irradiance that scales it:
-// in the reference room, a cap of 2 raised the end wall, which takes no probe's light, by 0.31 stops and a cap of 4 by
-// 0.9 (see docs/rendering/lighting-and-shadows.md#reflection-probes).
+// in the reference room, with the cube's irradiance taken in its linear form, a cap of 2 raised the end wall, which
+// takes no probe's light, by 0.31 stops and a cap of 4 by 0.9 (see
+// docs/rendering/lighting-and-shadows.md#reflection-probes).
 static const float REFLECTION_PROBE_MAX_SCALE = 1;
 static const float3 REFLECTION_PROBE_LUMINANCE = float3(0.2126, 0.7152, 0.0722);
 
@@ -61,8 +62,29 @@ float3 reflection_probe_direction(Reflection_Probe_Record probe, float3 local, f
 	return local + d * t;
 }
 
-// reflection_probe_scale is what a probe's light is scaled by at a point whose irradiance along its normal is known: that
-// irradiance's luminance over the luminance of the probe's cube's irradiance along the same normal, up to
+// reflection_probe_cube_luminance is the luminance of a cube's irradiance along a normal, from its constant c and
+// gradient G: Hazel's non-linear reconstruction (Geomerics, 2015), c * (a + (1 - a) * (p + 1) * q^p), with r =
+// |G|/(2c), which is at most 1, a = (1 - r) / (1 + r), p = 1 + 2r and q = (1 + dot(n, G/|G|)) / 2. Its mean over the
+// normals is c and, for a small gradient, its first moment G / 3, as for the linear form c + dot(G, n). Where one light
+// outshines the rest of the cube, the linear form falls to 0 for the normals more than 120 degrees from it, whatever
+// else the cube holds, which would scale the probe's light by its cap there. This stays above 0, near the rest of the
+// cube's light.
+float reflection_probe_cube_luminance(float4 own[4], float3 normal) {
+	float c = dot(own[0].rgb, REFLECTION_PROBE_LUMINANCE);
+	float3 g = float3(dot(own[1].rgb, REFLECTION_PROBE_LUMINANCE), dot(own[2].rgb, REFLECTION_PROBE_LUMINANCE), dot(own[3].rgb, REFLECTION_PROBE_LUMINANCE));
+	float length_g = length(g);
+	if (c <= 0 || length_g <= 1e-6 * c) {
+		return max(c, 0);
+	}
+	float r = saturate(length_g / (2 * c));
+	float a = (1 - r) / (1 + r);
+	float p = 1 + 2 * r;
+	float q = saturate(0.5 + 0.5 * dot(g / length_g, normal));
+	return c * (a + (1 - a) * (p + 1) * pow(q, p));
+}
+
+// reflection_probe_scale is what a probe's light is scaled by at a point whose irradiance along its normal is known:
+// that irradiance's luminance over the luminance of the probe's cube's irradiance along the same normal, from 0 to
 // REFLECTION_PROBE_MAX_SCALE. A cube whose capture has not summed its irradiance is not scaled.
 float reflection_probe_scale(uint cube, float3 normal, float3 irradiance) {
 	if (frame.reflection_probe_irradiance == 0) {
@@ -74,9 +96,9 @@ float reflection_probe_scale(uint cube, float3 normal, float3 irradiance) {
 	if (own[0].w <= 0) {
 		return 1;
 	}
-	float probe = dot(ambient_light(own, normal), REFLECTION_PROBE_LUMINANCE);
+	float probe = reflection_probe_cube_luminance(own, normal);
 	float point_light = dot(irradiance, REFLECTION_PROBE_LUMINANCE);
-	return min(point_light / max(probe, 1e-6), REFLECTION_PROBE_MAX_SCALE);
+	return clamp(point_light / max(probe, 1e-6), 0, REFLECTION_PROBE_MAX_SCALE);
 }
 
 // reflection_probe_specular is the probes' light along a reflection at a point relative to the camera, and how much of
