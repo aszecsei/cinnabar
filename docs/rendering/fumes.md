@@ -2,23 +2,23 @@
 
 Local volumes of smoke, steam and dust: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
 
-A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box.
+A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box. The frames stream into a pool, as the renderers ask for them (see [The pool and the stream](#the-pool-and-the-stream)), and the quality's level chooses the cost (see [Levels](#levels)).
 
-**In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool](#the-pool) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Shadows](#shadows) · [Views](#views) · [Limits](#limits)
+**In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool and the stream](#the-pool-and-the-stream) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Shadows](#shadows) · [Views](#views) · [Levels](#levels) · [Limits](#limits)
 
 ## Fumes
 
 `lib/engine/render/fumes.odin` holds the runtime, in `Renderer.fumes`. Each frame, `begin_fumes` does these things in the frame's own view:
 
 1. It steps each renderer's clock.
-2. It asks for the sequence of each renderer.
-3. It copies the frames that are not in the pool yet.
+2. It asks for the sequence of each renderer, and for the frames that it shows now and next.
+3. It streams those frames into the pool, the most wanted first.
 4. It writes the view's records and tiles.
 
 It runs in `draw_view` after `begin_clouds` and before the lights are uploaded. `begin_fume_shadows` follows it, so the lights that have a [shadow view](#shadows) of the volumes are flagged before the upload. Later in the frame, `add_transparency_passes` adds the [march](#the-march), which reads the records, the tiles and the pool.
 
 - **Slots.** Each renderer that has a fume has a slot, keyed by its entity, as a particle system has. There are at most `MAX_FUMES` (256) slots. A renderer without a fume has none, so one that gets a fume again starts from its `time`. A slot holds what its clock started from and the time that it has played. A renderer that is despawned, that loses its component or that goes inactive frees its slot. A renderer that the editor hides keeps its slot and stands still. When every slot is in use, a new renderer does not play, which is logged once.
-- **Sequences.** The renderers of one fume share one sequence. Each sequence holds the fume's asset loaded, and its frames' places in the pool. At most `MAX_FUMES` sequences are asked for at once. A sequence leaves in the first frame that no renderer asks for it. Its ranges go back to the pool, and its asset is unloaded.
+- **Sequences.** The renderers of one fume share one sequence. Each sequence holds the fume's asset loaded, and its streams' frames. At most `MAX_FUMES` sequences are asked for at once. A sequence leaves in the first frame that no renderer asks for it. Its frames leave the pool, its reads end, and its asset is unloaded.
 - **What leaves goes first.** `begin_fumes` first finds the slots and sequences that the renderers keep, and lets the others go, before a new renderer takes a slot or a new sequence takes ranges. So a renderer or a fume that comes in the frame that another goes can take what that one gave back.
 - **A blob that does not load** is tried again after `RESIDENT_RETRY_FRAMES` (60) frames, as an asset that cannot be made resident is.
 
@@ -59,28 +59,75 @@ A slot's clock gives a time in the sequence: the renderer's `time` plus the time
 - **No blend between frames.** A slot shows one frame. A game at 60 frames a second shows each frame of a sequence at 30 frames a second twice.
 - **A time** below 0, or that is not a number, is 0.
 
-## The pool
+## The pool and the stream
 
-One buffer, `FUME_POOL_BYTES` (256 MiB), holds the frames of the sequences that the renderers ask for. It is made when the first sequence takes a place in it. It does not count toward `Quality.residency_budget`, as the other pools' pages do not.
+One buffer holds the frames that the renderers show and the frames that they show next. Its size is the quality's `fume_pool`, 256 MiB at High (see [Levels](#levels)). It is made when a frame first needs a range of it. It does not count toward `Quality.residency_budget`, as the other pools' pages do not. The frames stream into it, as [mesh pages](assets.md#mesh-pages) and [virtual texture pages](assets.md#virtual-textures) do.
 
-- **Places.** When a sequence starts, each frame of its first mip that has density takes a range of the pool for its decompressed block: its groups, its bricks, their ranges and its occlusion. The ranges are in units of `FUME_POOL_ALIGN` (16 bytes), by first fit. A frame without density takes none. The sequence takes a range for every frame, or for none.
-- **A sequence that is refused** draws nothing, and it is logged once. A new version of its blob always tries it again. Its reason decides what else does:
+- **What stays resident.** The asset runtime holds a fume's head alone: its header and its frames' table (see [Content: The blob](../content/kinds/fumes.md#the-blob)). Each frame's block stays in the blob's file until a renderer asks for it.
+- **Streams.** A sequence streams one version of its blob at one copy: the frames at full resolution, or the copy at half the resolution, which Low and Medium take where the asset has one. A stream keeps what its frames need of the head, so they draw after the asset's data changes.
+- **A frame's state** is one union, `Fume_Frame_State`, with one writer, `change_fume_frame`:
 
-  | Reason | Tried again |
+  | State | What it is |
   |---|---|
-  | Its frames do not fit the pool's free ranges. | When another sequence gives back its ranges. |
-  | Its blob is not a fume's, a frame is larger than `MAX_FUME_FRAME_BYTES` (8 MiB) decompressed, or a frame is not the one that its table names (see the copy, below). | Only with a new version. |
-  | The pool could not be made. | After `RESIDENT_RETRY_FRAMES`, or once the pool is made for another sequence. |
-- **The copy.** The frame's own view has a `fume copy` pass. It copies the frames that wait for the pool, in the order of the sequences and their frames, up to `FUME_COPY_BYTES` (4 MiB) of decompressed bytes in a frame, and as many as the upload ring has room for. A larger frame copies alone. So a long sequence takes several frames to be whole. The ring is 16 MiB a frame on D3D12, and the rest of the frame shares it, so a sequence with a frame of more than `MAX_FUME_FRAME_BYTES` is refused when it is placed, rather than wait for room that never comes.
-  - Each frame decompresses on the job threads into the upload ring.
-  - Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`).
-  - A frame that fails the checks refuses its sequence, which is logged once.
-- **Commits.** A frame is resident only once the frame that copies it executes (`on_executed`). A frame that does not execute leaves its frames to copy again. A renderer draws the frame that its clock is at from the frame after its copy, in every view.
-- **Ranges are used again at once.** A range that a sequence gives back can take another frame in the next frame's copy. That is safe on either queue, so the [shadow march](#the-shadow-march) reads the pool on the compute queue: a frame's work starts after the previous frame's work on both queues ends (see [GPU: Barriers](../gpu/command-buffers.md#barriers)), and in a frame, the graph orders the copy and the passes that read the pool by their uses.
-- **Hot reload.** A new version of a fume's blob gives back the old version's ranges and places the new one. Its frames copy again, and its renderers start again.
-- **Stats.** The Resource Monitor shows the frames that are resident, and the bytes that the sequences' ranges take of the pool, once the pool is made (`fume_stats`).
+  | Absent (nil) | Not resident, and not on its way. |
+  | `Frame_Reading` | The host reads its block from the blob's file. |
+  | `Frame_Copying` | The frame copies it into its range. It holds the read, so the block stays for another copy. |
+  | `Frame_Resident` | In its range, with the last frame that a renderer drew it in. A frame without density is resident in no range from the stream's start. |
 
-Each sequence is whole in the pool in this phase. Streaming frames into a pool whose size the quality chooses is a later phase.
+  `change_fume_frame` keeps the pool's free ranges and the count of open reads with the state, and refuses an event that the state does not take.
+
+### Asking
+
+- **What a renderer asks for.** Each renderer that is not hidden asks for the frame that its clock shows, and for the `FUME_AHEAD` (4) frames after it by its clock. A loop takes them from its start again, and a hold or a clear does not take them past its last frame. A paused renderer asks for its frame alone.
+- **The most wanted first.** Every renderer's shown frame comes before any frame ahead, and nearer frames ahead before farther ones (`stream_fume_frames`).
+- **Reads.** A frame that is asked for and absent begins a read of its block from the blob's file (`file_read_begin`), at most `FUME_READS` (16) open at once. A read begins only while the file has the time that the stream's head was read at: a blob that the cooker wrote over it is the next version's. A read that nothing asks for in `FUME_FORGET_FRAMES` (30) frames ends.
+- **A blob in memory.** Where the asset's data holds the whole blob, as from an older bundle, or on a platform without ranged reads, a frame copies from the data with no read.
+
+### The copy
+
+The frame's own view has a `fume stream` pass, among its first. It copies the asked frames whose blocks are at hand, the most wanted first, up to `FUME_COPY_BYTES` (4 MiB) of decompressed bytes in a frame, and as many as the upload ring has room for. A larger frame copies alone.
+
+- It is a graph pass, not a stream on the copy queue: the march and the shadow march read the pool's other ranges in the same frame, and the graph orders them by their uses.
+- Each frame decompresses on the job threads into the upload ring. Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`). A frame that fails refuses its sequence, which is logged once.
+- The ring is 16 MiB a frame on D3D12, and the rest of the frame shares it. So a sequence with a frame of more than `MAX_FUME_FRAME_BYTES` (8 MiB) is refused when its stream begins, rather than wait for room that never comes.
+- **Commits.** A frame is resident only once the frame that copies it executes (`on_executed`). A frame that does not execute leaves its frames copying, and the next frame sends them back to their reads, with their blocks, to copy again.
+
+### Late frames
+
+A renderer whose frame is not resident draws the nearest earlier frame that is, in the order that the sequence plays, so a loop looks back past its first frame to its last (`fume_frame_drawn`). With none, it draws the old stream's frame at the same time, by the same rule (see [A new blob or copy](#a-new-blob-or-copy)), and with none there, nothing. Nothing waits for a stream. Such a renderer is late, and the stats count it.
+
+### Eviction
+
+A frame that needs a range takes a free one, by first fit, in units of `FUME_POOL_ALIGN` (16 bytes). When none fits, resident frames leave, in this order, until one does (`fume_victims`):
+
+1. The frames that no renderer asks for, the one drawn longest ago first.
+2. The frames that renderers ask for farther ahead than the frame that needs the range, the farthest first.
+
+A frame that a renderer draws this frame never leaves, so nothing that a view reads in the frame leaves. Neither does a frame asked for as near as the one that needs the range. A loop that fits in the pool stays whole: each of its frames was drawn within the last turn, and nothing else needs its ranges.
+
+- **Ranges are used again at once.** A range that a frame gives back can take another frame in the same frame's copy. That is safe on either queue, so the [shadow march](#the-shadow-march) reads the pool on the compute queue: a frame's work starts after the previous frame's work on both queues ends (see [GPU: Barriers](../gpu/command-buffers.md#barriers)), and the frame that leaves is not drawn in this frame.
+- **Eviction is not a commit.** Which frames leave is a decision, made when the copy is planned, as a mesh page's slot is taken. So a frame that fails leaves no frame resident whose copy did not run, but the frames that its plan evicted stay absent, and stream again when they are asked for.
+
+### A new blob or copy
+
+A new version of a fume's blob, or a level that takes the other copy, begins a new stream beside the old one (`begin_fume_stream`):
+
+- The old stream's frames that are not resident leave. Its resident frames stay, and draw for the renderers whose frame the new stream does not have yet.
+- The old stream leaves in the first frame in which no renderer of the sequence draws from it. A stream older than that leaves at once.
+- A new version starts its renderers' clocks again, as before (see [Time](#time)). A new copy does not.
+
+### The pool's size
+
+The pool's size is the quality's `fume_pool`, from `MIN_FUME_POOL` (16) to `MAX_FUME_POOL` (2,048) MiB, and at most a quarter of the device's video memory, as the mesh and texture pools are (see [Quality](quality.md#levels)). A new size makes the pool again: every frame in it leaves, the old buffer goes once the GPU is done with it, and every frame streams in again. A pool that cannot be made is logged once, and is tried again after `RESIDENT_RETRY_FRAMES` (60).
+
+### Stats and render out
+
+- **Stats.** The Resource Monitor shows the frames that are resident, the bytes that their ranges take of the pool, the frames that the renderers asked for in the last frame and that are not resident, the renderers that drew an earlier frame or none, and the bytes a second that streamed in, once the pool is made (`fume_stats`).
+- **Render out.** A render out waits while any renderer is late, as it waits for mesh pages and texture pages, so each run gives the same frames (see [Cutscene editor: What a run does](../editor/cutscene-editor.md#what-a-run-does)).
+
+### How much it streams
+
+<!-- MEASUREMENTS -->
 
 ## Records and tiles
 
@@ -89,7 +136,7 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
 - **Culling.** A renderer is drawn when its sequence's box, which holds every frame, is in the view. A box that is wholly behind the near plane, outside a side of the view, or beyond an orthographic view's far plane, is not.
 - **The nearest first.** The renderers are ordered by their distance from the camera to the nearest point of the sequence's box, 0 inside it. At most `MAX_FRAME_FUMES` (64) draw in a view. More are left out, which is logged once.
 - **`Fume_Record`** (144 bytes) is relative to the view's camera:
-  - `to_grid`: the world, relative to the camera, to the shown frame's grid, in voxels from its corner lattice point, as three rows;
+  - `to_grid`: the world, relative to the camera, to the shown frame's grid, in voxels of its copy from its corner lattice point, as three rows;
   - the frame's box in its grid;
   - where its groups, bricks, ranges and occlusion are in the pool, in bytes;
   - its groups on each axis;
@@ -150,10 +197,10 @@ A wave marches up to `FUME_WAVE_VOLUMES` (4) volumes, through the segments of it
 
 **The steps.**
 
-- **A segment's base step** is the smallest voxel of its volumes, in meters of the world, times `FUME_PARAMS.step` (1).
-- **The ratio.** When the segments, in their base steps, would take more than `FUME_PARAMS.steps` (128), every step grows by the same ratio, as the clouds' march does (`fume_step_ratio`). Each segment rounds its count of steps up, so the ratio leaves one step for each segment, and the segments take at most `steps` together.
+- **A segment's base step** is the smallest voxel of its volumes' copies, in meters of the world, times the level's `step` (1 at High).
+- **The ratio.** When the segments, in their base steps, would take more than the level's `steps` (128 at High), every step grows by the same ratio, as the clouds' march does (`fume_step_ratio`). Each segment rounds its count of steps up, so the ratio leaves one step for each segment, and the segments take at most `steps` together.
 - **Whole steps.** A segment of length `L` takes `n = ceil(L / (base × ratio))` steps of `L / n` (`fume_segment_steps`). So its steps cover it exactly, and no step reaches into the next segment, where the volumes differ.
-- `step` and `steps` are High's numbers from #720. They are the only level until the quality chooses one.
+- `step` and `steps` are the view's level's (see [Levels](#levels)).
 
 **The look.** Where volumes overlap, a sample's extinction is the sum of theirs. Its albedo, its anisotropy and its baked occlusion are the volumes' means, weighted by each one's extinction at the sample (`Fume_Look`). So the look does not jump where one volume's density goes to 0, also at its box's face.
 
@@ -315,7 +362,7 @@ The ambient light at a sample is dimmed by the frame's baked occlusion: the mean
 - **`Each_Step`** reads `transmittance_at` at each step's depth, and multiplies the step's weight by it.
 - **`Each_Span`** reads it once for each span, at the span's mean depth, and multiplies the span's light and coverage by it when the span ends.
 
-The talk measured about 20% more for each sample when it read the other surfaces at every step. The two agree where the transmittance does not change along a span, as where no surface is near it. They differ where glass is inside the smoke. The levels choose between them in #720: Low and Medium take each span, and High and Ultra each step. Until then, the march takes High's, each step. The measurements are in [Cost](#cost).
+The talk measured about 20% more for each sample when it read the other surfaces at every step. The two agree where the transmittance does not change along a span, as where no surface is near it. They differ where glass is inside the smoke. Every level takes each step: each span measured no faster here, and differs by up to 7 of 255 through glass. The issue gave Low and Medium each span. The measurements are in [Cost](#cost).
 
 ### The shared light
 
@@ -336,7 +383,7 @@ The talk's GPU capture showed that most of a sample's cost is its light, not its
 - **The deepest rate.** A wave drops at most to the deepest rate whose blocks it holds whole (see [The table of lanes](#the-table-of-lanes)).
 - **The reference** is the same shader with a first rate of full and thresholds of 0, which never drops. Where a wave's rate stays full, the reference and the shared march draw the same pixels.
 
-**The levels.** Until #720 adds the levels, the march takes High's values (`FUME_PARAMS`). These are the issue's starting values. The talk gives no thresholds. Low starts at half rate, which the talk names as a way to scale down.
+**The levels.** Each view's level gives its rates (`FUME_PARAMS`, see [Levels](#levels)). These are the issue's starting values, which the measurements kept (see [The shared light's cost](#the-shared-lights-cost)). The talk gives no thresholds. Low starts at half rate, which the talk names as a way to scale down.
 
 | Level | First rate | Half under | Quarter under |
 |---|---|---|---|
@@ -408,6 +455,11 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 - `a_traced_frame_marches_fumes_with_rays_in_every_view` checks that in each view, the march reads the ray scene where the quality traces shadows and the traced pipeline is ready, and not without one, without traced shadows, or in the overdraw view. `the_probes_update_on_the_compute_queue_and_pass_validation` checks that the ambient pass reads the probes on the compute queue, for a pass after it to read.
 - `the_blend_follows_a_light_that_changes_evenly_with_depth` runs an Odin port of the blend (`fume_blend`) in rounds of 1, 3, 4 and 16 steps. The blend of a light that changes evenly with depth is exact between the first step's middle and the last's, and holds the ends' values outside them.
 - `a_frame_with_fumes_marches_them_in_every_view` also checks that under FSR, the upscalers' mask reads the march's light (see [Other views and modes](#other-views-and-modes)).
+- The stream's tests:
+  - `a_fume_frames_state_changes_only_as_change_fume_frame_allows` sends every event to every state of a frame: each state takes only its events, and every read that began ends and every range goes back.
+  - `a_renderer_asks_for_its_frame_and_the_frames_ahead_by_its_clock` and `a_late_renderer_draws_the_nearest_earlier_resident_frame` check `fume_frames_asked` and `fume_frame_drawn` for a loop, a hold, a clear and a paused renderer.
+  - `the_frames_that_nothing_asks_for_leave_a_full_pool_first_the_one_drawn_longest_ago_first` checks the order of [eviction](#eviction), and that a frame that a renderer draws never leaves.
+  - On the null backend, `a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer` checks the commit, a frame that fails, a new blob that streams beside the old one, the stats, and the refusals. `a_sequence_copies_over_frames_and_a_late_renderer_draws_the_nearest_earlier_frame` checks the copy's budget. `a_fume_streams_its_frames_from_its_file_and_a_new_copy_beside_the_old` holds the host's reads, and checks the frames asked for, the late renderer, and a level's new copy. `a_new_pool_budget_makes_the_pool_again_and_every_frame_streams_again` checks the pool's size.
 
 ### Cost
 
@@ -445,7 +497,7 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
   | Side, through glass | Low | 0.304 ms | 0.300 ms |
   | Side, through glass | High | 0.237 ms | 0.254 ms |
 
-  Each span is no faster: the difference is within the spread of the summaries, at most 7% either way, not the talk's 20%. A sample's light costs far more than the lookup, and `transmittance_at` answers at once where no surface is in front. In the side view, the two modes' images differ by at most 7 of 255. #720 chooses the mode of each level with these numbers.
+  Each span is no faster: the difference is within the spread of the summaries, at most 7% either way, not the talk's 20%. A sample's light costs far more than the lookup, and `transmittance_at` answers at once where no surface is in front. In the side view, the two modes' images differ by at most 7 of 255. So every level takes each step (see [Levels](#levels)).
 
 **The wave's volumes and lights.** These were measured at 1280 × 720 on an RTX 5090, with `editorctl timing` medians of 9 profile summaries.
 
@@ -524,7 +576,7 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
   - **The spread** is each pixel's standard deviation over the screenshots, in 8-bit codes of luma. The reference's is 0.24, 0.21 and 0.10. The rows add up to a fifth of a code of flicker where they share, and their steps between screenshots are below a code at p95, as the reference's are.
   - **The means** of the 40 differ from the reference's by a signed mean of at most 0.03 codes in any region, and by less than a code at p99. So the shared light differs from the reference only by noise that temporal AA averages.
 - **Under FSR** at a render scale of 50%, with `FUME_REACTIVE` at 1, the spread at p95 in the quarter waves was 0.31 for the reference, 0.36 for High's row and 0.42 for Low's. At 0.5, High's row's was 0.33. FSR's own jitter at half the size adds about a third of a code everywhere.
-- **The thresholds.** The flicker and the change in the mean grow with the savings, and stay below a code. So the levels' starting values stay, as the issue gave them. Low's row, which shares from the front of the smoke, flickers the most. #720 chooses each level's values from these.
+- **The thresholds.** The flicker and the change in the mean grow with the savings, and stay below a code. So the levels' starting values stay, as the issue gave them. Low's row, which shares from the front of the smoke, flickers the most. Each level takes its row (see [Levels](#levels)).
 
 ## The composite
 
@@ -590,7 +642,7 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
 - **Which lights.** A light has a view when it has light and its reach meets the sequence's box of a renderer that casts (`cast_shadows`).
   - A directional light reaches the casters within the shadows' distance (100 m) of the frame's views: the own view and the extra views.
   - Any other light reaches the casters that the sphere of its range meets.
-  - The directional lights come first, in their order. Then come the others, by the light that they bring to the view, their brightest channel over their squared distance, as `assign_shadows` ranks them. At most `views` (24) lights have a view.
+  - The directional lights come first, in their order. Then come the others, by the light that they bring to the view, their brightest channel over their squared distance, as `assign_shadows` ranks them. At most the level's `views` (24 at High) lights have a view.
   - Whether the light casts the meshes' shadows does not count. `noShadows` turns the views off too.
   - The talk's shadows are on for every light, and its overlap test leaves 10 to 20.
 - **Casters.** A view marches at most `FUME_SHADOW_CASTERS` (8) casters: the nearest to the light, and for a directional light the nearest to a view of the frame. A light that reaches more is logged once.
@@ -600,10 +652,10 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
 
 ### The atlas and its slots
 
-- **Two textures** of the renderer's own: the zeroth moment in `R16_Float`, and the four moments in `RGBA32_Float`. That is 18 bytes a texel: 18 MiB at High's `atlas` of 1024². The talk's are 16 bits a moment (see #723).
+- **Two textures** of the renderer's own: the zeroth moment in `R16_Float`, and the four moments in `RGBA32_Float`. That is 18 bytes a texel: 18 MiB at High's `atlas` of 1024², and 72 MiB at Ultra's of 2048². The talk's are 16 bits a moment (see #723).
   - They are made when a light first wants a view. They are not transients of the graph, since a view lasts over frames.
   - They rest in the storage layout that they are made in, as the cloud shadow map does.
-- **Slots.** A view takes a square slot, a power of two from `min_slot` (64) to `max_slot` (256), by how much of the screen its casters cover: the largest of their boxes' spheres, as a spot light's coverage is found (`atlas_light_coverage`). `atlas_place` packs the slots, as the shadow atlas's (see [Slots](lighting-and-shadows.md#slots)).
+- **Slots.** A view takes a square slot, a power of two from the level's `min_slot` (64 at High) to its `max_slot` (256), by how much of the screen its casters cover: the largest of their boxes' spheres, as a spot light's coverage is found (`atlas_light_coverage`). `atlas_place` packs the slots, as the shadow atlas's (see [Slots](lighting-and-shadows.md#slots)).
 - **A texel's middle is on the slot's edge.** Texel i of a slot of n texels is at i / (n − 1) of the view, and the record's rect starts at the first texel's middle. So a bilinear tap never reads another slot, and the octahedral map's edges, which fold onto themselves, hold the same on both sides.
 - **A slot's state** is one union, `Fume_View_Slot`, with one writer, `commit_fume_shadows`:
   - free;
@@ -616,7 +668,7 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
 ### Updates
 
 - **Each frame,** the own view plans the views (`fume_shadow_plan`, in `begin_fume_shadows`), after `begin_fumes` and before the lights are uploaded. A view is due when its texels do not hold its key: it is pending, its slot moved, or its key is not the plan's.
-- **The budget.** At most `updates` (12) of the due views march in a frame:
+- **The budget.** At most the level's `updates` (12 at High) of the due views march in a frame:
   1. First the views without valid texels, in their order. A view whose slot moved has none, since another view can march over its old texels.
   2. Then the ready views, by their weight, 1 over their place in the order plus 1, times the frames since they marched. So the most important march most often, and the least important march too.
 - **A due view that does not march** keeps its old record and its old texels, and its light reads them. So its shadow is a few frames old, and in the right place for what it shows. A view without valid texels that does not march stays pending, and its light is not flagged.
@@ -639,12 +691,12 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
 ### The shadow march
 
 - **`fume_shadow_march.hlsl`** is the `fume shadows` pass. It has a dispatch for each view that marches, and a thread for each texel of its slot. A texel's ray goes from the light, or from a directional view's near side, through each caster of the view in turn.
-- **Steps** are `step` (2) voxels of the copy that the march reads, which is the first mip in this phase. They grow past `steps` (128) through a caster, as the march's steps do. Each step samples its middle, and no noise moves it from frame to frame, so a still shadow is still. The talk found that these maps take a low resolution and large steps, since the shadows are soft already.
+- **Steps** are `step` (2) voxels of the copy that each caster draws: the copy at half the resolution at Low and Medium. They grow past `steps` (128) through a caster, as the march's steps do. Each step samples its middle, and no noise moves it from frame to frame, so a still shadow is still. The talk found that these maps take a low resolution and large steps, since the shadows are soft already.
 - **Each step** adds its optical depth to the zeroth moment, and that depth times `(z, z², z³, z⁴)` to the others, with z from −1 at the view's near end to 1 at its far end.
 - **Overlap needs no segments.** Moments add, so the march takes each caster's box in turn.
 - **What it stores.** The lookup divides the four moments by the zeroth. A half float holds 11 bits, so a zeroth moment that the store rounds would put an error of about 5·10⁻⁴ into every moment. That is a thousand times the bias that keeps the solve stable. So the march rounds the zeroth itself, to a value that a half float holds exactly, and scales the four moments by the same ratio (`fume_shadow_store` in Odin). The division then gives back the moments that the march summed, also after the bilinear filter.
 - **The pass** is on the compute queue, in the own view only. `add_fume_shadow_passes` adds it after `add_ray_scene_passes` and before the prepass. The views need only the volumes and the lights, so they run beside the prepass. Each view's casters' records are `Fume_Record`s relative to the own view's camera, as the view's own record is.
-- **The pool.** The march reads the pool on the compute queue, and the ranges that a sequence gives back are still used again at once (see [The pool](#the-pool)).
+- **The pool.** The march reads the pool on the compute queue, and the ranges that frames give back are still used again at once (see [Eviction](#eviction)).
 - **Missing pipeline.** Without the shadow march's pipeline, no light has a view.
 
 ### The lookup
@@ -694,7 +746,7 @@ The sun, the Lamp, the spinner's lamp and the Spot each have a view of the puff.
   - `a_view_whose_slot_moves_waits_as_pending_when_the_budget_leaves_it_out`;
   - `every_view_marches_within_a_wait_that_its_place_bounds`, which gives the table in [Updates](#updates);
   - `two_lights_of_one_entity_keep_a_view_each`.
-- `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas and no pass reads it before the march. A fume that does not cast makes no atlas. A frame that fails leaves every slot as it was, the next marches the light that moved, and a renderer that stops casting leaves no views.
+- `a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view`, on the null backend, checks that a sun and a point light beside a fume are flagged in the own view and in an extra view, that only the own view marches, on the compute queue, and that the world pass reads the atlas and no pass reads it before the march. A fume that does not cast makes no atlas. A frame that fails leaves every slot as it was, the next marches the light that moved, a level with another atlas size makes the atlas again and marches every view again, and a renderer that stops casting leaves no views.
 - `a_sun_view_keeps_its_texels_as_the_camera_moves_between_its_casters` checks that the sun's view of two fumes does not march again when the camera moves from nearer one to nearer the other.
 
 ### The shadows' cost
@@ -735,12 +787,31 @@ The setup is the march's (see [Cost](#cost)): the glass scene from its Camera, a
 
 ## Views
 
-Every [view](frame.md#views) of a frame draws the fumes, and the slots step once. The frame's own view steps them in `begin_fumes`, asks for their sequences, copies the frames into the pool, and finds the renderers that the frame shows. The other views run `begin_fumes_draw` instead: they cull, order and bin those renderers for their own camera. They step no clock, ask for no sequence and copy nothing. Each view marches its own records with its own camera. The own view also plans and marches the lights' [shadow views](#shadows), and every view writes their records relative to its own camera.
+Every [view](frame.md#views) of a frame draws the fumes, and the slots step once. The frame's own view steps them in `begin_fumes`, asks for their sequences and their frames, streams the frames into the pool, and finds the renderers that the frame shows. The other views run `begin_fumes_draw` instead: they cull, order and bin those renderers for their own camera. They step no clock, ask for no sequence and copy nothing. Each view marches its own records with its own camera. The own view also plans and marches the lights' [shadow views](#shadows), and every view writes their records relative to its own camera.
+
+## Levels
+
+The look is the asset's and the component's, the same at every level. The quality chooses the cost with two fields of `render.Quality`: `fumes`, a level, and `fume_pool`, a budget in MiB (see [Quality](quality.md#levels)). There is no `Off`: a scene without a `Fume_Renderer` adds no passes.
+
+| Level | Copy | Step, voxels | Most steps | Light: first rate, half under, quarter under | Other surfaces | Atlas, slots | Views, updates a frame | Pool |
+|---|---|--:|--:|---|---|---|---|--:|
+| Low | Half | 1.5 | 64 | Half, –, 0.5 | Each step | 512², 64 to 128 | 8, 4 | 64 MiB |
+| Medium | Half | 1 | 96 | Full, 0.6, 0.3 | Each step | 1024², 64 to 256 | 16, 8 | 128 MiB |
+| High | Full | 1 | 128 | Full, 0.5, 0.2 | Each step | 1024², 64 to 256 | 24, 12 | 256 MiB |
+| Ultra | Full | 0.75 | 192 | Full, 0.35, 0.12 | Each step | 2048², 128 to 512 | 32, 16 | 512 MiB |
+
+- **Where they are.** `FUME_PARAMS` in `fumes.odin` holds the copy and the march's values, and `FUME_SHADOW_PARAMS` in `fume_shadows.odin` the shadows'. `FUME_POOLS` in `quality.odin` holds the pools. The march's values reach the shader as constants of its push, so a level costs no pipeline.
+- **The copy.** Low and Medium stream the copy at half the resolution where the asset has one, and full resolution otherwise. The step is in voxels of the copy that a renderer draws, so Low's 1.5 is 3 voxels of the full copy.
+- **The other surfaces.** Every level reads them at each step. The issue gave Low and Medium each span, but each span measured no faster, and it differs by up to 7 of 255 where glass is inside the smoke (see [The other surfaces](#the-other-surfaces)).
+- **The shadows.** The shadow march takes `step` (2) and `steps` (128) at every level, in voxels of the copy that each caster draws.
+- **Which view's level.** Each view marches at its own level. What the views share takes the frame's own view's level: the copy that streams, and the shadows' atlas, slots, views and updates, which `Fume_Shadows.params` keeps, so every view writes its records for the atlas as it was made.
+- **A new level, while the game runs,** takes effect in the next frame. A new atlas size makes the atlas again: its textures go once the GPU is done with them, and every slot is free, with no wait for a commit, since no frame's work makes it (`follow_fume_shadow_level`). A new copy streams beside the old one (see [A new blob or copy](#a-new-blob-or-copy)). A new pool makes the pool again (see [The pool's size](#the-pools-size)).
+- **No traced slots.** The issue's column of traced slots went with #719, whose rays at each lit sample have no slots (see [The traced lights](#the-traced-lights)).
+- **These numbers are where to start.** The shared light's thresholds come from [its measurements](#the-shared-lights-cost). The others are the issue's, and none of them is measured but the copy (see [How much it streams](#how-much-it-streams)).
 
 ## Limits
 
 - **Old shadows.** A light's shadow view of the volumes can be a few frames old when the budget leaves it for later (see [Updates](#updates)).
-- **The shadows march the first mip,** at 2 of its voxels a step, until the copy at half the resolution is resident (#720).
 - **An area light's shadow** of the volumes is that of its middle, as the fog sees the light.
 - **The sun has one view** for every volume within the shadows' distance, so volumes far apart share its texels (#727).
 - **Mirrors see no fume shadow.** A reflection probe's capture copies the lights without their shadow views.
@@ -764,7 +835,7 @@ Every [view](frame.md#views) of a frame draws the fumes, and the slots step once
 - **Always behind some surfaces.** Sorted and additive surfaces are always in front of a volume.
 - **Over the view model.** A volume in front of a view model draws over it, unlike glass. With a nearer `view_model_near`, so does a volume a little behind it (see [Other views and modes](#other-views-and-modes)).
 - **No IDs.** The editor cannot pick a volume in the viewport (#721).
-- **The first mip only.** The copy at half the resolution stays in the blob.
-- **Whole sequences.** A sequence takes a place for each of its frames, so the pool holds every frame of every sequence that is asked for.
 - **Frames of at most 8 MiB**, decompressed. A frame of a 256³ grid with 15% of its bricks occupied is about 2.5 MiB.
-- **A recook** shows nothing for the frame that copies the new version.
+- **Late frames.** A renderer whose frame is not resident yet draws an earlier one, or nothing (see [Late frames](#late-frames)). A sequence that plays faster than its frames stream steps unevenly.
+- **The renderers' order.** The frames are wanted by how far ahead they are, and then in the renderers' order in the world, not by their distance from the camera. So in a full pool, a far renderer's frame can come in before a near one's.
+- **Four frames ahead.** A renderer asks for `FUME_AHEAD` (4) frames ahead of its clock. A renderer that jumps, as a cutscene that scrubs a paused renderer, asks for frames that are not resident yet, and is late until they are.

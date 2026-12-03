@@ -137,8 +137,9 @@ A `Fume_Blob` (`lib/engine/asset/format/fume.odin`) holds:
   - its grid: the lattice point at its corner (`origin`), which is a whole number of groups, and its groups on each axis (`extent`);
   - its own tight box in meters, where its density can be above 0, which the march tests rays against;
   - the offsets of its parts in the decompressed block.
-- **The frames' blocks.** Each frame of each mip is one LZ4 block, so the runtime can read one frame without the others, as it reads a mesh page. A frame without density has no groups, no bricks and no block.
 - **The source path.**
+- **`head_size` and `file_size`.** The head is everything before the frames' blocks: the header, the table and the source path. The asset runtime loads the head alone, and the renderer reads each frame's block from the file when a renderer asks for it (see [Rendering: The pool and the stream](../../rendering/fumes.md#the-pool-and-the-stream)). A bundle stores a fume as it is, so a frame is the same range of the bundle.
+- **The frames' blocks,** after the head. Each frame of each mip is one LZ4 block, so the runtime reads one frame without the others, as it reads a mesh page. A frame without density has no groups, no bricks and no block.
 
 Lattice point `n` of mip `k` is at `n × voxel × 2^k` in the fume's space. A frame's samples are at its lattice points, and a lookup between them is trilinear.
 
@@ -159,7 +160,7 @@ Decompressed, a frame's block is its groups, its bricks, their ranges and its oc
   - The cooker rounds the minimum down and the maximum up, so the range holds every sample, and gives each sample its nearest code. A sample of 0 in a brick decodes to 0.
 - **Occlusion.** One byte for each block of 8×8×8 bricks (2×2×4 groups), x fastest: the mean transmittance from the block to the outside of the frame's grid, at the fume's own extinction, from 0 to 255 (see [The cook](#the-cook)). The march blends it between the blocks' middles, then raises the blend to the power of the component's `density` (see [Rendering: The baked occlusion](../../rendering/fumes.md#the-baked-occlusion)).
 
-`fume_view` checks the header, the counts, and that each frame's block is inside the blob with the sizes and offsets that its counts give. After LZ4, `fume_frame_parts` checks that each group's `first` counts the bricks before it, and that they add up to the frame's bricks. `fume_brick_at` and `fume_sample` read a brick as the march does.
+`fume_view` checks the header, the counts, and that each frame's block is past the head and inside the blob's `file_size`, with the sizes and offsets that its counts give. It checks a head alone as it checks the whole blob. After LZ4, `fume_frame_parts` checks that each group's `first` counts the bricks before it, and that they add up to the frame's bricks. `fume_brick_at` and `fume_sample` read a brick as the march does.
 
 ## The cook
 

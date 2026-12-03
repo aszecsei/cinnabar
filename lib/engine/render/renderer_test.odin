@@ -2792,9 +2792,9 @@ fume_sequence_count :: proc(r: ^Renderer) -> (count: int) {
 }
 
 // Two renderers of one fume share one sequence, whose frame the first frame copies into the pool and every view of the
-// next frame draws. A new version of the blob places it again. When the last renderer goes, so do the sequence's ranges
-// and its asset. A frame whose block is not the one that its table names, or that is larger than a frame may be,
-// refuses its sequence, which is logged once.
+// next frame draws. A new version of the blob streams beside the old one, which draws until the new one's frame is
+// resident. When the last renderer goes, so do the sequence's frames and its asset. A frame whose block is not the one
+// that its table names, or that is larger than a frame may be, refuses its sequence, which is logged once.
 @(test)
 a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: proc(
 	t: ^testing.T,
@@ -2813,10 +2813,11 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 		15 = 0x01,
 	}
 	size, blob := write_test_fume(t, rig, guid, .Whole)
+	pool := u64(r.quality.fume_pool) * mem.Megabyte
 	stats := Fume_Stats {
 		frames   = 1,
 		bytes    = u64(size + 15) / 16 * 16,
-		capacity = FUME_POOL_BYTES,
+		capacity = pool,
 	}
 	renderers: [2]ecs.Entity
 	for &e, i in renderers {
@@ -2872,33 +2873,42 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 	}
 
 	// A frame that does not execute leaves the frame to copy again; one that does makes it resident, and it draws from
-	// the next.
+	// the next. Until then, both renderers are late.
 	draw_log.fail_next = true
 	testing.expect(t, !draw_frame(r, rig.w, desc))
 	testing.expect_value(
 		t,
 		fume_stats(r),
-		Fume_Stats{bytes = stats.bytes, capacity = FUME_POOL_BYTES},
+		Fume_Stats{bytes = stats.bytes, capacity = pool, wanted = 1, late = 2},
 	)
 	forget_problems(rig)
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, fume_sequence_count(r), 1)
 	testing.expect_value(t, fume_slot_count(r), 2)
-	testing.expect_value(t, fume_stats(r), stats)
-	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
+	// Every byte that a frame copies counts toward streamed, which a rate is taken from.
+	stats.streamed = u64(size)
+	copied := stats
+	copied.late, copied.copied = 2, u64(size)
+	testing.expect_value(t, fume_stats(r), copied)
+	testing.expect(t, record_a.passes["fume stream"] == 1 && record_a.fumes == 0)
 	testing.expect(t, draw_frame(r, rig.w, desc))
-	testing.expect(t, record_a.passes["fume copy"] == 0 && record_b.passes["fume copy"] == 0)
+	testing.expect(t, record_a.passes["fume stream"] == 0 && record_b.passes["fume stream"] == 0)
 	testing.expect_value(t, record_a.fumes, 2)
 	testing.expect_value(t, record_b.fumes, 2)
+	testing.expect_value(t, fume_stats(r), stats)
 
-	// A new version of the blob, as a recook gives, places the sequence again: the old version's range goes back, and
-	// the frame copies again and draws from the frame after.
+	// A new version of the blob, as a recook gives, streams beside the old one: the old version's frame draws while the
+	// new one's copies, late, and leaves in the frame that the new one draws.
 	testing.expect(t, asset.set_live(&rig.assets, guid, blob))
 	testing.expect(t, draw_frame(r, rig.w, desc))
-	testing.expect(t, record_a.passes["fume copy"] == 1 && record_a.fumes == 0)
-	testing.expect_value(t, fume_stats(r), stats)
+	testing.expect(t, record_a.passes["fume stream"] == 1 && record_a.fumes == 2)
+	stats.streamed = 2 * u64(size)
+	both := copied
+	both.frames, both.bytes, both.streamed = 2, 2 * stats.bytes, stats.streamed
+	testing.expect_value(t, fume_stats(r), both)
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, record_a.fumes, 2)
+	testing.expect_value(t, fume_stats(r), stats)
 
 	// With one renderer gone, the other keeps the sequence; with both, it goes.
 	ecs.despawn(rig.w, renderers[0])
@@ -2908,7 +2918,7 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 	ecs.despawn(rig.w, renderers[1])
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, fume_sequence_count(r), 0)
-	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = FUME_POOL_BYTES})
+	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = pool, streamed = stats.streamed})
 	_, loaded := asset.find(&rig.assets, guid)
 	testing.expect(t, !loaded, "the sequence kept its asset")
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
@@ -2940,7 +2950,7 @@ a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer :: p
 		testing.expect(t, draw_frame(r, rig.w, desc))
 		testing.expect_value(t, record_a.fumes, 0)
 	}
-	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = FUME_POOL_BYTES})
+	testing.expect_value(t, fume_stats(r), Fume_Stats{capacity = pool, streamed = stats.streamed})
 	other := ecs.spawn(rig.w)
 	ecs.add(rig.w, other, pose)
 	ecs.add(rig.w, other, Fume_Renderer{fume = guid})
@@ -3015,10 +3025,12 @@ a_fume_renderer_takes_the_slot_of_one_that_goes_in_the_same_frame :: proc(t: ^te
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
-// A sequence whose frames are more than a frame copies takes several frames to copy, and each of its frames draws once
-// it is resident, while the next still waits.
+// A sequence whose frames are more than a frame copies takes several frames to copy. A renderer whose frame still waits
+// is late, and draws the nearest earlier frame that is resident.
 @(test)
-a_sequence_copies_over_frames_and_each_frame_draws_once_resident :: proc(t: ^testing.T) {
+a_sequence_copies_over_frames_and_a_late_renderer_draws_the_nearest_earlier_frame :: proc(
+	t: ^testing.T,
+) {
 	sync.guard(&backend_lock)
 	rig := new(Rig)
 	defer free(rig)
@@ -3066,9 +3078,214 @@ a_sequence_copies_over_frames_and_each_frame_draws_once_resident :: proc(t: ^tes
 	testing.expect_value(t, record.fumes, 0)
 	frame(t, r, rig.w, desc)
 	testing.expect_value(t, fume_stats(r).frames, 2)
-	testing.expect_value(t, record.fumes, 1)
-	frame(t, r, rig.w, desc)
+	testing.expect_value(t, fume_stats(r).late, 1)
 	testing.expect_value(t, record.fumes, 2)
+	frame(t, r, rig.w, desc)
+	testing.expect_value(t, fume_stats(r).late, 0)
+	testing.expect_value(t, record.fumes, 2)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// write_streamed_test_fume writes a fume of count frames and two mips to the rig's cache, each frame the one of
+// write_test_fume. It gives the blob.
+@(private = "file")
+write_streamed_test_fume :: proc(
+	t: ^testing.T,
+	rig: ^Rig,
+	guid: format.Guid,
+	count: int,
+) -> []byte {
+	record := format.Fume_Frame {
+		brick_count = 2,
+		extent      = {1, 1, 1},
+		bounds_max  = {1, 1, 0.5},
+	}
+	l := format.fume_frame_layout(record.extent, record.brick_count)
+	record.size = u32(l.size)
+	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
+	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
+	block := make([]byte, l.size, context.temp_allocator)
+	group := format.Fume_Group{0b101, 0}
+	mem.copy(&block[l.groups], &group, size_of(group))
+	ranges := [2]format.Fume_Range{{0, 255}, {0, 128}}
+	mem.copy(&block[l.ranges], &ranges, size_of(ranges))
+	compressed := lz4.compress(block, make([]byte, lz4.bound(len(block)), context.temp_allocator))
+	testing.expect(t, compressed != nil)
+	record.checksum = hash.fnv32a(compressed)
+	frames := make([]format.Fume_Frame_Entry, 2 * count, context.temp_allocator)
+	for &frame in frames {
+		frame = {record, compressed}
+	}
+	blob := format.fume_write(
+		{
+			guid = guid,
+			key = 1,
+			frame_count = u32(count),
+			mip_count = 2,
+			rate = 30,
+			voxel = 0.0625,
+			density_max = 1,
+			extinction = 8,
+			albedo = 0.8,
+			bounds_min = record.bounds_min,
+			bounds_max = record.bounds_max,
+			frames = frames,
+			source_path = "game/fumes/streamed.fume",
+		},
+		context.temp_allocator,
+	)
+	buffer: [32]u8
+	testing.expect(
+		t,
+		os.write_entire_file(
+			fmt.tprintf("%s/%s.blob", rig.dir, format.guid_format(guid, &buffer)),
+			blob,
+		) ==
+		nil,
+	)
+	return blob
+}
+
+// fume_streaming is the sequence of a fume's streams, or nil.
+@(private = "file")
+fume_streaming :: proc(r: ^Renderer, guid: format.Guid) -> ^Sequence_Streaming {
+	for &entry in r.fumes.sequences {
+		seq := (&entry.?) or_continue
+		if seq.guid == guid {
+			streaming, _ := &seq.state.(Sequence_Streaming)
+			return streaming
+		}
+	}
+	return nil
+}
+
+// A fume whose asset holds its head alone reads each frame that a renderer asks for from the blob's file: its frame and
+// the FUME_AHEAD after it. The renderer draws nothing, late, until its frame is resident. A level that takes the other
+// copy streams it beside the first, whose frame draws, late, until the new copy's is resident, and then leaves.
+@(test)
+a_fume_streams_its_frames_from_its_file_and_a_new_copy_beside_the_old :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	fake: Page_Fake
+	context.user_ptr = &fake
+	r, platform := rig.r, &rig.platform
+	page_file_reads(platform)
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x06,
+	}
+	write_streamed_test_fume(t, rig, guid, 8)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {-0.5, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	record: View_Record
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		hooks = RECORD_HOOKS,
+	}
+	desc.hooks.data = &record
+	finish_reads :: proc(fake: ^Page_Fake) {
+		for &read in fake.reads {
+			if read.open && read.pending {
+				finish_read(&read)
+			}
+		}
+	}
+
+	// The clock stands at the first frame, which with the 4 after it is asked for and read.
+	fake.hold_reads = true
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fake.reads_begun, 1 + FUME_AHEAD)
+	testing.expect_value(t, r.fumes.open_reads, 1 + FUME_AHEAD)
+	stats := fume_stats(r)
+	testing.expect(t, stats.wanted == 1 + FUME_AHEAD && stats.late == 1 && record.fumes == 0)
+	finish_reads(&fake)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record.passes["fume stream"], 1)
+	testing.expect_value(t, fume_stats(r).frames, 1 + FUME_AHEAD)
+	testing.expect_value(t, r.fumes.open_reads, 0)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record.fumes == 1 && fume_stats(r).late == 0)
+	testing.expect_value(t, record.passes["fume stream"], 0)
+
+	// Low takes the copy at half the resolution, which streams beside the first.
+	low := r.quality
+	low.fumes = .Low
+	desc.quality = &low
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	streaming := fume_streaming(r, guid)
+	testing.expect(t, streaming != nil && streaming.current.mip == 1 && streaming.old != nil)
+	testing.expect(t, record.fumes == 1 && fume_stats(r).late == 1)
+	finish_reads(&fake)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record.fumes == 1 && fume_stats(r).late == 1)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record.fumes == 1 && fume_stats(r).late == 0)
+	testing.expect(t, streaming.old == nil, "the old copy stayed")
+	testing.expect_value(t, fume_stats(r).frames, 1 + FUME_AHEAD)
+
+	ecs.despawn(rig.w, e)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fake.reads_open, 0)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// A new budget of the pool makes it again at its size, and every frame streams into it again.
+@(test)
+a_new_pool_budget_makes_the_pool_again_and_every_frame_streams_again :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x09,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {-0.5, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, Fume_Renderer{fume = guid})
+	record: View_Record
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		hooks = RECORD_HOOKS,
+	}
+	desc.hooks.data = &record
+	for _ in 0 ..< 2 {
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect_value(t, record.fumes, 1)
+	testing.expect_value(t, fume_stats(r).capacity, u64(r.quality.fume_pool) * mem.Megabyte)
+	q := r.quality
+	q.fume_pool = 32
+	set_quality(r, q)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	stats := fume_stats(r)
+	testing.expect_value(t, stats.capacity, 32 * mem.Megabyte)
+	testing.expect(t, record.passes["fume stream"] == 1 && record.fumes == 0 && stats.late == 1)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record.fumes, 1)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 
@@ -3288,7 +3505,8 @@ a_traced_frame_marches_fumes_with_rays_in_every_view :: proc(t: ^testing.T) {
 // A fume that does not cast makes no atlas. Once it casts, a point light beside it and the sun get shadow views of it.
 // The own view marches them on the compute queue, and flags both lights, whose views its world pass reads. An extra
 // view flags them as the own view's commit left them, and marches nothing. A frame that fails leaves every view as it
-// was, and the next marches the light that moved. A renderer that stops casting leaves no views.
+// was, and the next marches the light that moved. A level with another atlas size makes the atlas again, and marches
+// every view again. A renderer that stops casting leaves no views.
 @(test)
 a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
@@ -3398,6 +3616,17 @@ a_light_that_reaches_a_fume_has_a_shadow_view_of_it_in_every_view :: proc(t: ^te
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
 	testing.expect_value(t, r.fumes.shadows.stats.marched, 1)
+
+	zeroth := r.fumes.shadows.zeroth
+	ultra := r.quality
+	ultra.fumes = .Ultra
+	desc.quality = &ultra
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, r.fumes.shadows.params.atlas, FUME_SHADOW_PARAMS[.Ultra].atlas)
+	testing.expect(t, r.fumes.shadows.zeroth != zeroth, "the atlas was not made again")
+	testing.expect_value(t, r.fumes.shadows.stats.marched, 2)
+	testing.expect(t, record_a.fume_lights == 2 && record_b.fume_lights == 2)
+	desc.quality = nil
 
 	ecs.get(rig.w, e, Fume_Renderer).cast_shadows = false
 	testing.expect(t, draw_frame(r, rig.w, desc))

@@ -1,5 +1,5 @@
 // What the fumes' passes share (see docs/rendering/fumes.md#the-march): a view's records and its tiles, which
-// lib/engine/render/fumes.odin writes, and a frame's density in the pool, which the fume copy pass decompressed there
+// lib/engine/render/fumes.odin writes, and a frame's density in the pool, which the fume stream pass decompressed there
 // (see docs/content/kinds/fumes.md#a-frames-data).
 #ifndef FUME_COMMON_HLSLI
 #define FUME_COMMON_HLSLI

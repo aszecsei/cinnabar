@@ -304,7 +304,10 @@ type RenderQuality = {
 	clouds: string,
 	virtual_shadow_cache: boolean,
 	atlas_shadow_cache: boolean,
+	depth_of_field: string,
 	denoiser: string,
+	fumes: string,
+	fume_pool: number,
 }
 
 -- What Render.set_quality changes: the fields that it gives. A preset sets every feature first.
@@ -332,7 +335,10 @@ type RenderQualityChange = {
 	clouds: string?,
 	virtual_shadow_cache: boolean?,
 	atlas_shadow_cache: boolean?,
+	depth_of_field: string?,
 	denoiser: string?,
+	fumes: string?,
+	fume_pool: number?,
 }
 
 -- A size of the Display bindings, which a game defines with project.define_display_bindings (see

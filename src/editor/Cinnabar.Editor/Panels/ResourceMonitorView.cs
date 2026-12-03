@@ -269,14 +269,18 @@ public sealed class ResourceMonitorView : Grid
         }
     }
 
-    // The pool of fume frames' rows, none before a fume renderer asks for a sequence (see docs/rendering/fumes.md#the-pool):
-    // the frames that are resident, and the bytes that the sequences' frames take of the pool.
+    // The pool of fume frames' rows, none before a frame takes a range of it (see docs/rendering/fumes.md#the-pool-and-the-stream):
+    // the frames that are resident, the bytes that they take of the pool, the frames that the renderers asked for and that
+    // are not resident, the renderers that drew an earlier frame or none, and the bytes a second that streamed into it.
     internal static IEnumerable<(string Name, string Value)> FumeRows(Link.Protocol.GameStats g)
     {
         if (g.FumePoolCapacity > 0)
         {
             yield return ("Fume frames resident", $"{g.FumeFrames:N0}");
             yield return ("Fume pool", $"{ResourceStats.Bytes(g.FumePoolBytes)} / {ResourceStats.Bytes(g.FumePoolCapacity)} ({g.FumePoolBytes * 100.0 / g.FumePoolCapacity:0}% full)");
+            yield return ("Fume frames wanted", $"{g.FumeFramesWanted:N0}");
+            yield return ("Fume renderers late", $"{g.FumeLate:N0}");
+            yield return ("Fume frames streamed", $"{ResourceStats.Bytes(g.FumeStreamedBytes)} / s");
         }
         // The shadow views (see docs/rendering/fumes.md#shadows): those whose light reads them and those that wait for their first
         // march, those that marched in the last frame, and how many frames old the oldest's texels are.

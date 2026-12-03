@@ -57,6 +57,8 @@ SCRIPT_QUALITY_FIELDS := [Quality_Key]cstring {
 	.Atlas_Shadow_Cache   = "atlas_shadow_cache",
 	.Depth_Of_Field       = "depth_of_field",
 	.Denoiser             = "denoiser",
+	.Fumes                = "fumes",
+	.Fume_Pool            = "fume_pool",
 }
 
 // script_quality is the Script_Quality of a renderer and a project settings file.
@@ -122,6 +124,8 @@ quality_binding :: proc(L: ^luau.State) -> c.int {
 			luau.pushnumber(L, f64(q.residency_idle))
 		case .Texture_Mip_Bias:
 			luau.pushnumber(L, f64(q.texture_mip_bias))
+		case .Fume_Pool:
+			luau.pushnumber(L, f64(q.fume_pool))
 		case:
 			luau.pushodinstring(L, value)
 		}

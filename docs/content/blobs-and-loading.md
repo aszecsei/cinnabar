@@ -55,7 +55,7 @@ The format package has its own enum of texture formats, because it imports nothi
   - `Bundle`, which a release build uses (see [Bundles](#bundles)).
 
   A game passes `asset.content_source(platform.content_dir)` to `asset.init`. This gives `Bundle` when the build defines `BUNDLES=true`, as `just release` does, and `Loose_Cache` in every other build.
-- **Loose cache:** one blob per asset, `<cache>/<guid>.blob`. The cache for the development configuration is `build/dev/content`, beside the host that reads it (see [Building and running](../overview/building-and-running.md#build-layout)). A release cook also writes a loose cache, `build/obj/release-cache`, and the package step packs it into bundles. The cooker overwrites a blob when its cache key changes. The runtime reads files through `file_read`, `file_read_range` and `file_modified` in `Platform_API`, and keeps blobs in memory from `asset_allocator`, the host's heap. **Of a mesh with pages it reads and keeps only the head** (`read_head`): it reads the start of each blob, and if that is a paged mesh, it reads `head_size` bytes and no more. The renderer reads each other page from the file when a view needs it, with `asset.blob_location` and `asset.modified`, the time of the file that the head came from.
+- **Loose cache:** one blob per asset, `<cache>/<guid>.blob`. The cache for the development configuration is `build/dev/content`, beside the host that reads it (see [Building and running](../overview/building-and-running.md#build-layout)). A release cook also writes a loose cache, `build/obj/release-cache`, and the package step packs it into bundles. The cooker overwrites a blob when its cache key changes. The runtime reads files through `file_read`, `file_read_range` and `file_modified` in `Platform_API`, and keeps blobs in memory from `asset_allocator`, the host's heap. **Of a mesh with pages, a virtual texture and a fume it reads and keeps only the head** (`read_head`): it reads the start of each blob, and if that is one of them, it reads `head_size` bytes and no more. The renderer reads each other page, or each frame of a fume, from the file when it needs it, with `asset.blob_location` and `asset.modified`, the time of the file that the head came from.
 - **Reading a blob's file:** some code reads a range of a blob itself, such as a sound's stream or a mesh's pages. It calls `asset.blob_location`, which gives three things:
   - The file.
   - The blob's offset in the file.
@@ -108,6 +108,8 @@ The header, the entries and the dependencies make the head, which the runtime re
 
 - A sound that streams. The mixer reads its data from the file as it plays.
 - A paged mesh. The renderer reads its pages from the file, and they are LZ4 blocks already.
+- A virtual texture, whose pages the renderer reads from the file in the same way.
+- A fume. The renderer reads its frames from the file, and they are LZ4 blocks already (see [Fumes](kinds/fumes.md#the-blob)).
 - A blob that LZ4 does not make smaller.
 
 The runtime reads an uncompressed blob from the bundle at its offset, as it reads a loose blob from offset 0 of its own file.

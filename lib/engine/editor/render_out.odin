@@ -858,8 +858,9 @@ render_has_room :: proc(e: ^Editor, run: ^Render_Run) -> bool {
 }
 
 // settled is whether the last draw found nothing that a later draw would show otherwise: no pipeline compiling, no
-// asset streaming, no texture at a coarser mip than it wants, no page of a mesh or a virtual texture waiting, no blob
-// that the cooker wrote and the game has not seen, and no scene loading.
+// asset streaming, no texture at a coarser mip than it wants, no page of a mesh or a virtual texture waiting, no fume
+// renderer that draws another frame than its clock's, no blob that the cooker wrote and the game has not seen, and no
+// scene loading.
 @(private = "file")
 settled :: proc(e: ^Editor, run: ^Render_Run) -> bool {
 	r := e.renderer
@@ -867,7 +868,8 @@ settled :: proc(e: ^Editor, run: ^Render_Run) -> bool {
 		return false
 	}
 	if render.mesh_stream_stats(&r.residency).pending_requests > 0 ||
-	   render.texture_stream_stats(&r.residency).pending_pages > 0 {
+	   render.texture_stream_stats(&r.residency).pending_pages > 0 ||
+	   render.fume_stats(r).late > 0 {
 		return false
 	}
 	if !asset.current(e.assets) {

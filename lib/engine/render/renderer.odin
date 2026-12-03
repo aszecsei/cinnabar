@@ -370,6 +370,9 @@ Frame :: struct {
 	lod_error:                f32,
 	// The directional lights' cascades (see Shadows).
 	shadow_settings:          Shadow_Settings,
+	// The fumes' level, whose FUME_PARAMS row the view's march takes. The frame's own view's also chooses the copy that
+	// streams and the shadow views' atlas, which every view shares (see docs/rendering/fumes.md#levels).
+	fume_settings:            Fume_Settings,
 	// How the frame target reaches the display (see docs/rendering/layers-and-output.md#hdr-output).
 	output:                   gpu.Output,
 	view_projection:          matrix[4, 4]f32,
@@ -662,6 +665,7 @@ draw_frame :: proc(r: ^Renderer, w: ^ecs.World, desc: Frame_Desc) -> bool {
 	intrinsics.atomic_store(&compiling_seen, 0)
 	residency_set_mesh_pool(&r.residency, r.quality.mesh_pool)
 	residency_set_texture_pool(&r.residency, r.quality.texture_pool)
+	fumes_set_pool(&r.fumes, r.quality.fume_pool)
 	residency_set_quality(&r.residency, r.quality)
 	texture_samplers_set_cap(r, r.quality.texture_anisotropy)
 	texture_pool_set_anisotropy(&r.residency.texture_pool, r.quality.texture_anisotropy)
@@ -873,6 +877,7 @@ draw_view :: proc(
 		f.post.raw, f.post.exposure, f.post.exposure_auto = true, false, false
 	}
 	f.shadow_settings = settings.shadows
+	f.fume_settings = settings.fumes
 	f.no_occlusion = .Occlusion_Culling in desc.disable
 	f.no_meshlet_hierarchy = .Meshlet_Hierarchy in desc.disable
 	if !extra {

@@ -154,6 +154,8 @@ Quality_Key :: enum u8 {
 	Atlas_Shadow_Cache,
 	Depth_Of_Field,
 	Denoiser,
+	Fumes,
+	Fume_Pool,
 }
 
 Quality_Keys :: bit_set[Quality_Key]
@@ -185,6 +187,8 @@ QUALITY_KEY_NAMES := [Quality_Key]string {
 	.Atlas_Shadow_Cache   = "quality.shadows.atlas_cache",
 	.Depth_Of_Field       = "quality.depth_of_field",
 	.Denoiser             = "quality.denoiser",
+	.Fumes                = "quality.fumes",
+	.Fume_Pool            = "quality.fume_pool",
 }
 
 // Watch is a project's settings and when their files last changed. It is plain data, so a code reload keeps it.
@@ -755,6 +759,25 @@ parse :: proc(text: string, settings: ^Settings, problems: ^[dynamic]string = ni
 				ok = enum_value(problems, line, key, value, &q.clouds)
 			case .Depth_Of_Field:
 				ok = enum_value(problems, line, key, value, &q.depth_of_field)
+			case .Fumes:
+				ok = enum_value(problems, line, key, value, &q.fumes)
+			case .Fume_Pool:
+				megabytes: uint
+				megabytes, ok = strconv.parse_uint(value, 10)
+				if ok && megabytes <= render.MAX_FUME_POOL {
+					q.fume_pool = u32(megabytes)
+				} else {
+					ok = false
+					problem(
+						problems,
+						line,
+						"%s takes a whole number of MiB from %v to %v, not %q",
+						key,
+						render.MIN_FUME_POOL,
+						render.MAX_FUME_POOL,
+						value,
+					)
+				}
 			}
 			if ok {
 				settings.quality_given += {k}
@@ -828,6 +851,8 @@ with_keys :: proc(q: render.Quality, settings: Settings, caps: render.Caps) -> r
 	if .Atlas_Shadow_Cache in given {q.shadows.atlas_cache = s.shadows.atlas_cache}
 	if .Depth_Of_Field in given {q.depth_of_field = s.depth_of_field}
 	if .Denoiser in given {q.denoiser = s.denoiser}
+	if .Fumes in given {q.fumes = s.fumes}
+	if .Fume_Pool in given {q.fume_pool = s.fume_pool}
 	return render.clamp_quality(q, caps)
 }
 
@@ -863,6 +888,8 @@ quality_values :: proc(q: render.Quality, caps: render.Caps) -> (values: [Qualit
 		.Atlas_Shadow_Cache   = q.shadows.atlas_cache ? "true" : "false",
 		.Depth_Of_Field       = name(q.depth_of_field),
 		.Denoiser             = name(q.denoiser),
+		.Fumes                = name(q.fumes),
+		.Fume_Pool            = fmt.tprintf("%v", q.fume_pool),
 	}
 	return
 }

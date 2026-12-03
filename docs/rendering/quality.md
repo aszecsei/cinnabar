@@ -28,6 +28,7 @@ A volume says how far the ambient occlusion reaches; the quality says how many s
 | `reflections.level` | `Low` … `Ultra` | The technique's parameters (`REFLECTION_PARAMS`, a table for each technique, in `reflections.odin`). `Off`'s are empty. `Probes`' are the faces' size, the slots, the faces a frame and the roughness fade over the GI, which `Screen` keeps for its probes. `Screen`'s are the block of pixels that one pixel's rays start from, the rays a pixel, the march's steps and the roughness cutoff. `Ray_Traced`'s are the block, the steps of the march on the screen before a ray traces, the roughness cutoff, the distance past which a hit has no weight and the lights that each hit weighs, and it keeps the probes' too. At every technique, `Off` too, the sky's [cubemap](sky.md#specular-light)'s faces, format and samples (`SKY_CUBE_PARAMS`) |
 | `fog` | `Low` … `Ultra` | The fog volume's tile (`FOG_LEVEL_TILE`, 16 pixels at every level; see [Fog: Tile size](fog.md#tile-size)) and depth slices (`FOG_LEVEL_SLICES`) |
 | `clouds` | `Low` … `Ultra` | The [clouds](clouds.md#levels)' buffer's share of the frame, the march's steps and light steps, the shadow map's size and steps, and the history's frames (`CLOUD_PARAMS`) |
+| `fumes` | `Low` … `Ultra` | The [fumes](fumes.md#levels)' copy, full or at half the resolution, the march's step, steps and rates of the shared light (`FUME_PARAMS`), and the shadow views' atlas, slots, views and updates (`FUME_SHADOW_PARAMS`). It has no `Off`: a scene without a `Fume_Renderer` adds no passes |
 | `depth_of_field` | `Off`, `Gather`, `Bokeh` | The [depth of field](post-processing.md#depth-of-field)'s gather: none, a cheap one on a disk, or one with more taps on the aperture's polygon. Low gives `Off`, so the pass is not in the frame's graph, Medium `Gather`, and High and Ultra `Bokeh` |
 | `aa` | `Off`, `Taa`, `Fxaa`, `Smaa`, `Fsr` | The [anti-aliasing](anti-aliasing.md#anti-aliasing). `Fsr` needs the device to run it |
 | `denoiser` | `Engine`, `Relax` | What denoises [ReSTIR GI](global-illumination.md#denoising)'s diffuse light: its own history and filter, or NVIDIA's ReLAX, which needs the device and the opt-in library that run it (see [GPU: Denoisers](../gpu/denoisers.md#nrd)). No preset chooses `Relax` |
@@ -38,6 +39,7 @@ A volume says how far the ambient occlusion reaches; the quality says how many s
 | `residency_budget` | `MIN_RESIDENCY_BUDGET` (64) to `MAX_RESIDENCY_BUDGET` (16,384) MiB, and at most half of the device's video memory; 0 gives 4,096 | The budget of the GPU memory of the assets that are resident, which is not the pools' pages: past it, the assets that were used longest ago are unloaded (see [Unloading](assets.md#unloading)). 1,024, 2,048, 4,096 and 8,192 MiB from Low to Ultra (`RESIDENCY_BUDGETS`) |
 | `residency_idle` | `MIN_RESIDENCY_IDLE` (60) to `MAX_RESIDENCY_IDLE` (36,000) frames; 0 gives 1,200 | How many frames an asset may go without a request before it is unloaded: 300, 600, 1,200 and 2,400 from Low to Ultra (`RESIDENCY_IDLES`) |
 | `texture_mip_bias` | `MIN_TEXTURE_MIP_BIAS` (-2) to `MAX_TEXTURE_MIP_BIAS` (4) | How many mips coarser than its size on the screen says a material's texture streams (see [Mips by size](assets.md#mips-by-size)); a negative number is finer. 1 at Low, 0 above (`TEXTURE_MIP_BIASES`) |
+| `fume_pool` | `MIN_FUME_POOL` (16) to `MAX_FUME_POOL` (2,048) MiB, and at most a quarter of the device's video memory; 0 gives 256 | The budget of the pool of [fume frames](fumes.md#the-pool-and-the-stream): 64, 128, 256 and 512 MiB from Low to Ultra (`FUME_POOLS`). A change makes the pool again, and every frame streams in again. It does not count toward `residency_budget` |
 | `texture_anisotropy` | 1 to `MAX_TEXTURE_ANISOTROPY` (16); 0 gives 8 | The most anisotropy that a texture's sampler takes: it caps each texture's own (see [Textures](../content/kinds/textures.md#textures)). 2, 4, 8 and 16 from Low to Ultra (`TEXTURE_ANISOTROPIES`) |
 
 - **Each enum lists only what exists**, so a menu never offers a choice that draws nothing. A menu offers `Fsr` where `Caps.upscalers` has it: `clamp_quality` gives temporal AA in its place elsewhere. `Reflection_Technique` has `Off`, `Probes`, `Screen` and `Ray_Traced`: each reflection technique adds its own value, with its preset and its clamp. `clamp_quality` gives `Screen` for `Ray_Traced` without `Ray_Query`.
@@ -88,6 +90,7 @@ So a room whose volume turns the ambient occlusion off has none at Ultra, and a 
 - **Fog's slices** reach the injection in `Fog_Push.grid.z` and the forward pass in `Frame_Constants.fog_slices`, and its tile reaches the injection and the integration in `Fog_Push.tile` and `Integrate_Push.tile`.
 - **The depth of field's levels** (`DOF_PARAMS`, see [Depth of field](post-processing.md#depth-of-field)) are its technique's: `Off` at Low, `Gather` at Medium, 24 taps on a disk up to a radius of 1.5% of the height, and `Bokeh` at High and Ultra, 64 taps on a hexagon up to 3%, whose highlights weigh more.
 - **The clouds' levels** (`CLOUD_PARAMS`, see [Clouds](clouds.md#levels)) are the cloud buffer's share of the frame on each side, the march's steps and its light steps, the shadow map's size and its steps, and the history's frames, 8 at Low to 16 at High and Ultra.
+- **The fumes' levels** (`FUME_PARAMS` and `FUME_SHADOW_PARAMS`, see [Fumes: Levels](fumes.md#levels)): Low and Medium stream the copy at half the resolution, and High and Ultra the full one. The march steps 1.5, 1, 1 and 0.75 voxels, at most 64, 96, 128 and 192 steps. The shadow views' atlas is 512², 1024², 1024² and 2048², with 8, 16, 24 and 32 views and 4, 8, 12 and 16 updates a frame. Every level reads the other surfaces at each step.
 
 ## Hardware caps
 
@@ -106,6 +109,7 @@ A change takes effect on the next frame, and nothing waits for the GPU.
 - **FSR** makes its upscaler the first frame that uses it, and again when the frame's size changes, which compiles FSR's pipelines on the main thread for a moment (see [Anti-aliasing](anti-aliasing.md#fsr)). Until then, and while its motion pass compiles, temporal AA stands in.
 - **An [orthographic view](frame.md#orthographic-views)** draws with temporal AA for FSR, the cascades for the virtual shadow map, and the reflection probes for the screen-space and ray-traced reflections (`limit_quality`).
 - **The virtual shadow map:** its pool is the renderer's own, not a graph's transient, and is made again the first frame with another size. Until its compute pipelines compile, the frame draws cascades.
+- **Fumes:** a new atlas size makes the shadow views' atlas again, with every slot free. A new copy streams beside the old one, which draws until the new one's frames are resident. A new `fume_pool` makes the pool again, and every frame streams in again (see [Fumes: Levels](fumes.md#levels)).
 - **Traced shadows:** the GPU scene's acceleration structure is made the first frame that traces (see [Ray scene](ray-scene.md#ray-scene)), and every mesh gets its own then (`residency_enable_accels`), which the next frames build. When tracing turns off, the structures stay, so turning it on again builds nothing new. Until the traced fog injection is ready, the fog lights the traced lights without shadows.
 
 ## Saved quality
@@ -128,6 +132,7 @@ The player's choice is in the [project settings](../overview/architecture.md#pro
 | `quality.reflections.level` | `Low` … `Ultra`; a file without it keeps the preset's |
 | `quality.fog` | `Low` … `Ultra` |
 | `quality.clouds` | `Low` … `Ultra`; a file without it keeps the preset's |
+| `quality.fumes` | `Low` … `Ultra`; a file without it keeps the preset's |
 | `quality.depth_of_field` | `Off`, `Gather`, `Bokeh`; a file without it keeps the preset's |
 | `quality.aa` | `Off`, `Taa`, `Fxaa`, `Smaa`, `Fsr` |
 | `quality.denoiser` | `Engine`, `Relax`; a file without it keeps the preset's, `Engine` |
@@ -135,6 +140,7 @@ The player's choice is in the [project settings](../overview/architecture.md#pro
 | `quality.lod_error` | A number of pixels from 0.25 to 8 |
 | `quality.mesh_pool` | A number of MiB from 16 to 3584 |
 | `quality.texture_pool` | A number of MiB from 16 to 3584 |
+| `quality.fume_pool` | A number of MiB from 16 to 2048; a file without it keeps the preset's |
 | `quality.texture_anisotropy` | A whole number from 1 to 16 |
 | `quality.residency_budget` | A number of MiB from 64 to 16384 |
 | `quality.residency_idle` | A number of frames from 60 to 36000 |
@@ -143,5 +149,5 @@ The player's choice is in the [project settings](../overview/architecture.md#pro
 - **Reading:** `project.quality(settings, caps)` starts from the preset, or from `default_quality` without one, and each other key replaces the preset's value for its feature. A fresh machine with no keys gets the defaults for its hardware.
 - **Saving:** `project.save_quality(platform, path, q, caps)` writes every key to the user's file through `Platform_API.file_write`, so the user's file alone gives the quality. It changes each key's line in place and keeps the file's other lines, as the editor's `ProjectSettings.Set` does. The next `project.refresh` reads it back.
 - **Scripts** read, set and save the quality through the `Render` bindings (see [Scripting: Render](../scripting/api.md#render)), which a game defines with `project.define_quality_bindings`.
-- **The editor** sets the project's preset and this machine's in the Game Window group, and draws its viewport at a quality of its own (see [Editor: Quality](../editor/viewport.md#quality)).
+- **The editor** sets the project's preset and this machine's in the Game Window group, which sets every key with it, `quality.fumes` and `quality.fume_pool` too, and draws its viewport at a quality of its own (see [Editor: Quality](../editor/viewport.md#quality)).
 - **The sample** applies the files' quality when they change. Its `quality_keys.luau` is a settings menu on keys, through the `Render` bindings: F9 takes the next preset, Shift+F9 turns traced shadows on or off, Ctrl+F9 takes the next ambient occlusion technique, Ctrl+Shift+F9 the next render scale (1, 0.75, 0.67 and 0.5), F6 the next anti-aliasing technique that the device runs, Shift+F6 the next global illumination technique that it runs, and Ctrl+F6 the next reflection technique that it runs; not Alt+F9, which the NVIDIA app takes. Each saves the quality to `project.user.settings`.

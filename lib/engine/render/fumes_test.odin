@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:slice"
 import "core:testing"
 
+import "cinnabar:core"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/ecs"
 
@@ -751,4 +752,288 @@ the_ambient_fit_gives_back_a_light_that_is_linear_in_the_direction :: proc(t: ^t
 	for c, i in fit {
 		testing.expectf(t, linalg.length(c - want[i]) < 1e-6, "%v: %v, not %v", i, c, want[i])
 	}
+}
+
+// fume_test_platform is a platform for the pool's tests: frame memory is temporary memory, and each read that ends
+// counts in the int at the context's user pointer.
+@(private = "file")
+fume_test_platform :: proc() -> core.Platform_API {
+	return {
+		frame_allocator = context.temp_allocator,
+		heap_allocator = context.allocator,
+		file_read_end = proc(read: core.File_Read) {
+			(^int)(context.user_ptr)^ += 1
+		},
+	}
+}
+
+// fume_test_pool gives fs a made pool of units, all free.
+@(private = "file")
+fume_test_pool :: proc(fs: ^Fumes, units: u32) -> ^Fume_Pool_Made {
+	free := make([dynamic]Pool_Range)
+	append(&free, Pool_Range{0, units})
+	fs.pool = Fume_Pool_Made {
+		bytes = u64(units) * FUME_POOL_ALIGN,
+		free  = free,
+	}
+	made, _ := &fs.pool.(Fume_Pool_Made)
+	return made
+}
+
+// Each state of a frame takes only its events. A read begins only for an absent frame, and a frame takes a range when
+// absent, or with its read. A copy commits only a frame that copies, and when its frame did not execute, the frame
+// keeps its read's block for the next copy. A frame without density is resident in no range. A frame leaves from any
+// state but absent, and gives its range back and ends its read.
+@(test)
+a_fume_frames_state_changes_only_as_change_fume_frame_allows :: proc(t: ^testing.T) {
+	ended := 0
+	context.user_ptr = &ended
+	platform := fume_test_platform()
+	fs := new(Fumes)
+	defer free(fs)
+	pool := fume_test_pool(fs, 64)
+	defer delete(pool.free)
+
+	State :: enum {
+		Absent,
+		Reading,
+		Copying_Read,
+		Copying_Data,
+		Resident,
+	}
+	Event :: enum {
+		Read_Began,
+		Took_Range,
+		Copied,
+		Not_Copied,
+		Without_Density,
+		Drawn,
+		Left,
+	}
+	takes := [State]bit_set[Event] {
+		.Absent       = {.Read_Began, .Took_Range, .Without_Density},
+		.Reading      = {.Took_Range, .Left},
+		.Copying_Read = {.Copied, .Not_Copied, .Left},
+		.Copying_Data = {.Copied, .Not_Copied, .Left},
+		.Resident     = {.Drawn, .Left},
+	}
+	take_range :: proc(pool: ^Fume_Pool_Made) -> Pool_Range {
+		first, _ := pool_allocate(&pool.free, 4)
+		return {first, 4}
+	}
+	reads := 0
+	for state in State {
+		for event in Event {
+			frame: Fume_Stream_Frame
+			if state == .Reading || state == .Copying_Read {
+				testing.expect(t, change_fume_frame(fs, &platform, &frame, Frame_Read_Began{7}))
+				reads += 1
+			}
+			if state >= .Copying_Read {
+				testing.expect(
+					t,
+					change_fume_frame(fs, &platform, &frame, Frame_Took_Range{take_range(pool)}),
+				)
+			}
+			if state == .Resident {
+				testing.expect(t, change_fume_frame(fs, &platform, &frame, Frame_Copied{3}))
+			}
+			e: Fume_Frame_Event
+			switch event {
+			case .Read_Began:
+				e = Frame_Read_Began{8}
+				reads += int(state == .Absent)
+			case .Took_Range:
+				// A range that the frame does not take goes back, as stream_fume_frames gives it back.
+				range := take_range(pool)
+				if state != .Absent && state != .Reading {
+					pool_free(&pool.free, range.first, range.count)
+				}
+				e = Frame_Took_Range{range}
+			case .Copied:
+				e = Frame_Copied{5}
+			case .Not_Copied:
+				e = Frame_Not_Copied{}
+			case .Without_Density:
+				e = Frame_Without_Density{5}
+			case .Drawn:
+				e = Frame_Drawn{9}
+			case .Left:
+				e = Frame_Left{}
+			}
+			before := frame.state
+			taken := change_fume_frame(fs, &platform, &frame, e)
+			testing.expectf(
+				t,
+				taken == (event in takes[state]),
+				"%v took %v: %v",
+				state,
+				event,
+				taken,
+			)
+			if !taken {
+				testing.expectf(t, frame.state == before, "%v changed on %v", state, event)
+			}
+			#partial switch event {
+			case .Not_Copied:
+				// The read's block stays for the next copy. A block in the data needs no read.
+				if taken {
+					reading, is_reading := frame.state.(Frame_Reading)
+					testing.expect(
+						t,
+						(state == .Copying_Read) == (is_reading && reading.read == 7),
+					)
+					testing.expect(t, (state == .Copying_Data) == (frame.state == nil))
+				}
+			case .Copied:
+				if taken {
+					testing.expect_value(t, frame.state.(Frame_Resident).shown, 5)
+				}
+			case .Drawn:
+				if taken {
+					testing.expect_value(t, frame.state.(Frame_Resident).shown, 9)
+				}
+			case .Without_Density:
+				if taken {
+					testing.expect_value(t, frame.state.(Frame_Resident).range, Pool_Range{})
+				}
+			}
+			if frame.state != nil {
+				testing.expect(t, change_fume_frame(fs, &platform, &frame, Frame_Left{}))
+			}
+			// Every read that began has ended, and every range has gone back.
+			testing.expect_value(t, fs.open_reads, 0)
+			testing.expect_value(t, ended, reads)
+			testing.expect(t, slice.equal(pool.free[:], []Pool_Range{{0, 64}}))
+		}
+	}
+}
+
+@(test)
+a_renderer_asks_for_its_frame_and_the_frames_ahead_by_its_clock :: proc(t: ^testing.T) {
+	Case :: struct {
+		index, count: u32,
+		end:          format.Fume_End,
+		paused:       bool,
+		asked:        []u32,
+	}
+	cases := []Case {
+		{2, 10, .Loop, false, {2, 3, 4, 5, 6}},
+		{8, 10, .Loop, false, {8, 9, 0, 1, 2}},
+		{8, 10, .Hold, false, {8, 9}},
+		{9, 10, .Clear, false, {9}},
+		// A loop of fewer frames than those ahead asks for each of its frames once.
+		{1, 3, .Loop, false, {1, 2, 0}},
+		{5, 10, .Loop, true, {5}},
+	}
+	for c in cases {
+		frames, n := fume_frames_asked(c.index, c.count, c.end, c.paused)
+		testing.expectf(
+			t,
+			slice.equal(frames[:n], c.asked),
+			"%d of %d, %v: %v, not %v",
+			c.index,
+			c.count,
+			c.end,
+			frames[:n],
+			c.asked,
+		)
+	}
+}
+
+// A renderer draws its clock's frame once it is resident, or else the nearest earlier one that is: a loop looks back
+// past its first frame to its last, and a hold or a clear does not.
+@(test)
+a_late_renderer_draws_the_nearest_earlier_resident_frame :: proc(t: ^testing.T) {
+	frames := make([]Fume_Stream_Frame, 6, context.temp_allocator)
+	frames[1].state, frames[4].state = Frame_Resident{}, Frame_Resident{}
+	Case :: struct {
+		index: u32,
+		end:   format.Fume_End,
+		drawn: u32,
+		found: bool,
+	}
+	cases := []Case {
+		{4, .Loop, 4, true},
+		{3, .Loop, 1, true},
+		{5, .Hold, 4, true},
+		{0, .Loop, 4, true},
+		{0, .Hold, 0, false},
+		{0, .Clear, 0, false},
+	}
+	for c in cases {
+		drawn, found := fume_frame_drawn(frames, c.index, c.end)
+		testing.expectf(
+			t,
+			drawn == c.drawn && found == c.found,
+			"%d, %v: %d (%v)",
+			c.index,
+			c.end,
+			drawn,
+			found,
+		)
+	}
+	_, found := fume_frame_drawn(make([]Fume_Stream_Frame, 6, context.temp_allocator), 3, .Loop)
+	testing.expect(t, !found, "a frame was drawn with none resident")
+}
+
+// A frame that needs a range of a full pool takes the place of the resident frames that no renderer asks for, the one
+// drawn longest ago first, and then of those that a renderer asks for farther ahead of the frame that it shows than the
+// frame that needs the range, the farthest first. A frame that a renderer draws this frame never leaves.
+@(test)
+the_frames_that_nothing_asks_for_leave_a_full_pool_first_the_one_drawn_longest_ago_first :: proc(
+	t: ^testing.T,
+) {
+	ended := 0
+	context.user_ptr = &ended
+	platform := fume_test_platform()
+	fs := new(Fumes)
+	defer free(fs)
+	pool := fume_test_pool(fs, 8)
+	defer delete(pool.free)
+	fs.frame = 10
+	// Eight frames of a unit each fill the pool. Frame 3 is drawn this frame, and frames 4, 5 and 6 are asked for, 1, 3
+	// and 2 frames ahead.
+	stream := Fume_Stream {
+		frames = make([]Fume_Stream_Frame, 8, context.temp_allocator),
+	}
+	shown := [8]u64{3, 1, 2, 10, 5, 6, 7, 8}
+	for &frame, i in stream.frames {
+		first, _ := pool_allocate(&pool.free, 1)
+		frame.state = Frame_Resident{{first, 1}, shown[i]}
+		frame.asked = 9
+	}
+	for ahead, i in ([3]u32{1, 3, 2}) {
+		stream.frames[4 + i].asked, stream.frames[4 + i].ahead = 10, ahead
+	}
+	fs.sequences[0] = Fume_Sequence {
+		state = Sequence_Streaming{current = stream},
+	}
+	eviction: Fume_Eviction
+	Take :: struct {
+		ahead: u32,
+		left:  int,
+	}
+	// -1 is a range that finds no room.
+	takes := []Take{{0, 1}, {0, 2}, {0, 0}, {0, 7}, {2, 5}, {2, -1}, {0, 6}, {0, 4}, {0, -1}}
+	for take in takes {
+		absent_before: [8]bool
+		for frame, i in stream.frames {
+			absent_before[i] = frame.state == nil
+		}
+		_, ok := take_fume_range(fs, &platform, &eviction, 1, take.ahead)
+		testing.expectf(
+			t,
+			ok == (take.left >= 0),
+			"a frame %d ahead found room: %v",
+			take.ahead,
+			ok,
+		)
+		for frame, i in stream.frames {
+			left := frame.state == nil && !absent_before[i]
+			testing.expectf(t, left == (i == take.left), "frame %d left: %v", i, left)
+		}
+	}
+	_, drawn := stream.frames[3].state.(Frame_Resident)
+	testing.expect(t, drawn, "the frame that is drawn left")
 }
