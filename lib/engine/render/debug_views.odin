@@ -76,6 +76,9 @@ Debug_View :: enum u8 {
 	// The rate of the light that each wave of the fumes' march reached at its lowest, over the volumes' coverage: blue
 	// full, green half, red quarter (see docs/rendering/fumes.md#the-shared-light).
 	Fume_Rate,
+	// The fumes' march's light over black: what it adds to the scene, before the scene behind the volumes (see
+	// docs/rendering/fumes.md#other-views-and-modes).
+	Fumes,
 }
 
 // Feature is a part of the frame that the editor's viewport can turn off.
@@ -97,6 +100,8 @@ Feature :: enum u8 {
 	Meshlet_Hierarchy,
 	// The volumetric clouds and their shadow (see docs/rendering/clouds.md#clouds).
 	Clouds,
+	// The fumes' volumes and their shadows, in this view alone (see docs/rendering/fumes.md#the-viewports-toggle).
+	Fumes,
 }
 
 Features :: bit_set[Feature;u16]
@@ -114,7 +119,8 @@ debug_view_shaded :: proc(view: Debug_View) -> bool {
 	     .Gi_Specular,
 	     .Emission,
 	     .Reflections,
-	     .Clouds:
+	     .Clouds,
+	     .Fumes:
 		return true
 	}
 	return false
@@ -138,7 +144,8 @@ debug_view_from_textures :: proc(view: Debug_View) -> bool {
 
 // apply_debug turns off what a debug view and the disabled features leave out of the frame's settings, and adds the
 // exposure offset in stops. A view other than Lit has no bloom and no post effects, and a view that is not shaded no
-// temporal AA, no fog and no clouds, so its colors stay as they are.
+// temporal AA, no fog and no clouds, so its colors stay as they are. The fumes stay in every view, since the overdraw
+// and the Fume_Rate views, which are not shaded, show them.
 @(private)
 apply_debug :: proc(
 	s: ^Frame_Settings,
@@ -159,6 +166,7 @@ apply_debug :: proc(
 	}
 	s.ambient_occlusion.off ||= .Ambient_Occlusion in disable
 	s.gi.off ||= .Gi in disable
+	s.fumes.off ||= .Fumes in disable
 }
 
 // Debug_View_Push matches Push in debug_view.hlsl.
@@ -234,7 +242,7 @@ add_debug_view_pass :: proc(f: ^Frame) {
 		source = f.clouds != nil ? f.clouds.history.current : 0
 	case .Circle_Of_Confusion:
 		source = f.depth
-	case .Fume_Rate:
+	case .Fume_Rate, .Fumes:
 		source = f.fume_light
 	}
 	g := f.graph

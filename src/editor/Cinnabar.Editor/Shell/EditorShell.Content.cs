@@ -40,9 +40,10 @@ public sealed partial class EditorShell
     }
 
     /// <summary>
-    /// Opens an asset as a double click does: a scene in the editor, a material graph or a material function in the
-    /// material editor, an animation graph, a UI document, a decision or a blackboard in its editor, and the text assets
-    /// (scripts, shaders, shading models, HLSL materials, material instances, perceptions and fumes) in the script editor. Textures, models and meshes have no editor yet. What the
+    /// Opens an asset as a double click does: a scene in the editor, an effect or a fume in a preview, a material graph or
+    /// a material function in the material editor, an animation graph, a UI document, a decision or a blackboard in its
+    /// editor, and the text assets (scripts, shaders, shading models, HLSL materials, material instances and perceptions)
+    /// in the script editor. Textures, models and meshes have no editor yet. What the
     /// cooker generates, such as a USD stage's prefab and material instances, opens from its generated text, which its
     /// next cook replaces.
     /// </summary>
@@ -61,7 +62,7 @@ public sealed partial class EditorShell
             case AssetKind.Scene or AssetKind.Prefab:
                 RequestOpenScene(path);
                 break;
-            case AssetKind.Effect:
+            case AssetKind.Effect or AssetKind.Fume:
                 OpenEffect(asset);
                 break;
             case AssetKind.Material when IsHlslMaterial(path):
@@ -70,8 +71,7 @@ public sealed partial class EditorShell
             case var kind when GraphEditorKindOf(kind) != null:
                 OpenEditor(asset);
                 break;
-            case AssetKind.Script or AssetKind.Shader or AssetKind.ShadingModel or AssetKind.MaterialInstance or AssetKind.Perception
-                or AssetKind.Fume:
+            case AssetKind.Script or AssetKind.Shader or AssetKind.ShadingModel or AssetKind.MaterialInstance or AssetKind.Perception:
                 OpenScript(path);
                 break;
         }
@@ -100,7 +100,7 @@ public sealed partial class EditorShell
     {
         AssetKind.Scene => "Open Scene",
         AssetKind.Prefab => "Open Prefab",
-        AssetKind.Effect => "Open Preview",
+        AssetKind.Effect or AssetKind.Fume => "Open Preview",
         AssetKind.Material when Assets.FullPath(asset) is not { } path || IsHlslMaterial(path) => "Open in Script Editor",
         var kind when GraphEditorKindOf(kind) is { } editor => editor.OpenLabel,
         _ => "Open in Script Editor",

@@ -54,7 +54,7 @@ anisotropy = 0.3
 
   A fume with a problem keeps its old blob, so the running game keeps the last good version.
 - **The cache key** covers the cooker version, the layout, the source path, the source and the GUID, and for frames OpenVDB's version and every frame file's bytes.
-- **The editor** opens a fume in the script editor. It is among the effects in the content browser. **New Fume** makes one from OpenVDB files (see [New Fume](#new-fume)).
+- **The editor** opens a fume in a preview beside the viewport, which plays it standing on a ground (see [Fumes: Previews](../../rendering/fumes.md#previews)), with a button that opens its text in the script editor. It is among the effects in the content browser. **New Fume** makes one from OpenVDB files (see [New Fume](#new-fume)).
 
 ## OpenVDB
 

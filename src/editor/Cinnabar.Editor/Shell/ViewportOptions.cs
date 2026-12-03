@@ -31,6 +31,7 @@ public static class ViewportOptions
         Feature(EditorCommands.ToneMapping, "Tone Mapping", "Tone map and grade the viewport; off, a plain roll-off to white.", s => s.NoToneMapping, (s, v) => s with { NoToneMapping = v }),
         Feature(EditorCommands.Fog, "Fog", "Draw the volumes' fog in the viewport.", s => s.NoFog, (s, v) => s with { NoFog = v }),
         Feature(EditorCommands.Clouds, "Clouds", "Draw the atmosphere's volumetric clouds in the viewport.", s => s.NoClouds, (s, v) => s with { NoClouds = v }),
+        Feature(EditorCommands.Fumes, "Fumes", "Draw the fumes' volumes and their shadows in the viewport.", s => s.NoFumes, (s, v) => s with { NoFumes = v }),
         Feature(EditorCommands.AmbientOcclusion, "Ambient Occlusion", "Darken the indirect light where surfaces meet.", s => s.NoAmbientOcclusion, (s, v) => s with { NoAmbientOcclusion = v }),
         Feature(EditorCommands.GlobalIllumination, "Global Illumination", "Light the viewport with the light that bounces; off, with the environment's ambient light.", s => s.NoGi, (s, v) => s with { NoGi = v }),
         Feature(EditorCommands.Shadows, "Shadows", "Draw the lights' shadows in the viewport.", s => s.NoShadows, (s, v) => s with { NoShadows = v }),
@@ -113,7 +114,7 @@ public static class ViewportOptions
         ("Indirect Light", [DebugView.AmbientOcclusion, DebugView.GiDiffuse, DebugView.GiSpecular, DebugView.GiProbes, DebugView.ReflectionProbes, DebugView.Reflections]),
         ("Surfaces", [DebugView.Albedo, DebugView.Roughness, DebugView.Normals]),
         ("Geometry", [DebugView.Depth, DebugView.Velocity, DebugView.EntityIds, DebugView.Meshlets, DebugView.LodDepth]),
-        ("Atmosphere", [DebugView.Fog, DebugView.Clouds]),
+        ("Atmosphere", [DebugView.Fog, DebugView.Clouds, DebugView.Fumes]),
         ("Camera", [DebugView.CircleOfConfusion]),
         ("Cost", [DebugView.TransparentOverdraw, DebugView.QuadOverdraw, DebugView.FumeRate]),
     ];

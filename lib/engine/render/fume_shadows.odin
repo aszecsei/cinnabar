@@ -310,6 +310,9 @@ Fume_Shadow_March :: struct {
 @(private)
 Fume_Shadow_Frame :: struct {
 	renderer: ^Renderer,
+	// The view's lights read no view (begin_fume_shadows' hidden). The own view may still march the views for the
+	// others, but its light loop neither binds nor reads the atlas.
+	hidden:   bool,
 	zeroth:   Texture,
 	moments:  Texture,
 	views:    gpu.Upload,
@@ -888,14 +891,28 @@ ensure_fume_shadow_atlas :: proc(r: ^Renderer, p: Fume_Shadow_Params) -> bool {
 	return true
 }
 
+// fume_shadows_read is whether one of the extra views that draw reads the fumes' shadow views: one with neither its
+// Shadows nor its Fumes toggle off.
+@(private)
+fume_shadows_read :: proc(views: []Extra_View) -> bool {
+	for v in views {
+		if v.disable & {.Shadows, .Fumes} == {} {
+			return true
+		}
+	}
+	return false
+}
+
 // begin_fume_shadows gives a view its lights' shadow views of the fumes, after begin_fumes and before the lights are
 // uploaded. The frame's own view plans them, and its commit makes the plan the slots' state when the frame executes,
-// also when no light wants a view, as without casters, without the march's pipeline or with off (noShadows): then
-// every slot is free. Each view flags the lights that have a view with its index, and writes the views' records
-// relative to its camera: the own view from its plan, and the other views from the slots as the own view's commit left
-// them, so they read the atlas as the own view left it.
+// also when no light wants a view, as without casters or without the march's pipeline: then every slot is free. Each
+// view flags the lights that have a view with its index, and writes the views' records relative to its camera: the own
+// view from its plan, and the other views from the slots as the own view's commit left them, so they read the atlas as
+// the own view left it. A view with hidden, the viewport's Shadows or Fumes toggle off, flags no light, so it reads no
+// view. The own view still plans and marches them for the other views, unless read is false: no view of the frame reads
+// them, so it plans none and frees every slot, as without casters.
 @(private)
-begin_fume_shadows :: proc(f: ^Frame, off: bool) {
+begin_fume_shadows :: proc(f: ^Frame, hidden: bool, read: bool) {
 	r := f.renderer
 	s := &r.fumes.shadows
 	platform := r.platform
@@ -904,13 +921,13 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 	}
 	p := s.params
 	sf := new(Fume_Shadow_Frame, platform.frame_allocator)
-	sf.renderer = r
+	sf.renderer, sf.hidden = r, hidden
 	f.fume_shadows = sf
 	lf := f.lights
 	records := make([]Fume_Shadow_View, MAX_FUME_SHADOW_VIEWS, platform.frame_allocator)
 	count := 0
 	if f.extra {
-		if lf == nil || off {
+		if lf == nil || hidden {
 			return
 		}
 		for slot, j in s.slots {
@@ -930,7 +947,7 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 		}
 	} else {
 		s.frame += 1
-		if !off && f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
+		if read && f.world != nil && len(f.world.fumes) > 0 && pipeline_ready(platform, &s.march) {
 			sf.wants = fume_shadow_wants(f, f.world.fumes, p)
 			if len(sf.wants) > 0 && !ensure_fume_shadow_atlas(r, p) {
 				sf.wants = nil
@@ -943,7 +960,9 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 			if planned.outcome != .Kept && planned.outcome != .Marches {
 				continue
 			}
-			set_fume_shadow_view(&lf.records[sf.wants[i].record], planned.slot)
+			if !hidden {
+				set_fume_shadow_view(&lf.records[sf.wants[i].record], planned.slot)
+			}
 			records[planned.slot] = fume_shadow_view_record(
 				planned.view,
 				planned.atlas,
@@ -953,7 +972,8 @@ begin_fume_shadows :: proc(f: ^Frame, off: bool) {
 			count = max(count, planned.slot + 1)
 		}
 	}
-	if count == 0 {
+	// A hidden own view uploads the records only for its marches.
+	if count == 0 || (hidden && len(sf.marches) == 0) {
 		return
 	}
 	ok: bool
@@ -1040,7 +1060,7 @@ fume_shadow_stats :: proc(r: ^Renderer) -> Fume_Shadow_Stats {
 @(private)
 fume_shadow_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
 	sf := f.fume_shadows
-	if sf == nil || sf.zeroth == 0 {
+	if sf == nil || sf.zeroth == 0 || sf.hidden {
 		return
 	}
 	atlas := f.renderer.fumes.shadows.atlas.? or_else {}
@@ -1058,7 +1078,7 @@ fume_shadow_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
 // illumination's hit light (add_hit_light_passes) and the voxel cones' injection (add_gi_voxel_passes).
 @(private)
 declare_fume_shadow :: proc(f: ^Frame, p: Pass) {
-	if sf := f.fume_shadows; sf != nil && sf.zeroth != 0 {
+	if sf := f.fume_shadows; sf != nil && sf.zeroth != 0 && !sf.hidden {
 		read(f.graph, p, sf.zeroth)
 		read(f.graph, p, sf.moments)
 	}

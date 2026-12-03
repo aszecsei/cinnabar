@@ -72,6 +72,7 @@ Preview_Kind :: enum u8 {
 	Effect,
 	Animation_Graph,
 	Ui,
+	Fume,
 }
 
 // handle_preview_message handles a preview's messages, and reports whether the message was one.
@@ -82,7 +83,7 @@ handle_preview_message :: proc(e: ^Editor, message: link.Message) -> bool {
 		if m.id >= MAX_PREVIEWS {
 			return true
 		}
-		show(e, &e.session.previews[m.id], format.Guid(m.material), m.unsaved)
+		show(e, int(m.id), format.Guid(m.material), m.unsaved)
 	case link.Preview_Settings:
 		if m.id >= MAX_PREVIEWS {
 			return true
@@ -119,13 +120,17 @@ handle_preview_message :: proc(e: ^Editor, message: link.Message) -> bool {
 
 // show makes a preview show an asset, by its unsaved blob or its cooked one. It is the one place that a preview's
 // state of what it shows is reset: another source forgets the blob that it last saw, and another asset also drops its
-// UI document and its graph's play. An Open_Preview of what the preview already shows, as when the host links again,
-// keeps them.
+// UI document, its graph's play, and what the renderer kept for the old asset, such as a fume's clock. An Open_Preview
+// of what the preview already shows, as when the host links again, keeps them.
 @(private = "file")
-show :: proc(e: ^Editor, p: ^Preview, material: format.Guid, unsaved: bool) {
+show :: proc(e: ^Editor, id: int, material: format.Guid, unsaved: bool) {
+	p := &e.session.previews[id]
 	if p.material != material {
 		drop_ui_document(e, &p.ui_preview)
 		p.play = {}
+		if e.renderer != nil {
+			render.preview_release(e.renderer, id)
+		}
 	}
 	if !p.open || p.material != material || p.unsaved != unsaved {
 		free_preview_data(e, p)
@@ -220,6 +225,7 @@ previews :: proc(e: ^Editor) -> []render.Preview_Desc {
 		kind := preview_kind(e, p)
 		descs[0] = kind == .Ui ? ui_preview_desc(e, p, id, target) : preview_desc(p, id, target)
 		descs[0].effect = kind == .Effect
+		descs[0].fume = kind == .Fume
 		if kind == .Animation_Graph {
 			descs[0].animated = true
 			descs[0].palette = play_animation_graph(e, p)
@@ -360,17 +366,19 @@ preview_kind :: proc(e: ^Editor, p: ^Preview) -> Preview_Kind {
 		p.kind = .Animation_Graph
 	case .Ui:
 		p.kind = .Ui
+	case .Fume:
+		p.kind = .Fume
 	case:
 		p.kind = .Material
 	}
 	return p.kind
 }
 
-// reads_time is whether the preview changes every frame: an effect, an animation graph, or a material that reads the
-// frame's time.
+// reads_time is whether the preview changes every frame: an effect, an animation graph, a fume, or a material that
+// reads the frame's time.
 @(private = "file")
 reads_time :: proc(e: ^Editor, p: ^Preview) -> bool {
-	if kind := preview_kind(e, p); kind == .Effect || kind == .Animation_Graph {
+	if kind := preview_kind(e, p); kind == .Effect || kind == .Animation_Graph || kind == .Fume {
 		return true
 	}
 	data := p.data

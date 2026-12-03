@@ -2,18 +2,18 @@
 
 Local volumes of smoke, steam and dust: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
 
-A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box. The frames stream into a pool, as the renderers ask for them (see [The pool and the stream](#the-pool-and-the-stream)), and the quality's level chooses the cost (see [Levels](#levels)).
+A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box. In the editor, a fume asset plays in a preview, a click on smoke selects its renderer, and a viewport can turn the volumes off or show their light alone (see [The editor](#the-editor)). The frames stream into a pool, as the renderers ask for them (see [The pool and the stream](#the-pool-and-the-stream)), and the quality's level chooses the cost (see [Levels](#levels)).
 
-**In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool and the stream](#the-pool-and-the-stream) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Shadows](#shadows) · [Views](#views) · [Levels](#levels) · [Limits](#limits)
+**In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool and the stream](#the-pool-and-the-stream) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Shadows](#shadows) · [Views](#views) · [The editor](#the-editor) · [Levels](#levels) · [Limits](#limits)
 
 ## Fumes
 
 `lib/engine/render/fumes.odin` holds the runtime, in `Renderer.fumes`. Each frame, `begin_fumes` does these things in the frame's own view:
 
-1. It steps each renderer's clock.
-2. It asks for the sequence of each renderer, and for the frames that it shows now and next.
+1. It steps each renderer's clock, and each open [preview](#previews)'s.
+2. It asks for the sequence of each renderer and each preview, and for the frames that it shows now and next.
 3. It streams those frames into the pool, the most wanted first.
-4. It writes the view's records and tiles.
+4. It finds the renderers that the frame shows, which each view's `begin_fumes_draw` then writes into its records and tiles (see [Views](#views)).
 
 It runs in `draw_view` after `begin_clouds` and before the lights are uploaded. `begin_fume_shadows` follows it, so the lights that have a [shadow view](#shadows) of the volumes are flagged before the upload. Later in the frame, `add_transparency_passes` adds the [march](#the-march), which reads the records, the tiles and the pool.
 
@@ -53,7 +53,7 @@ A slot's clock gives a time in the sequence: the renderer's `time` plus the time
 
 - **What steps.** The slots step by `Frame_Desc.delta`, the game's simulation time, as the particles do (see [Particles: Time](particles.md#time)). So volumes stand still in the editor's Edit mode and while the game is paused, and step with Step Frame.
 - **Playing in the editor.** While `delta` is 0, the renderers in `Frame_Desc.playing` step by the host's time since the last frame instead, at most `MAX_FUME_DELTA` (0.1 s). The editor gives its selection, so a selected volume plays in Edit. A render out's fixed clock is the host's time then (see [Frame: The clock](frame.md#the-clock)), so each run gives the same frames.
-- **The rate.** A slot plays `delta × rate_scale` seconds of the sequence in a frame. A loop keeps its time within one turn. A sequence that ends stops counting at its end.
+- **The rate.** A slot plays `delta × rate_scale` seconds of the sequence in a frame. A loop keeps its time within one turn. A sequence that ends stops counting at its end, except in a preview, which plays it again (see [Previews](#previews)).
 - **Paused.** A paused renderer shows the frame at `time`, and its slot's played time is 0. When it plays again, it starts from `time`.
 - **Starting again.** A new asset, a new value of `time` or a new version of the asset's blob starts the slot again, at the renderer's own `time`. So a recook restarts every renderer that places the fume.
 - **No blend between frames.** A slot shows one frame. A game at 60 frames a second shows each frame of a sequence at 30 frames a second twice.
@@ -127,7 +127,7 @@ The pool's size is the quality's `fume_pool`, from `MIN_FUME_POOL` (16) to `MAX_
 
 ### Stats and render out
 
-- **Stats.** The Resource Monitor shows the frames that are resident, the bytes that their ranges take of the pool, the frames that the renderers asked for in the last frame and that are not resident, the renderers that drew an earlier frame or none, and the bytes a second that streamed in, once the pool is made (`fume_stats`).
+- **Stats.** The Resource Monitor shows the frames that are resident, the bytes that their ranges take of the pool, the frames that the renderers asked for in the last frame and that are not resident, the renderers that drew an earlier frame or none, and the bytes a second that streamed in, once the pool is made (`fume_stats`). It also shows the views whose march ran in the last frame (`Fume views marched`): each view adds itself once its frame executes, so a view that fails or that turns the volumes off does not count, and the previews are not views.
 - **Render out.** A render out waits while any renderer is late, as it waits for mesh pages and texture pages, so each run gives the same frames (see [Cutscene editor: What a run does](../editor/cutscene-editor.md#what-a-run-does)).
 
 ### How much it streams
@@ -633,9 +633,10 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
 
 - **The overdraw view.** In `Transparent_Overdraw`, the march adds 1 for each volume of the wave in which the pixel's ray finds density, in place of its optical depth, and writes no light. So a pixel counts at most four. A lane stops when it has found density in each volume that its ray crosses.
 - **FSR.** `upscale_motion.hlsl` writes FSR's reactive mask and its transparency mask from `1 − e^−b0`, with the volumes' share lowered (see [The upscalers' mask](#the-upscalers-mask)).
+- **The `Fumes` view** shows the march's light over black: `fume light`'s color, which is pre-exposed and already weighted by the transmittance in front of each step, so it is what the composite adds over the scene behind the volumes. The fog in front of the smoke is part of it, as the composite takes it. Where a view has no fumes, it is black. It is shaded, so temporal AA averages the march's grain as it does in the lit scene.
 - **The `Fume_Rate` view** shows the lowest [rate](#the-rate) that each wave of the march reached: blue full, green half and red quarter, as the talk's debug view does. The march writes the color and its coverage into `fume light`, and `debug_view.hlsl` draws the color as bright as the coverage, dim where a wave marched past the smoke. It is not shaded, so it has no temporal AA, and the places do not turn.
 - **An orthographic view** draws volumes, with parallel rays. Its warped depth is even from the near plane to the far plane, as it is for the sprites.
-- **A reflection probe's capture and the asset previews** draw no volumes. A capture's faces add no transparency passes, and a preview's frame has no fumes.
+- **A reflection probe's capture** draws no volumes: its faces add no transparency passes. A fume asset's [preview](#previews) draws its fume, and the other previews draw none.
 - **The view model** writes its depth with its own projection, `view_model_near / z` (see [View model](layers-and-output.md#view-model)). The march reads every pixel's depth with the camera's projection, as a sprite's test does. So on the view model's pixels, it reads `z × near / view_model_near`:
   - **Without a `view_model_near` of the camera's own,** that is the view model's own depth. A volume in front of the view model draws over it, and a volume behind it does not.
   - **With a nearer `view_model_near`,** the march reads the view model as farther than it is, by `near / view_model_near`. So a volume up to that far behind it draws over it as well.
@@ -678,7 +679,7 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
   - A directional light reaches the casters within the shadows' distance (100 m) of the frame's views: the own view and the extra views.
   - Any other light reaches the casters that the sphere of its range meets.
   - The directional lights come first, in their order. Then come the others, by the light that they bring to the view, their brightest channel over their squared distance, as `assign_shadows` ranks them. At most the level's `views` (24 at High) lights have a view.
-  - Whether the light casts the meshes' shadows does not count. `noShadows` turns the views off too.
+  - Whether the light casts the meshes' shadows does not count. A view whose `noShadows` or [Fumes toggle](#the-viewports-toggle) is on flags none of its lights, so it reads no view. The own view still plans and marches them while another view reads them (`fume_shadows_read`). When no view of the frame does, it plans none.
   - The talk's shadows are on for every light, and its overlap test leaves 10 to 20.
 - **Casters.** A view marches at most `FUME_SHADOW_CASTERS` (8) casters: the nearest to the light, and for a directional light the nearest to a view of the frame. A light that reaches more is logged once.
   - A renderer with no volume to march, as at a scale of about 0, is not a caster.
@@ -707,7 +708,7 @@ Where FSR's reactive mask is near 1, FSR takes the new frame's color. So in dens
   1. First the views without valid texels, in their order. A view whose slot moved has none, since another view can march over its old texels.
   2. Then the ready views, by their weight, 1 over their place in the order plus 1, times the frames since they marched. So the most important march most often, and the least important march too.
 - **A due view that does not march** keeps its old record and its old texels, and its light reads them. So its shadow is a few frames old, and in the right place for what it shows. A view without valid texels that does not march stays pending, and its light is not flagged.
-- **The commit.** The plan's slots become the state when the frame executes (`on_executed`). So a frame that fails leaves every slot as it was. A frame without views frees every slot in its commit: one without casters, without the shadow march's pipeline, or with `noShadows`.
+- **The commit.** The plan's slots become the state when the frame executes (`on_executed`). So a frame that fails leaves every slot as it was. A frame without views frees every slot in its commit: one without casters, without the shadow march's pipeline, or in which every view has `noShadows` or the Fumes toggle. A frame whose own view has one of them, while another view has neither, keeps its views, which that view reads.
   - A frame whose views' records find no room in the upload ring flags no light and marches nothing. Its commit keeps every slot, whose texels still hold their keys.
   - A view whose casters' records find no room does not march. It keeps its old texels where they were valid for it, and waits as pending otherwise (`demote_fume_shadow_march`).
 - **The other views** draw after the own view executes, so they read the atlas as its commit left it. If the own view fails, they read it as it was.
@@ -822,11 +823,58 @@ The setup is the march's (see [Cost](#cost)): the glass scene from its Camera, a
 
 ## Views
 
-Every [view](frame.md#views) of a frame draws the fumes, and the slots step once. The frame's own view steps them in `begin_fumes`, asks for their sequences and their frames, streams the frames into the pool, and finds the renderers that the frame shows. The other views run `begin_fumes_draw` instead: they cull, order and bin those renderers for their own camera. They step no clock, ask for no sequence and copy nothing. Each view marches its own records with its own camera. The own view also plans and marches the lights' [shadow views](#shadows), and every view writes their records relative to its own camera.
+Every [view](frame.md#views) of a frame draws the fumes, and the slots step once. The frame's own view steps them in `begin_fumes`, asks for their sequences and their frames, streams the frames into the pool, and finds the renderers that the frame shows. Then each view, the own view first, runs `begin_fumes_draw`: it culls, orders and bins those renderers for its own camera. It steps no clock, asks for no sequence and copies nothing. A view whose [Fumes toggle](#the-viewports-toggle) is off does not run it, so it has no fumes, while `begin_fumes` still streams them for the others. Each view marches its own records with its own camera. The own view also plans and marches the lights' [shadow views](#shadows), and every view writes their records relative to its own camera.
+
+## The editor
+
+### Previews
+
+A fume asset opens in a preview beside the viewport, as an effect does (see [Particles: Previews](particles.md#previews)): a double click in the content browser, or its menu's Open Preview. The preview plays the fume over the preview's ground, and its button opens the fume's text in the script editor. Each save shows once the daemon cooks it.
+
+- **The editor's side.** The game's `editor` package finds that the preview's blob is a fume's (`Preview_Kind.Fume`), sets `Preview_Desc.fume` with the fume's GUID in `material`, and draws the preview in every frame that it can, since the fume plays. A preview that shows another asset gives back what the renderer kept for the old one (`render.preview_release`), as closing it does.
+- **A slot of its own.** Each preview's fume has a clock in `Fumes.previews`, by the preview's id, of `gpu.MAX_PREVIEW_TARGETS` (4). A frame that draws a fume's preview opens it, or starts it again for another fume (`set_fume_preview`, its one writer). `preview_release` closes it, and so do Close, another asset and the end of the session. A closed preview's sequence leaves in the next frame that nothing else asks for it.
+- **It plays by the host's time,** `MAX_FUME_DELTA` at most, in every frame, also one in which the editor draws another preview. Its sequence stays while it is open. A fume that holds or clears stays at its end, held or cleared, for `FUME_PREVIEW_REST` (1 s), and then plays again, since nothing else starts a preview again. `begin_fumes` plays it through the same steps as a renderer (`play_fume`): it asks for its frames at the own view's copy, and draws the nearest earlier resident frame, or the old stream's, while its frame streams. Only a frame that draws the preview marks its frame as drawn, which keeps it from eviction. A preview is not a late renderer, so a render out does not wait for one.
+- **Where it stands.** The sequence's box stands on the ground, its middle over the ground's middle, unturned and at a scale of 1 (`fume_preview_pose`). While a new blob streams, the old stream's frame stands, and is framed, by its own box. The camera orbits the box's middle, once the fume's head is read, and the ground is at least twice the box's width. The editor's orbit starts 4 m away, which frames a box of `FUME_PREVIEW_RADIUS` (1.5 m) in radius, so a larger fume's camera is farther by its box's radius over that: the whole fume shows at first, and the zoom keeps its steps. The campfire's plume fits whole.
+- **What draws it.** The effect preview's frame of its own (`add_effect_preview_passes`) writes the preview's records and tiles with `fume_view_draws` in place of the particles, then the transparency passes march them. The preview marches at the own view's level, whatever a viewport's toggle. It has one directional light and the ambient light: no shadow views, no clusters, no GI and no fog.
+- **The projection.** A preview's `Frame_Constants` and its frame carry the view's `projection`, which the march's rays read, and which the sprites' binning reads for a sprite's size in pixels (`view_pixel_meters`).
+
+### Picking
+
+A click on smoke selects the renderer whose volume is there, where the smoke shows as much as a glass's opacity must (see [Transparency: The editor](transparency.md#transparency)). A click on thinner smoke selects what is behind it.
+
+- **The march writes a pick.** Under `Frame_Desc.keep_ids`, the march notes, for each pixel, the step at which its coverage first reaches `TRANSPARENT_ID_CUTOFF` (1/255), and the volume with the most of the step's extinction (`fume_pick_step`, `fume_dominant`). The coverage there is the march's so far, with the open span's. Where a span takes the other surfaces once, that can be more than the flush then gives, so the march checks the coverage at its end too. At its end, where the coverage that the composite takes reaches the cutoff too, it writes the volume's entity ID into `fume ids` (`R32_Uint`) and the step's depth into `fume id depth` (`R32_Float`), and 0 everywhere else. The records' entity IDs follow the records in their upload. A view without `keep_ids`, such as the Game view, notes nothing.
+- **The `fume ids` pass** comes after the transparent surfaces' IDs. It is a triangle over the view (`fume_ids.hlsl`) that writes each pick's ID and depth where its depth is nearer than the pixel's and its stencil is not the view model's, as glass's IDs are. So glass in front of the smoke keeps its ID, smoke in front of glass takes it, and a click on the view model never picks smoke behind it.
+- **The depth.** The pick's depth is the depth of its step, `device_depth` of the step's view depth, so a pick reports where the smoke reaches the cutoff. The outline follows the smoke's IDs, besides its box.
+- **The cutoff** is glass's, so smoke that shows at all takes the click. Smoke far thinner than its edges' fade lets a click through only where it does not show.
+- **What it costs.** In the fumes sample, at 1280×720 on an RTX 5090, with `editorctl timing` medians of 9 summaries, the march took the same with the pick as with it compiled out, within the summaries' spread. The sample's lights trace no shadows, so this is the plain march. The `fume ids` pass takes 0.006 ms.
+
+  | View | Level | With the pick | Compiled out |
+  |---|---|--:|--:|
+  | Scene, with IDs | High | 1.820 ms | 1.796 ms |
+  | Scene, with IDs | Low | 0.344 ms | 0.347 ms |
+  | Game, without | High | 1.776 ms | 1.850 ms |
+  | Game, without | Low | 0.268 ms | 0.269 ms |
+
+### The viewport's toggle
+
+The viewport's Show menu has `Fumes`, which turns the volumes and their shadows off in that viewport alone (`Feature.Fumes`, `Viewport_Settings.no_fumes`). `apply_debug` sets `Fume_Settings.off` from it.
+
+- **A view with it off** has no fumes: no march, no ambient pass, no composite read and no IDs. Its lights read no shadow view of the volumes, and its passes neither bind nor read the atlas.
+- **The own view with it off** still steps the clocks, streams the frames, and plans and marches the shadow views while another view that draws reads them. So the other viewports keep their volumes and shadows. It uploads the views' records only when it marches one. With the toggle or Shadows off in every view that draws, no view reads the shadow views, so none is planned and every slot is freed. An extra view that does not draw, as one without a size, does not count.
+- **The Shadows toggle** works the same way for the fumes' views: the view's lights read none, and the others keep theirs.
+
+### Tests
+
+- `a_pick_is_the_volume_where_the_coverage_reaches_the_cutoff` runs Odin ports of the pick (`fume_pick_step`, `fume_pick_kept` and `fume_dominant`). A thin volume in front of a dense one picks the dense one where it starts, smoke under the cutoff picks nothing, and glass in front, which dims every step, moves the pick deeper.
+- `a_frame_with_fumes_marches_them_in_every_view` checks that a view with `keep_ids` has the `fume ids` pass, and that a view without it, the overdraw view and a frame without the march's pipeline have none. It also checks that the `Fumes` debug view reads the march's light.
+- `a_fumes_clock_steps_in_play_and_for_a_selected_renderer_in_edit` checks that a preview's clock stays at the end of a sequence that clears for its rest, and then plays it again.
+- `a_fume_preview_plays_on_a_frame_of_its_own`, on the null backend, checks that a preview's fume streams and marches on the preview's frame, that its clock steps by the host's time also in a frame without the preview, which keeps its sequence and does not draw its frame, that it counts as no late renderer and no view, and that its sequence leaves once the preview is released.
+- `a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view` turns the toggle off in the own view and then in an extra view: the view marches nothing and flags no light, while the other view marches and reads the views that the own view still marches. The own view's Shadows toggle keeps the views, and the own view, hidden, reads no atlas. With no view that draws and reads them, the own view plans none, and a view that reads them again has them marched again. An extra view that does not draw does not count as one that reads them. It also checks the views that the stats count.
+- `a_fume_opens_in_a_preview_that_plays`, in the `editor` package, checks the preview's kind and its desc, that it draws again in every frame, and that another asset releases what the renderer kept. `AFumeOpensInAPreviewAsAnEffectDoes`, in the editor's tests, checks that a double click opens a fume's preview.
 
 ## Levels
 
-The look is the asset's and the component's, the same at every level. The quality chooses the cost with two fields of `render.Quality`: `fumes`, a level, and `fume_pool`, a budget in MiB (see [Quality](quality.md#levels)). There is no `Off`: a scene without a `Fume_Renderer` adds no passes.
+The look is the asset's and the component's, the same at every level. The quality chooses the cost with two fields of `render.Quality`: `fumes`, a level, and `fume_pool`, a budget in MiB (see [Quality](quality.md#levels)). There is no `Off`: a scene without a `Fume_Renderer` adds no passes. The viewport's [toggle](#the-viewports-toggle) is not a level.
 
 | Level | Copy | Step, voxels | Most steps | Light: first rate, half under, quarter under | Other surfaces | Atlas, slots | Views, updates a frame | Pool |
 |---|---|--:|--:|---|---|---|---|--:|
@@ -869,7 +917,11 @@ The look is the asset's and the component's, the same at every level. The qualit
 - **No velocities.** A moving volume leaves what temporal AA's clip lets through. Under FSR, the volumes keep half their share of the reactive mask, so a fast volume can leave a faint trail (see [The upscalers' mask](#the-upscalers-mask)). Without temporal AA or an upscaler, the march's grain and the shared light's places are a fixed pattern.
 - **Always behind some surfaces.** Sorted and additive surfaces are always in front of a volume.
 - **Over the view model.** A volume in front of a view model draws over it, unlike glass. With a nearer `view_model_near`, so does a volume a little behind it (see [Other views and modes](#other-views-and-modes)).
-- **No IDs.** The editor cannot pick a volume in the viewport (#721).
+- **The pick's depth is in front of what is behind it.** The `fume ids` pass writes the smoke's depth into the view's depth, as glass's IDs do. So an icon behind the smoke is hidden where the smoke reaches the cutoff, and tested debug lines behind it, a selected fume's own back edges among them, draw at the hidden part's alpha (see [Layers and output](layers-and-output.md#debug)).
+- **No pick in the overdraw view**, which writes no light and no coverage, and none on the view model's pixels.
+- **The pick is jittered.** The march's steps take blue noise, so where smoke is just at the cutoff, or where two volumes meet at about the same depth, a pixel's pick can change from frame to frame. In the fumes sample, the outline of a selected puff is steady around the smoke, and shows a few dashes that come and go where another puff stands in front of it.
+- **Fumes off in every view still streams.** The own view still steps the clocks and keeps the renderers' frames streaming and resident, so the volumes show at once when a view turns them on again. Only the shadow views stop.
+- **The previews have no shadows.** A fume's preview has one directional light and the ambient light, with no shadow views, no clustered lights, no GI and no fog.
 - **Frames of at most 8 MiB**, decompressed. A frame of a 256³ grid with 15% of its bricks occupied is about 2.5 MiB.
 - **Late frames.** A renderer whose frame is not resident yet draws an earlier one, or nothing (see [Late frames](#late-frames)). A sequence that plays faster than its frames stream steps unevenly.
 - **The renderers' order.** The frames are wanted by how far ahead they are, and then in the renderers' order in the world, not by their distance from the camera. So in a full pool, a far renderer's frame can come in before a near one's.

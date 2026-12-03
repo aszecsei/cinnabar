@@ -316,6 +316,7 @@ render_overrides :: proc(e: ^Editor, viewport: int) -> (o: Render_Overrides) {
 		.Occlusion_Culling = s.no_occlusion_culling,
 		.Meshlet_Hierarchy = s.no_meshlet_hierarchy,
 		.Clouds            = s.no_clouds,
+		.Fumes             = s.no_fumes,
 	}
 	for off, feature in flags {
 		if off {

@@ -267,6 +267,8 @@ static const uint DEBUG_SHADOW_VIRTUAL_INVALIDATED = 28;
 static const uint DEBUG_CIRCLE_OF_CONFUSION = 29;
 // From the frame's textures, but the fumes' march writes each wave's rate into its light for it.
 static const uint DEBUG_FUME_RATE = 30;
+// From the frame's textures: the fumes' march's light.
+static const uint DEBUG_FUMES = 31;
 
 // Match Shading_Stats in lib/engine/render/shading.odin: the words of the forward pass's tally, in bytes.
 static const uint SHADING_STATS_FORWARD_QUADS = 0;

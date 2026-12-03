@@ -7,6 +7,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:mem/virtual"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -1571,6 +1572,106 @@ previews_draw_when_what_they_show_changes :: proc(t: ^testing.T) {
 	step(f, 1, link.Close_Preview{id = 0})
 	testing.expect_value(t, len(previews(&f.editor)), 0)
 	testing.expect_value(t, missing.count, 1)
+}
+
+// A fume opens in a preview of its own kind, which the renderer draws as an effect's preview with the fume in place of
+// the particles, and which plays: it draws again in every frame, also once a drawing is complete. Another asset on the
+// open preview gives back what the renderer kept for the old one, its fume's clock with its posed mesh, which stands
+// for it here, and the same asset again, as when the host links again, keeps it.
+@(test)
+a_fume_opens_in_a_preview_that_plays :: proc(t: ^testing.T) {
+	f := setup(t)
+	defer teardown(f)
+	cache, err := os.make_directory_temp("", "editor_fume_preview_test_*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		os.remove_all(cache)
+		delete(cache)
+	}
+	f.platform.file_read = core.file_read
+	f.platform.file_modified = core.file_modified
+	f.platform.asset_allocator = runtime.heap_allocator()
+	assets: asset.Assets
+	asset.init(&assets, &f.platform, asset.loose_cache(cache))
+	defer asset.destroy(&assets)
+	f.editor.assets = &assets
+	f.platform.gpu_preview_target = proc(id: int, size: [2]u32) -> (gpu.Preview_Target, bool) {
+		return {texture = {index = 7, generation = 1}, prefix = "test.preview1.g0", size = size},
+			true
+	}
+	f.platform.gpu_release_preview_target = proc(id: int) {}
+	fume := format.Guid {
+		0  = 0x46,
+		15 = 0x21,
+	}
+	other := fume
+	other[15] = 0x22
+	for guid in ([]format.Guid{fume, other}) {
+		blob := format.fume_write(
+			{
+				guid = guid,
+				key = 1,
+				rate = 30,
+				voxel = 0.0625,
+				source_path = "game/fumes/puff.fume",
+			},
+			context.temp_allocator,
+		)
+		buffer: [32]u8
+		testing.expect(
+			t,
+			os.write_entire_file(
+				fmt.tprintf("%s/%s.blob", cache, format.guid_format(guid, &buffer)),
+				blob,
+			) ==
+			nil,
+		)
+	}
+	step(
+		f,
+		1,
+		link.Open_Preview{id = 1, material = ([16]u8)(fume)},
+		link.Preview_Settings {
+			id = 1,
+			mesh = .Plane,
+			pitch = 0.3,
+			distance = 4,
+			width = 96,
+			height = 64,
+		},
+	)
+	for _ in 0 ..< 2 {
+		descs := previews(&f.editor)
+		testing.expect_value(t, len(descs), 1)
+		if len(descs) != 1 {
+			return
+		}
+		testing.expect(t, descs[0].fume && !descs[0].effect && !descs[0].animated)
+		testing.expect(t, descs[0].material == fume)
+		testing.expect_value(t, descs[0].id, 1)
+		descs[0].complete^ = true
+	}
+	testing.expect_value(t, f.editor.session.previews[1].kind, Preview_Kind.Fume)
+
+	f.platform.gpu_destroy_buffer = proc(buffer: gpu.Buffer) {}
+	f.renderer = new(render.Renderer)
+	f.renderer.platform = &f.platform
+	f.editor.renderer = f.renderer
+	f.renderer.previews.skins.instances[1] = {}
+	step(f, 1, link.Open_Preview{id = 1, material = ([16]u8)(fume)})
+	testing.expect(
+		t,
+		1 in f.renderer.previews.skins.instances,
+		"the same asset released the preview",
+	)
+	step(f, 1, link.Open_Preview{id = 1, material = ([16]u8)(other)})
+	testing.expect(
+		t,
+		1 not_in f.renderer.previews.skins.instances,
+		"another asset kept what the renderer kept for the old one",
+	)
+	delete(f.renderer.previews.skins.instances)
+	f.renderer.previews.skins.instances = nil
 }
 
 // Counted_Log counts the log's messages that contain a text, such as the asset runtime's "no blob for" of a blob that

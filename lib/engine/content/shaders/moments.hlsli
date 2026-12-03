@@ -9,6 +9,11 @@
 // The depths on a log scale span the near plane to this, in meters: the clusters' far end. Surfaces beyond it share
 // its depth.
 static const float MOMENTS_FAR = 500;
+// The opacity from which a transparent surface writes its ID and depth for the editor: ps_transparent_ids, and the
+// fumes' march by its coverage. A glass of low opacity, or a thin smoke, is picked wherever it shows; only where a
+// surface does not show at all, such as a texture's cut-out texels, does the editor pick what is behind. Matches
+// TRANSPARENT_ID_CUTOFF in lib/engine/render/transparency.odin.
+static const float TRANSPARENT_ID_CUTOFF = 1.0 / 255.0;
 // How far the moments are pulled toward those of an even spread of depths, so that the reconstruction stays stable in
 // 32-bit floats: the paper's bias for four power moments in single precision, with its vector.
 static const float MOMENT_BIAS = 5e-7;

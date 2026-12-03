@@ -10,7 +10,9 @@
 // coverage for the composite. Every lane of a wave takes the same steps. Where the wave's smoke is dense, the lanes of a
 // block of pixels each light one sample of a round of steps, and share them (see docs/rendering/fumes.md#the-shared-light).
 // In the overdraw view, a pixel adds 1 for each volume in which its ray finds density, and writes no light. In the
-// Fume_Rate view, it writes its wave's lowest rate as a color, with its coverage.
+// Fume_Rate view, it writes its wave's lowest rate as a color, with its coverage. Under keep_ids, it writes the entity
+// ID and the depth that a click picks, where its coverage reaches TRANSPARENT_ID_CUTOFF (see
+// docs/rendering/fumes.md#picking).
 #ifndef FUME_MARCH_PASS_HLSLI
 #define FUME_MARCH_PASS_HLSLI
 
@@ -266,6 +268,15 @@ void write_light(uint2 id, float4 value) {
 	}
 }
 
+// The march's pick under keep_ids: the entity ID that a click on the pixel picks, 0 for none, and its device depth.
+// The fume IDs pass reads it at every pixel.
+void write_pick(uint2 id, uint entity, float depth) {
+	if (push.pick_ids != 0 && all(id < push.size)) {
+		cn_rw_uint_texture(push.pick_ids - 1)[id] = entity;
+		cn_rw_texture(push.pick_depth - 1)[id] = depth;
+	}
+}
+
 // segment_base is a segment's step before the ratio: the smallest voxel of its mask's volumes times the level's step.
 float segment_base(uint mask, float4 voxels) {
 	float4 v = select((mask >> uint4(0, 1, 2, 3) & 1) != 0, voxels, FAR_AWAY);
@@ -296,6 +307,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 	uint2 bits = WaveReadLaneFirst(cn_buffer(push.tiles).Load2(push.tiles_offset + (tile.y * push.tile_columns + tile.x) * FUME_TILE_WORDS * 4));
 	if (all(bits == 0)) {
 		write_light(id.xy, 0);
+		write_pick(id.xy, 0, 0);
 		return;
 	}
 	// The table of lanes, which every thread of the group reaches before the one barrier. Shader Model 6.6 gives no
@@ -342,6 +354,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 	}
 	if (count == 0) {
 		write_light(id.xy, 0);
+		write_pick(id.xy, 0, 0);
 		return;
 	}
 
@@ -407,6 +420,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 	}
 	if (marched == 0) {
 		write_light(id.xy, 0);
+		write_pick(id.xy, 0, 0);
 		return;
 	}
 	float ratio = fume_step_ratio(total, marched, push.steps);
@@ -450,6 +464,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 	uint rate = overdraw ? FUME_RATE_FULL : min(push.first_rate, deepest);
 	uint lowest = rate;
 	Fume_March m = fume_march_start();
+	Fume_Pick pick = (Fume_Pick)0;
 	float span_end = lane_start + FUME_FOG_SPAN;
 	uint found = 0;
 	bool done = false;
@@ -547,6 +562,9 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 				float3 direct = block_light.w > 0 ? block_light.rgb : fume_direct(s.look.anisotropy, p, depth, toward, group_index, lights);
 				float3 light = s.look.albedo * (direct + ambient * s.look.occlusion);
 				fume_march_step(m, s.sigma * step, z, t, others, light);
+				if (push.pick_ids != 0) {
+					fume_pick_step(pick, m, (chosen >> (8 * fume_dominant(s.sigmas))) & 0xff, t);
+				}
 			}
 		}
 	}
@@ -565,6 +583,14 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 	flush_span(m, ray, b0_before, moments_before);
 	m.light *= frame_exposure();
 	write_light(id.xy, frame.debug_view == DEBUG_FUME_RATE ? float4(fume_rate_color(lowest), m.coverage) : float4(m.light, m.coverage));
+	// The pick, where the coverage that the composite takes reaches the cutoff, as a glass's opacity does.
+	uint entity = 0;
+	float pick_depth = 0;
+	if (pick.record != 0 && m.coverage >= TRANSPARENT_ID_CUTOFF) {
+		entity = cn_buffer(push.records).Load(push.ids_offset + (pick.record - 1) * 4);
+		pick_depth = device_depth(frame.projection, ray.depth_start + pick.t * ray.depth_per_meter);
+	}
+	write_pick(id.xy, entity, pick_depth);
 	if (m.b0 > 0) {
 		zeroth[pixel] = b0_before + m.b0;
 		moment_sums[pixel] = moments_before + m.moments;

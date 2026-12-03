@@ -1451,6 +1451,7 @@ View_Record :: struct {
 	fumes_traced:                                        bool,
 	// Whether the debug hook's frame's upscaler motion pass, which writes the upscalers' mask, read the fumes' light.
 	mask_reads_fumes:                                    bool,
+	debug_view_reads_fumes:                              bool,
 	// The lights that the debug hook's frame flagged with a shadow view of the fumes, whether its "fume shadows" pass was
 	// on the compute queue, whether its world pass read the views' atlas, and whether a pass read the atlas before the
 	// march wrote it.
@@ -1497,7 +1498,7 @@ RECORD_HOOKS :: Frame_Hooks {
 			rec.passes = make(map[string]int, f.renderer.platform.frame_allocator)
 		}
 		clear(&rec.passes)
-		rec.fumes_lit, rec.mask_reads_fumes = false, false
+		rec.fumes_lit, rec.mask_reads_fumes, rec.debug_view_reads_fumes = false, false, false
 		rec.fumes_traced = false
 		rec.marks_volume = virtual_marks_volume(f)
 		rec.fume_lights = 0
@@ -1525,6 +1526,15 @@ RECORD_HOOKS :: Frame_Hooks {
 				rec.world_reads_fume_shadows ||= reads && pass.name == "world"
 				rec.fume_shadows_read_early ||=
 					reads && !marched && len(f.fume_shadows.marches) > 0
+			}
+			if pass.name == "debug view" {
+				for use in pass.uses {
+					rec.debug_view_reads_fumes ||=
+						f.fume_light != 0 &&
+						!use.buffer &&
+						use.reads &&
+						Texture(use.index + 1) == f.fume_light
+				}
 			}
 			if pass.name == "upscale motion" {
 				for use in pass.uses {
@@ -3376,8 +3386,9 @@ a_new_pool_budget_makes_the_pool_again_and_every_frame_streams_again :: proc(t: 
 
 // A frame whose fumes are the only transparency marches them in every view, between the moments pass, which runs with
 // no draws, and the composite, and reads what lights them. It marks the virtual shadow map's pages through the frustum
-// for them, which a frame with nothing that has no prepass does not. The overdraw view marches them with no composite
-// and no light, and without the march's pipeline nothing of the transparency runs.
+// for them, which a frame with nothing that has no prepass does not. A view that keeps the IDs writes the march's pick
+// into them, and one that does not has no pass for it. The overdraw view marches them with no composite, no light and
+// no pick, and without the march's pipeline nothing of the transparency runs.
 @(test)
 a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
@@ -3393,6 +3404,7 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.transparency_composite, &r.debug_view}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
 	}
+	enable_fume_id_pipeline(r)
 	guid := format.Guid {
 		0  = 0x46,
 		15 = 0x06,
@@ -3431,6 +3443,7 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 		delta = 1.0 / 60,
 		hooks = RECORD_HOOKS,
 		extra_views = extras[:],
+		keep_ids = true,
 	}
 	desc.hooks.data = &record_a
 	TRANSPARENCY :: []string {
@@ -3452,6 +3465,8 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 		testing.expect(t, record.fumes_lit)
 		testing.expect(t, record.marks_volume)
 	}
+	testing.expect_value(t, record_a.passes["fume ids"], 1)
+	testing.expect_value(t, record_b.passes["fume ids"], 0)
 	// Under FSR, the upscalers' mask reads the volumes' coverage, whose share it lowers to FUME_REACTIVE.
 	fsr := r.quality
 	fsr.aa = .Fsr
@@ -3472,6 +3487,12 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 		t,
 		record_a.passes["transparent"] == 0 && record_a.passes["transparency composite"] == 0,
 	)
+	testing.expect_value(t, record_a.passes["fume ids"], 0)
+
+	// The Fumes view shows the march's light.
+	desc.debug_view = .Fumes
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.debug_view_reads_fumes, "the Fumes view reads the march's light")
 
 	desc.debug_view = .Lit
 	platform.gpu_destroy_pipeline(r.fumes.march.pipeline)
@@ -3479,6 +3500,7 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, record_a.fumes, 1)
 	testing.expect(t, !record_a.marks_volume, "fumes that do not march mark no volume")
+	testing.expect_value(t, record_a.passes["fume ids"], 0)
 	for name in TRANSPARENCY {
 		testing.expectf(
 			t,
@@ -3488,6 +3510,319 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 			record_a.passes[name],
 		)
 	}
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// enable_fume_id_pipeline gives the fume IDs pass a pipeline, so a view that keeps the IDs writes the march's pick.
+@(private = "file")
+enable_fume_id_pipeline :: proc(r: ^Renderer) {
+	code := []byte{1}
+	r.fumes.ids.pipeline = r.platform.gpu_create_graphics_pipeline(
+		{
+			vertex = code,
+			pixel = code,
+			colors = {{format = ID_FORMAT}},
+			depth_format = DEPTH_FORMAT,
+			depth_compare = .Greater,
+			depth_write = true,
+			label = "test fume ids",
+		},
+	)
+}
+
+// The dispatches and draws that the submissions made with one pipeline, which shows a pass that runs after the hooks,
+// such as a preview's.
+@(private = "file")
+Pipeline_Log :: struct {
+	pipeline: gpu.Pipeline,
+	count:    int,
+}
+
+@(private = "file")
+pipeline_log: Pipeline_Log
+
+// pipeline_counting_submit submits to the null backend, and counts the times that the submissions set the logged
+// pipeline.
+@(private = "file")
+pipeline_counting_submit :: proc(
+	buffers: []gpu.Command_Buffer,
+	queue := gpu.Queue.Graphics,
+	wait_for := gpu.Queues{},
+) -> bool {
+	for cb in buffers {
+		it := gpu.packet_iterator(cb)
+		for p in gpu.next_packet(&it) {
+			if p.kind == .Set_Pipeline &&
+			   gpu.payload(p, gpu.Set_Pipeline).pipeline == pipeline_log.pipeline {
+				pipeline_log.count += 1
+			}
+		}
+	}
+	return null.submit(buffers, queue, wait_for)
+}
+
+// test_fume_preview_frame is the frame of a fume's sequence, which write_test_fume gives one of, or nil without the
+// sequence or while it does not stream.
+@(private = "file")
+test_fume_preview_frame :: proc(r: ^Renderer, guid: format.Guid) -> ^Fume_Stream_Frame {
+	for &entry in r.fumes.sequences {
+		seq, ok := &entry.?
+		if !ok || seq.guid != guid {
+			continue
+		}
+		streaming, is_streaming := &seq.state.(Sequence_Streaming)
+		return is_streaming ? &streaming.current.frames[0] : nil
+	}
+	return nil
+}
+
+// A fume's asset preview plays on a frame of its own: its fume streams, its clock steps by the host's time, also in a
+// frame that does not draw the preview, which keeps its sequence, and the preview marches its frame on the preview's
+// sub-frame, which only a frame that draws the preview marks as drawn. It counts as no late renderer. Once the preview
+// is released, its sequence leaves in the next frame.
+@(test)
+a_fume_preview_plays_on_a_frame_of_its_own :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.transparency_composite}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x09,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	target := extra_target(platform, {32, 32})
+	defer platform.gpu_destroy_texture(target)
+	complete := true
+	previews := []Preview_Desc {
+		{
+			target = target,
+			size = {32, 32},
+			id = 1,
+			material = guid,
+			fume = true,
+			rotation = 1,
+			distance = 4,
+			complete = &complete,
+		},
+	}
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		previews = previews,
+	}
+	pipeline_log = {
+		pipeline = r.fumes.march.pipeline,
+	}
+	platform.gpu_submit = pipeline_counting_submit
+	defer platform.gpu_submit = null.submit
+	seconds := 10.0
+	set_render_clock(r, Fixed_Clock{seconds})
+
+	// The first frame reads the fume's head and copies its frame, which the preview marches from the next.
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, pipeline_log.count, 0)
+	slot, open := r.fumes.previews[1].?
+	testing.expect(t, open && slot.fume == guid)
+	for step in 1 ..= 2 {
+		seconds += 0.01
+		set_render_clock(r, Fixed_Clock{seconds})
+		testing.expect(t, draw_frame(r, rig.w, desc))
+		testing.expect_value(t, pipeline_log.count, step)
+		testing.expect(t, !complete, "a fume's preview draws again in the next frame")
+	}
+	frame := test_fume_preview_frame(r, guid)
+	if !testing.expect(t, frame != nil, "the preview's sequence is not in the pool") {
+		return
+	}
+	resident, is_resident := frame.state.(Frame_Resident)
+	testing.expect(t, is_resident && resident.shown == r.fumes.frame)
+	slot, _ = r.fumes.previews[1].?
+	testing.expectf(t, abs(slot.played - 0.02) < 1e-6, "the clock played %v", slot.played)
+	testing.expect_value(t, fume_stats(r).late, 0)
+	testing.expect_value(t, fume_stats(r).views, 0)
+
+	// A frame without the preview steps its clock and keeps its sequence, and neither marches nor draws its frame.
+	desc.previews = nil
+	seconds += 0.01
+	set_render_clock(r, Fixed_Clock{seconds})
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, pipeline_log.count, 2)
+	slot, _ = r.fumes.previews[1].?
+	testing.expectf(t, abs(slot.played - 0.03) < 1e-6, "the clock played %v", slot.played)
+	frame = test_fume_preview_frame(r, guid)
+	if !testing.expect(t, frame != nil, "the preview's sequence left while it was open") {
+		return
+	}
+	resident, is_resident = frame.state.(Frame_Resident)
+	testing.expect(t, is_resident && resident.shown == r.fumes.frame - 1)
+
+	preview_release(r, 1)
+	testing.expect(t, r.fumes.previews[1] == nil)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(
+		t,
+		test_fume_preview_frame(r, guid) == nil,
+		"the released preview's sequence stayed",
+	)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// A viewport's Fumes toggle turns off the volumes and their shadows in that view alone: it marches nothing and flags
+// no light with a shadow view, while the other view marches and reads the views, which the own view still plans and
+// marches. The Shadows toggle in the own view leaves the volumes and keeps the views, and only its own lights read
+// none. With no view that reads the views, the own view plans none. The stats count the views that marched.
+@(test)
+a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	for p in ([]^Shader_Pipeline{&r.fumes.march, &r.fumes.shadows.march, &r.transparency_composite}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x0a,
+	}
+	write_test_fume(t, rig, guid, .Whole)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {0, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, DEFAULT_FUME_RENDERER)
+	ecs.get(rig.w, e, Fume_Renderer).fume = guid
+	sun := ecs.spawn(rig.w)
+	ecs.add(rig.w, sun, ecs.TRANSFORM_IDENTITY)
+	ecs.add(rig.w, sun, Directional_Light{color = 1, intensity = 1})
+	lamp := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		lamp,
+		ecs.Transform{position = ecs.position_offset({}, {0, 2, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, lamp, Point_Light{color = 1, intensity = 1, range = 5})
+	state_b: View_State
+	view_state_init(&state_b, r)
+	defer view_state_destroy(&state_b, r)
+	target := extra_target(platform, {48, 24})
+	defer platform.gpu_destroy_texture(target)
+	record_a, record_b: View_Record
+	// The second extra view has no size, so it does not draw, and reads no shadow view whatever its toggles.
+	extras := [2]Extra_View {
+		{
+			view = {
+				position = ecs.position_offset({}, {1, 1, 0}),
+				rotation = 1,
+				projection = Perspective{1, 0.05},
+			},
+			size = {48, 24},
+			target = target,
+			state = &state_b,
+			hooks = RECORD_HOOKS,
+		},
+		{},
+	}
+	extras[0].hooks.data = &record_b
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		delta = 1.0 / 60,
+		hooks = RECORD_HOOKS,
+		extra_views = extras[:],
+	}
+	desc.hooks.data = &record_a
+	ready :: proc(r: ^Renderer) -> (n: int) {
+		for slot in r.fumes.shadows.slots {
+			_, ok := slot.(Fume_View_Ready)
+			n += int(ok)
+		}
+		return
+	}
+	// move_lamp moves the lamp, so its view marches again in the next frame.
+	move_lamp :: proc(rig: ^Rig, lamp: ecs.Entity, z: f32) {
+		ecs.get(rig.w, lamp, ecs.Transform).position = ecs.position_offset({}, {0, 2, z})
+	}
+
+	// The first frame copies the fume, which draws from the next.
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.passes["fume march"] == 1 && record_b.passes["fume march"] == 1)
+	testing.expect(t, record_a.fume_lights == 2 && record_b.fume_lights == 2)
+	testing.expect_value(t, fume_stats(r).views, 2)
+	testing.expect_value(t, ready(r), 2)
+
+	// The own view without fumes still plans and marches the views, which the other view reads.
+	desc.disable = {.Fumes}
+	move_lamp(rig, lamp, 6)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.fumes, 0)
+	testing.expect_value(t, record_a.passes["fume march"], 0)
+	testing.expect_value(t, record_a.fume_lights, 0)
+	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect(t, !record_a.world_reads_fume_shadows, "the hidden own view reads the atlas")
+	testing.expect_value(t, record_b.passes["fume march"], 1)
+	testing.expect_value(t, record_b.fume_lights, 2)
+	testing.expect(t, record_b.world_reads_fume_shadows)
+	testing.expect_value(t, fume_stats(r).views, 1)
+	testing.expect_value(t, ready(r), 2)
+
+	// The other view without fumes.
+	desc.disable = {}
+	extras[0].disable = {.Fumes}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.passes["fume march"] == 1 && record_a.fume_lights == 2)
+	testing.expect_value(t, record_b.fumes, 0)
+	testing.expect_value(t, record_b.passes["fume march"], 0)
+	testing.expect_value(t, record_b.fume_lights, 0)
+	testing.expect(t, !record_b.world_reads_fume_shadows)
+	testing.expect_value(t, fume_stats(r).views, 1)
+
+	// The own view without shadows marches the volumes, keeps the views, and flags none of its lights.
+	extras[0].disable = {}
+	desc.disable = {.Shadows}
+	move_lamp(rig, lamp, 5)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume march"], 1)
+	testing.expect_value(t, record_a.fume_lights, 0)
+	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect(
+		t,
+		!record_a.world_reads_fume_shadows,
+		"the own view without shadows reads the atlas",
+	)
+	testing.expect_value(t, record_b.fume_lights, 2)
+	testing.expect_value(t, fume_stats(r).views, 2)
+	testing.expect_value(t, ready(r), 2)
+
+	// With no view that draws and reads them, the own view plans none, and its commit frees every slot.
+	extras[0].disable = {.Fumes}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume march"], 1)
+	testing.expect_value(t, record_a.passes["fume shadows"], 0)
+	testing.expect(t, record_a.fume_lights == 0 && record_b.fume_lights == 0)
+	testing.expect_value(t, ready(r), 0)
+
+	// A view that reads them again has them planned and marched again.
+	extras[0].disable = {}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect_value(t, ready(r), 2)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
 

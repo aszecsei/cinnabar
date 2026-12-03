@@ -43,6 +43,7 @@ static const uint DEBUG_REFLECTIONS = 26;
 static const uint DEBUG_CLOUDS = 27;
 static const uint DEBUG_CIRCLE_OF_CONFUSION = 29;
 static const uint DEBUG_FUME_RATE = 30;
+static const uint DEBUG_FUMES = 31;
 
 // The prepass clears the velocity to render.VELOCITY_NONE where it draws nothing; anything this large is that.
 static const float VELOCITY_NONE = 1000;
@@ -181,6 +182,11 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		color = rate.rgb * lerp(0.2, 1, saturate(rate.a));
 		break;
 	}
+	case DEBUG_FUMES:
+		// The march's light, pre-exposed, and each step's already weighted by the transmittance in front of it: what the
+		// composite adds over the scene behind the volumes.
+		color = cn_texture(push.source).Load(pixel).rgb;
+		break;
 	}
 	cn_rw_texture(push.output)[id.xy] = float4(color, 1);
 }

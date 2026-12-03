@@ -366,6 +366,8 @@ Frame :: struct {
 	// and a game's post effects there, take it.
 	scene_size:               [2]u32,
 	debug_view:               Debug_View,
+	// Frame_Desc.keep_ids: the view keeps the IDs and the depth for the editor's picking and outline.
+	keep_ids:                 bool,
 	// The quality's level of detail error, in pixels.
 	lod_error:                f32,
 	// The directional lights' cascades (see Shadows).
@@ -413,6 +415,13 @@ Frame :: struct {
 	// The fumes' march's light and coverage, which the composite adds and the upscalers' mask reads, or the Fume_Rate
 	// view's colors. Zero without fumes, and in the overdraw view (see docs/rendering/fumes.md#the-composite).
 	fume_light:               Texture,
+	// Under keep_ids, the march's pick: the entity ID that a click on each pixel picks, 0 for none, and its device depth,
+	// which the fume IDs pass writes into the IDs and the depth (see docs/rendering/fumes.md#picking). Zero otherwise.
+	fume_ids:                 Texture,
+	fume_id_depth:            Texture,
+	// The frame's own view's asset previews of fumes, by the preview's id, which begin_fumes finds and the preview's
+	// passes draw (see docs/rendering/fumes.md#previews). nil without any.
+	fume_previews:            []Maybe(Fume_Preview_View),
 	// nil without sprites.
 	sprites:                  ^Sprite_Frame,
 	// The view's sprite renderers, nil without any (see sheet_sprites.odin), and whether the world has any, which
@@ -680,6 +689,7 @@ draw_frame :: proc(r: ^Renderer, w: ^ecs.World, desc: Frame_Desc) -> bool {
 	}
 	own := desc.state != nil ? desc.state : &r.view
 	r.transients = {}
+	r.fumes.views = 0
 	own_target := false
 	for ev in desc.extra_views {
 		own_target ||= ev.rect == nil
@@ -730,10 +740,13 @@ draw_frame :: proc(r: ^Renderer, w: ^ecs.World, desc: Frame_Desc) -> bool {
 	world.cameras = cameras[1:1 + count]
 
 	frame_target := desc.target != {} ? desc.target : r.platform.gpu_frame_target()
+	// The own view sees only the extra views that draw, for what it does for them (see fume_shadows_read).
+	own_desc := desc
+	own_desc.extra_views = extras[:count]
 	ok := draw_view(
 		r,
 		w,
-		desc,
+		own_desc,
 		world,
 		own,
 		output,
@@ -845,6 +858,7 @@ draw_view :: proc(
 		hidden                = desc.hidden,
 		scene_scale           = 1,
 		debug_view            = desc.debug_view,
+		keep_ids              = desc.keep_ids,
 		lod_error             = quality.lod_error,
 		state                 = state,
 		world                 = world,
@@ -916,13 +930,15 @@ draw_view :: proc(
 	ambient := begin_sky(f, settings.sky)
 	begin_clouds(f, settings.clouds, settings.sky, ambient)
 	// The fumes' records and their shadow views come before the lights are uploaded, so the lights that have a view of
-	// them can be flagged.
-	if extra {
-		begin_fumes_draw(f)
-	} else {
-		begin_fumes(f, w, desc.delta, desc.hidden, desc.playing)
+	// them can be flagged. The own view steps and streams them for every view, also one whose toggle turns them off.
+	if !extra {
+		begin_fumes(f, w, desc.delta, desc.hidden, desc.playing, desc.previews)
 	}
-	begin_fume_shadows(f, .Shadows in desc.disable)
+	if !settings.fumes.off {
+		begin_fumes_draw(f)
+	}
+	hidden := .Shadows in desc.disable || settings.fumes.off
+	begin_fume_shadows(f, hidden, !hidden || fume_shadows_read(desc.extra_views))
 	begin_sky_cube(f, settings.sky, settings.reflections.level, ambient)
 	begin_reflection_probes(f, w, desc.hidden, settings.reflections, ambient)
 	assign_shadows(f)
@@ -1050,6 +1066,7 @@ draw_view :: proc(
 	add_debug_view_pass(f)
 	add_post_passes(f)
 	add_transparent_id_pass(f, desc.keep_ids)
+	add_fume_id_pass(f)
 	add_sheet_sprite_id_pass(f, desc.keep_ids)
 
 	if desc.hooks.ui != nil {
@@ -1109,6 +1126,9 @@ draw_view :: proc(
 	r.transients.bytes += g.transients.bytes
 	r.transients.taken += g.transients.taken
 	r.transients.taken_bytes += g.transients.taken_bytes
+	if ok && f.fumes != nil && f.fumes.marched {
+		r.fumes.views += 1
+	}
 	if ok {
 		for &preview in desc.previews {
 			if preview.capture != 0 &&

@@ -201,6 +201,7 @@ static partial class EditorCommands
     public const string ToneMapping = "view.toneMapping";
     public const string Fog = "view.fog";
     public const string Clouds = "view.clouds";
+    public const string Fumes = "view.fumes";
     public const string AmbientOcclusion = "view.ambientOcclusion";
     public const string GlobalIllumination = "view.globalIllumination";
     public const string Shadows = "view.shadows";
