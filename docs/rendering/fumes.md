@@ -61,7 +61,7 @@ A slot's clock gives a time in the sequence: the renderer's `time` plus the time
 
 ## The pool and the stream
 
-One buffer holds the frames that the renderers show and the frames that they show next. Its size is the quality's `fume_pool`, 256 MiB at High (see [Levels](#levels)). It is made when a frame first needs a range of it. It does not count toward `Quality.residency_budget`, as the other pools' pages do not. The frames stream into it, as [mesh pages](assets.md#mesh-pages) and [virtual texture pages](assets.md#virtual-textures) do.
+One buffer holds the frames that the renderers show and the frames that they show next. Its size is the quality's `fume_pool`, 256 MiB at High (see [Levels](#levels)). It is made when a frame first needs a range of it, and stays for the renderer's life, as the mesh and texture pools do, until its size changes. It does not count toward `Quality.residency_budget`, as the other pools' pages do not. The frames stream into it, as [mesh pages](assets.md#mesh-pages) and [virtual texture pages](assets.md#virtual-textures) do.
 
 - **What stays resident.** The asset runtime holds a fume's head alone: its header and its frames' table (see [Content: The blob](../content/kinds/fumes.md#the-blob)). Each frame's block stays in the blob's file until a renderer asks for it.
 - **Streams.** A sequence streams one version of its blob at one copy: the frames at full resolution, or the copy at half the resolution, which Low and Medium take where the asset has one. A stream keeps what its frames need of the head, so they draw after the asset's data changes.
@@ -82,6 +82,7 @@ One buffer holds the frames that the renderers show and the frames that they sho
 - **The most wanted first.** Every renderer's shown frame comes before any frame ahead, and nearer frames ahead before farther ones (`stream_fume_frames`).
 - **Reads.** A frame that is asked for and absent begins a read of its block from the blob's file (`file_read_begin`), at most `FUME_READS` (16) open at once. A read begins only while the file has the time that the stream's head was read at: a blob that the cooker wrote over it is the next version's. A read that nothing asks for in `FUME_FORGET_FRAMES` (30) frames ends.
 - **A blob in memory.** Where the asset's data holds the whole blob, as from an older bundle, or on a platform without ranged reads, a frame copies from the data with no read.
+- **A head that cannot be read from.** A head alone whose file cannot be read a part at a time, as a bundle that compresses the blob, refuses its version, which is logged once, rather than draw nothing in silence.
 
 ### The copy
 
@@ -119,7 +120,7 @@ A new version of a fume's blob, or a level that takes the other copy, begins a n
 
 ### The pool's size
 
-The pool's size is the quality's `fume_pool`, from `MIN_FUME_POOL` (16) to `MAX_FUME_POOL` (2,048) MiB, and at most a quarter of the device's video memory, as the mesh and texture pools are (see [Quality](quality.md#levels)). A new size makes the pool again: every frame in it leaves, the old buffer goes once the GPU is done with it, and every frame streams in again. A pool that cannot be made is logged once, and is tried again after `RESIDENT_RETRY_FRAMES` (60).
+The pool's size is the quality's `fume_pool`, from `MIN_FUME_POOL` (16) to `MAX_FUME_POOL` (2,048) MiB, and at most a quarter of the device's video memory, as the mesh and texture pools are (see [Quality](quality.md#levels)). A new size makes the pool again: every frame in it leaves, the old buffer goes once the GPU is done with it, and every frame streams in again. A pool that cannot be made is logged once for each size, and is tried again after `RESIDENT_RETRY_FRAMES` (60).
 
 ### Stats and render out
 

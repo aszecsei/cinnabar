@@ -178,11 +178,9 @@ Fumes :: struct {
 	// The host's time at the last frame, and the time since then, which the renderers that the editor plays step by.
 	last_wall:     f64,
 	wall_delta:    f32,
-	// Logged once: a renderer that found no slot or no sequence, a view with more renderers than it draws, and a pool
-	// that could not be made.
+	// Logged once: a renderer that found no slot or no sequence, and a view with more renderers than it draws.
 	full_logged:   bool,
 	view_logged:   bool,
-	pool_logged:   bool,
 }
 
 // Fume_Pool is the pool's state: not made yet (nil), made at a size with its free ranges, or failed at a size, which is
@@ -491,13 +489,12 @@ Fume_Victim :: struct {
 	ahead:    u32,
 }
 
-// Fume_Eviction is the frames that may leave the pool this frame, in their order (see fume_victims), made when a range
+// Fume_Eviction is the frames that may leave the pool this frame, in their order (see fume_victims), nil until a range
 // first does not fit, and how many of them have left.
 @(private)
 Fume_Eviction :: struct {
-	victims: []Fume_Victim,
+	victims: Maybe([]Fume_Victim),
 	next:    int,
-	made:    bool,
 }
 
 // Fume_Load is a frame that this frame copies into the pool: which frame of which sequence's stream, its range, its
@@ -1482,7 +1479,7 @@ fume_frame_range :: proc(state: Fume_Frame_State) -> Pool_Range {
 }
 
 // fume_pool_made is the pool, which it makes at the quality's size when a frame first wants a range. It is nil while
-// the pool cannot be made, which is tried again RESIDENT_RETRY_FRAMES after it failed, and logged once.
+// the pool cannot be made, which is tried again RESIDENT_RETRY_FRAMES after it failed, and logged once for each size.
 @(private = "file")
 fume_pool_made :: proc(fs: ^Fumes, platform: ^core.Platform_API) -> ^Fume_Pool_Made {
 	switch &p in fs.pool {
@@ -1499,12 +1496,12 @@ fume_pool_made :: proc(fs: ^Fumes, platform: ^core.Platform_API) -> ^Fume_Pool_M
 		nil,
 	)
 	if buffer == {} {
-		if !fs.pool_logged {
+		// A pool that fails again at the same size is not logged again.
+		if failed, was_failed := fs.pool.(Fume_Pool_Failed); !was_failed || failed.bytes != bytes {
 			log.warnf(
 				"render: the fume pool of %d MiB could not be made, so no fume draws",
 				bytes / mem.Megabyte,
 			)
-			fs.pool_logged = true
 		}
 		change_fume_pool(fs, platform, Fume_Pool_Failed{bytes, fs.frame})
 		return nil
@@ -1539,15 +1536,16 @@ take_fume_range :: proc(
 		if first, fits := pool_allocate(&pool.free, units); fits {
 			return {first, units}, true
 		}
-		if !eviction.made {
-			eviction.victims = fume_victims(fs, platform.frame_allocator)
-			eviction.made = true
+		victims, listed := eviction.victims.?
+		if !listed {
+			victims = fume_victims(fs, platform.frame_allocator)
+			eviction.victims = victims
 		}
-		if eviction.next == len(eviction.victims) {
+		if eviction.next == len(victims) {
 			return
 		}
 		// The victims that are asked for come last, the farthest ahead first, so none after this one is farther ahead.
-		v := eviction.victims[eviction.next]
+		v := victims[eviction.next]
 		if v.asked && v.ahead <= ahead {
 			return
 		}
@@ -1700,7 +1698,7 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 		}
 	}
 	for ask in asks {
-		if fs.open_reads >= FUME_READS || platform.file_read_begin == nil {
+		if fs.open_reads >= FUME_READS {
 			break
 		}
 		seq := (&fs.sequences[ask.sequence].?) or_continue
@@ -1710,10 +1708,26 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 		if frame.state != nil || stream.whole {
 			continue
 		}
+		// A head alone whose blocks cannot be read from its file would never draw: its version is refused.
+		location, found := asset.blob_location(assets, seq.guid)
+		if platform.file_read_begin == nil || !found || !location.raw {
+			data, _ := asset.data(assets, seq.handle)
+			blob, is_fume := format.fume_view(data)
+			reason := "has its frames in its file, which cannot be read a part at a time here"
+			refuse_fume_sequence(
+				fs,
+				platform,
+				seq,
+				stream.version,
+				data,
+				is_fume ? blob : nil,
+				reason,
+			)
+			continue
+		}
 		// A read begins only while the file is the one that the stream's head came from: a blob cooked over it is the
 		// next version's.
-		location := asset.blob_location(assets, seq.guid) or_continue
-		if !location.raw || platform.file_modified(location.path) != stream.modified {
+		if platform.file_modified(location.path) != stream.modified {
 			continue
 		}
 		record := stream.records[ask.frame]
