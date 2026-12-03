@@ -388,6 +388,66 @@ the_clouds_key_reads_writes_and_may_be_missing :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// The fumes' level and their pool's budget are quality keys, which a file from before them leaves at the preset's. The
+// pool is from 16 MiB to 2048 MiB and a quarter of the video memory, 0 giving 256.
+@(test)
+the_fume_keys_read_write_and_may_be_missing :: proc(t: ^testing.T) {
+	caps := render.Caps{}
+	s: Settings
+	problems := make([dynamic]string, context.temp_allocator)
+	parse("quality.preset = Medium\n", &s, &problems)
+	testing.expect_value(t, len(problems), 0)
+	testing.expect(t, .Fumes not_in s.quality_given && .Fume_Pool not_in s.quality_given)
+	q := quality(s, caps)
+	testing.expect_value(t, q.fumes, render.Quality_Level.Medium)
+	testing.expect_value(t, q.fume_pool, render.FUME_POOLS[.Medium])
+
+	// The keys replace the preset's, and a value that does not fit is a problem.
+	s = {}
+	parse(
+		"quality.preset = Medium\nquality.fumes = Ultra\nquality.fumes = Thick\nquality.fume_pool = 96\nquality.fume_pool = 4096\n",
+		&s,
+		&problems,
+	)
+	testing.expect_value(t, len(problems), 2)
+	testing.expect_value(
+		t,
+		problems[0],
+		`3: quality.fumes takes Low, Medium, High, Ultra, not "Thick"`,
+	)
+	testing.expect_value(
+		t,
+		problems[1],
+		`5: quality.fume_pool takes a whole number of MiB from 16 to 2048, not "4096"`,
+	)
+	q = quality(s, caps)
+	testing.expect_value(t, q.fumes, render.Quality_Level.Ultra)
+	testing.expect_value(t, q.fume_pool, 96)
+	testing.expect_value(t, render.quality_preset(q, caps), render.Quality_Preset.Custom)
+
+	// The pool keeps to its bounds and to a quarter of the video memory, and each preset's fits that too.
+	testing.expect_value(t, render.clamp_quality({fume_pool = 1}, caps).fume_pool, 16)
+	testing.expect_value(t, render.clamp_quality({}, caps).fume_pool, 256)
+	small := render.Caps {
+		video_memory = 1 << 30,
+	}
+	testing.expect_value(t, render.clamp_quality({fume_pool = 2048}, small).fume_pool, 256)
+	testing.expect_value(t, render.preset_quality(.Ultra, small).fume_pool, 256)
+	testing.expect_value(t, render.preset_quality(.Low, small).fume_pool, 64)
+
+	// They write and read back.
+	values := quality_values(q, caps)
+	testing.expect(t, values[.Fumes] == "Ultra" && values[.Fume_Pool] == "96")
+	written: Settings
+	text := ""
+	for value, k in values {
+		text = set_value(text, QUALITY_KEY_NAMES[k], value)
+	}
+	parse(text, &written)
+	testing.expect_value(t, quality(written, caps), q)
+	free_all(context.temp_allocator)
+}
+
 @(test)
 a_saved_world_probes_technique_reads_as_the_split_cascades :: proc(t: ^testing.T) {
 	// World_Probes was Split_Cascades' name: a file that a build before the rename saved reads without a problem, and

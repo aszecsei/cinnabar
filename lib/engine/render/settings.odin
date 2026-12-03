@@ -343,6 +343,8 @@ Frame_Settings :: struct {
 	sky:               Sky_Settings,
 	// The clouds above it (see clouds.odin).
 	clouds:            Cloud_Settings,
+	// The fumes' level (see fumes.odin).
+	fumes:             Fume_Settings,
 	// The game's post effects' settings, by their index in Renderer.effects (see register_post_effect).
 	effects:           []Effect_Settings,
 }

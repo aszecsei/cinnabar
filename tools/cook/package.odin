@@ -433,9 +433,12 @@ encode_blobs :: proc(blobs: []Package_Blob) -> []format.Bundle_Blob {
 }
 
 // blob_is_ranged is whether something reads ranges of a blob from its file: a sound that streams, a paged mesh's pages,
-// and a virtual texture's.
+// a virtual texture's, and a fume's frames.
 blob_is_ranged :: proc(b: Package_Blob) -> bool {
 	#partial switch b.kind {
+	case .Fume:
+		_, fume := format.fume_head_size(b.data)
+		return fume
 	case .Audio:
 		blob, ok := format.audio_view(b.data)
 		return ok && bool(blob.stream)

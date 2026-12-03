@@ -142,9 +142,10 @@ loading_twice_gives_the_same_handle :: proc(t: ^testing.T) {
 	testing.expect_value(t, guid(&f.assets, a), test_guid(1))
 }
 
-// A paged mesh's blob is its head and then the pages that stream, and only the head is loaded.
+// A paged mesh's blob is its head and then the pages that stream, and a fume's is its head and then the frames that
+// stream. Only the head is loaded.
 @(test)
-a_paged_mesh_loads_only_its_head :: proc(t: ^testing.T) {
+a_paged_mesh_and_a_fume_load_only_their_heads :: proc(t: ^testing.T) {
 	f := setup(t)
 	defer teardown(f)
 	stream := make([]byte, 4096, context.temp_allocator)
@@ -197,6 +198,39 @@ a_paged_mesh_loads_only_its_head :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, modified(&f.assets, h), f.platform.file_modified(path))
 	testing.expect_value(t, modified(&f.assets, {}), 0)
+
+	layout := format.fume_frame_layout({1, 1, 1}, 1)
+	frame := format.Fume_Frame {
+		brick_count = 1,
+		extent      = {1, 1, 1},
+		size        = u32(layout.size),
+		groups      = u32(layout.groups),
+		bricks      = u32(layout.bricks),
+		ranges      = u32(layout.ranges),
+		occlusion   = u32(layout.occlusion),
+	}
+	fume := format.fume_write(
+		{
+			guid = test_guid(5),
+			frame_count = 1,
+			mip_count = 1,
+			rate = 30,
+			voxel = 0.1,
+			frames = {{frame, make([]byte, 4096, context.temp_allocator)}},
+		},
+		context.temp_allocator,
+	)
+	fume_path := fmt.tprintf("%s/%s.blob", f.dir, format.guid_format(test_guid(5), &buffer))
+	testing.expect(t, os.write_entire_file(fume_path, fume) == nil)
+	fume_handle, fume_ok := load(&f.assets, test_guid(5))
+	testing.expect(t, fume_ok)
+	fume_head, _ := data(&f.assets, fume_handle)
+	fume_blob, fume_view_ok := format.fume_view(fume_head)
+	testing.expect(t, fume_view_ok, "the head alone is a fume blob")
+	if fume_view_ok {
+		testing.expect_value(t, len(fume_head), int(fume_blob.head_size))
+		testing.expect_value(t, fume_blob.file_size, u64(len(fume)))
+	}
 
 	// A blob that is not a paged mesh loads whole.
 	write_blob(t, f, test_guid(1), 7, time.now())

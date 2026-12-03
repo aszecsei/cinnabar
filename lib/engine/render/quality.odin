@@ -163,6 +163,9 @@ Quality :: struct {
 	fog:                Quality_Level,
 	// The clouds' march, shadow map and history (CLOUD_PARAMS, see clouds.odin).
 	clouds:             Quality_Level,
+	// The fumes' copy, march and shadow views (FUME_PARAMS and FUME_SHADOW_PARAMS, see docs/rendering/fumes.md#levels).
+	// It has no Off: a scene without a Fume_Renderer adds no passes.
+	fumes:              Quality_Level,
 	aa:                 Aa_Technique,
 	// The denoiser of the traced light, which gives the technique's own filter where the device has no other.
 	denoiser:           Denoiser_Technique,
@@ -196,6 +199,10 @@ Quality :: struct {
 	// How many mips coarser than their size on the screen says the textures of materials stream, from MIN_TEXTURE_MIP_BIAS
 	// to MAX_TEXTURE_MIP_BIAS: a negative number is finer.
 	texture_mip_bias:   i8,
+	// The budget of the pool of fume frames in MiB, from MIN_FUME_POOL to MAX_FUME_POOL and at most a quarter of the
+	// device's video memory, 0 giving DEFAULT_FUME_POOL: the frames of the playing sequences that are resident at once
+	// (see docs/rendering/fumes.md#the-pool-and-the-stream).
+	fume_pool:          u32,
 }
 
 // Caps are what the device can do that quality depends on, from Platform_API.gpu_features and gpu_adapter.
@@ -250,6 +257,19 @@ TEXTURE_POOLS := [Quality_Level]u32 {
 MIN_TEXTURE_POOL :: 16
 MAX_TEXTURE_POOL :: 3584
 DEFAULT_TEXTURE_POOL :: 1024
+
+// The pool of fume frames' budget at each level, in MiB.
+@(rodata)
+FUME_POOLS := [Quality_Level]u32 {
+	.Low    = 64,
+	.Medium = 128,
+	.High   = 256,
+	.Ultra  = 512,
+}
+// The least is twice MAX_FUME_FRAME_BYTES, so that the largest frame fits beside the one that a renderer shows.
+MIN_FUME_POOL :: 16
+MAX_FUME_POOL :: 2048
+DEFAULT_FUME_POOL :: 256
 
 // The most anisotropy that a texture's sampler takes at each level.
 @(rodata)
@@ -351,6 +371,7 @@ preset_quality :: proc(preset: Quality_Preset, caps: Caps) -> Quality {
 		reflections = {technique = reflections, level = level},
 		fog = level,
 		clouds = level,
+		fumes = level,
 		aa = .Taa,
 		depth_of_field = dof,
 		render_scale = 1,
@@ -361,6 +382,7 @@ preset_quality :: proc(preset: Quality_Preset, caps: Caps) -> Quality {
 		residency_budget = min(RESIDENCY_BUDGETS[level], max_residency_budget(caps)),
 		residency_idle = RESIDENCY_IDLES[level],
 		texture_mip_bias = TEXTURE_MIP_BIASES[level],
+		fume_pool = min(FUME_POOLS[level], max_fume_pool(caps)),
 	}
 }
 
@@ -391,6 +413,15 @@ max_texture_pool :: proc(caps: Caps) -> u32 {
 		return MAX_TEXTURE_POOL
 	}
 	return u32(clamp(caps.video_memory / 4 / mem.Megabyte, MIN_TEXTURE_POOL, MAX_TEXTURE_POOL))
+}
+
+// max_fume_pool is the most that a device's pool of fume frames may be, in MiB: a quarter of its video memory, and all
+// of MAX_FUME_POOL when that is unknown.
+max_fume_pool :: proc(caps: Caps) -> u32 {
+	if caps.video_memory == 0 {
+		return MAX_FUME_POOL
+	}
+	return u32(clamp(caps.video_memory / 4 / mem.Megabyte, MIN_FUME_POOL, MAX_FUME_POOL))
 }
 
 // quality_preset is the preset that a quality is, or Custom.
@@ -445,6 +476,7 @@ clamp_quality :: proc(q: Quality, caps: Caps) -> Quality {
 	q.reflections.level = clamp_enum(q.reflections.level, .High)
 	q.fog = clamp_enum(q.fog, .High)
 	q.clouds = clamp_enum(q.clouds, .High)
+	q.fumes = clamp_enum(q.fumes, .High)
 	q.aa = clamp_enum(q.aa, .Off)
 	q.depth_of_field = clamp_enum(q.depth_of_field, .Off)
 	if kind, upscales := upscaler_kind(q.aa); upscales && kind not_in caps.upscalers {
@@ -480,6 +512,11 @@ clamp_quality :: proc(q: Quality, caps: Caps) -> Quality {
 		MAX_RESIDENCY_IDLE,
 	)
 	q.texture_mip_bias = clamp(q.texture_mip_bias, MIN_TEXTURE_MIP_BIAS, MAX_TEXTURE_MIP_BIAS)
+	q.fume_pool = clamp(
+		q.fume_pool > 0 ? q.fume_pool : DEFAULT_FUME_POOL,
+		MIN_FUME_POOL,
+		max_fume_pool(caps),
+	)
 	return q
 }
 
@@ -516,6 +553,7 @@ apply_quality :: proc(settings: ^Frame_Settings, q: Quality) {
 	settings.reflections.off ||= q.reflections.technique == .Off
 	settings.fog.level = q.fog
 	settings.clouds.level = q.clouds
+	settings.fumes.level = q.fumes
 	settings.post.aa = q.aa
 	settings.post.no_aa ||= q.aa == .Off
 	settings.post.dof = q.depth_of_field

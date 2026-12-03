@@ -98,6 +98,8 @@ Session :: struct {
 	pages_streamed:    u64,
 	// The bytes of virtual texture pages that the renderer had streamed when the stats were last sent.
 	texture_bytes:     u64,
+	// The bytes of fume frames that the renderer had streamed when the stats were last sent.
+	fume_bytes:        u64,
 	// The material editor's previews, by ID, and the one to draw next (see preview.odin).
 	previews:          [MAX_PREVIEWS]Preview,
 	next_preview:      int,
@@ -628,6 +630,13 @@ poll :: proc(
 			fumes := render.fume_stats(e.renderer)
 			stats.fume_frames, stats.fume_pool_bytes, stats.fume_pool_capacity =
 				fumes.frames, fumes.bytes, fumes.capacity
+			stats.fume_frames_wanted, stats.fume_late = fumes.wanted, fumes.late
+			if fumes.streamed >= s.fume_bytes && stats_interval > 0 {
+				stats.fume_streamed_bytes = u32(
+					min(f64(fumes.streamed - s.fume_bytes) / stats_interval, f64(max(u32))),
+				)
+			}
+			s.fume_bytes = fumes.streamed
 			shadows := render.fume_shadow_stats(e.renderer)
 			stats.fume_shadow_views, stats.fume_shadow_ready =
 				u32(shadows.views), u32(shadows.ready)

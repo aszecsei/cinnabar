@@ -802,8 +802,9 @@ modified :: proc(a: ^Assets, h: Handle) -> i64 {
 	return r != nil ? r.modified : 0
 }
 
-// read_head reads a paged mesh's or a virtual texture's head from its blob at offset in a file: the blob without the pages that stream (see
-// docs/content/blobs-and-loading.md#loading). It gives nil for any other blob, and for a platform without ranged reads.
+// read_head reads a paged mesh's, a virtual texture's or a fume's head from its blob at offset in a file: the blob
+// without the pages or the frames that stream (see docs/content/blobs-and-loading.md#loading). It gives nil for any
+// other blob, and for a platform without ranged reads.
 @(private)
 read_head :: proc(a: ^Assets, path: string, offset: i64) -> []byte {
 	if a.platform.file_read_range == nil {
@@ -812,6 +813,7 @@ read_head :: proc(a: ^Assets, path: string, offset: i64) -> []byte {
 	Start :: struct #align (format.BLOB_ALIGN) {
 		bytes: [size_of(format.Mesh_Blob)]byte,
 	}
+	#assert(size_of(format.Fume_Blob) <= size_of(format.Mesh_Blob))
 	start: Start
 	// A texture's blob is smaller than a mesh's, so the start can be short.
 	count := a.platform.file_read_range(path, offset, start.bytes[:])
@@ -819,6 +821,10 @@ read_head :: proc(a: ^Assets, path: string, offset: i64) -> []byte {
 	if size == 0 && count >= size_of(format.Texture_Blob) {
 		head_size, virtual := format.texture_head_size(start.bytes[:count])
 		size = int(head_size) if virtual else 0
+	}
+	if size == 0 && count >= size_of(format.Fume_Blob) {
+		head_size, fume := format.fume_head_size(start.bytes[:count])
+		size = int(head_size) if fume else 0
 	}
 	if size == 0 {
 		return nil
@@ -912,7 +918,7 @@ readable :: proc(a: ^Assets, guid: format.Guid) {
 
 // read_bundled reads a blob from the open bundle that has it. A GUID that no open bundle has may be a level's scene, so
 // it opens <guid>.cbb, if there is one, and looks again. A blob that the bundle stores as it is reads as a loose blob
-// does, a paged mesh's head alone, and one that it compresses is decompressed into the asset allocator.
+// does, a paged mesh's or a fume's head alone, and one that it compresses is decompressed into the asset allocator.
 @(private)
 read_bundled :: proc(
 	a: ^Assets,
@@ -936,7 +942,7 @@ read_bundled :: proc(
 	path = bundle_path(a, source, string(b.name[:b.name_len]))
 	switch entry.codec {
 	case .None:
-		if entry.kind == .Mesh {
+		if entry.kind == .Mesh || entry.kind == .Fume {
 			data = read_head(a, path, i64(entry.offset))
 		}
 		if data == nil {

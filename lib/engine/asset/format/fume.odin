@@ -106,6 +106,11 @@ Fume_Blob :: struct {
 	// The path relative to the content root, prefixed with the root's name, such as "game/fumes/smoke.fume".
 	source_path: Slice,
 	padding:     u32,
+	// The blob's first head_size bytes are all that a reader needs before a frame: the blob without the frames' blocks,
+	// which follow it. The asset runtime loads only these, and the renderer reads each block from the file when it
+	// streams the frame. file_size is the whole blob.
+	head_size:   u64,
+	file_size:   u64,
 }
 
 fume_layout :: proc() -> u64 {
@@ -147,11 +152,18 @@ fume_frame_layout :: proc "contextless" (
 }
 
 // fume_view checks a fume blob: its header, its layout, its counts, and that each frame's block is inside it with parts
-// that fit the frame's counts.
+// that fit the frame's counts. data is the whole blob or its head alone: the blocks are checked against the blob's
+// file_size, and each block's contents by fume_frame_parts when it is read.
 fume_view :: proc(data: []byte) -> (blob: ^Fume_Blob, ok: bool) {
 	blob = blob_open(data, .Fume, fume_layout(), Fume_Blob) or_return
-	if !slice_fits(data, blob.frames, size_of(Fume_Frame), align_of(Fume_Frame)) ||
-	   !slice_fits(data, blob.source_path, 1, 1) {
+	if blob.head_size < size_of(Fume_Blob) ||
+	   blob.head_size > blob.file_size ||
+	   blob.head_size > u64(len(data)) {
+		return nil, false
+	}
+	head := data[:blob.head_size]
+	if !slice_fits(head, blob.frames, size_of(Fume_Frame), align_of(Fume_Frame)) ||
+	   !slice_fits(head, blob.source_path, 1, 1) {
 		return nil, false
 	}
 	if blob.frame_count == 0 ||
@@ -168,17 +180,35 @@ fume_view :: proc(data: []byte) -> (blob: ^Fume_Blob, ok: bool) {
 		return nil, false
 	}
 	for f in frames {
-		if !fume_frame_fits(data, f) {
+		if !fume_frame_fits(blob, f) {
 			return nil, false
 		}
 	}
 	return blob, true
 }
 
-// fume_frame_fits is whether a frame's block is inside the blob, and its record fits its counts.
+// fume_head_size is how many of a blob's first bytes a reader needs, from at least its first size_of(Fume_Blob) bytes:
+// a fume's head. It is false for any other blob.
+fume_head_size :: proc(start: []byte) -> (size: u64, ok: bool) {
+	blob := blob_open(start, .Fume, fume_layout(), Fume_Blob) or_return
+	if blob.head_size < size_of(Fume_Blob) || blob.head_size > blob.file_size {
+		return
+	}
+	return blob.head_size, true
+}
+
+// fume_has_blocks is whether data holds the whole blob, and so the frames' blocks, and not its head alone.
+fume_has_blocks :: proc "contextless" (data: []byte, blob: ^Fume_Blob) -> bool {
+	return u64(len(data)) >= blob.file_size
+}
+
+// fume_frame_fits is whether a frame's block is past the head and inside the blob, and its record fits its counts.
 @(private = "file")
-fume_frame_fits :: proc "contextless" (data: []byte, f: Fume_Frame) -> bool {
-	if f.offset > u64(len(data)) || u64(f.compressed_size) > u64(len(data)) - f.offset {
+fume_frame_fits :: proc "contextless" (blob: ^Fume_Blob, f: Fume_Frame) -> bool {
+	if f.compressed_size > 0 &&
+	   (f.offset < blob.head_size ||
+			   f.offset > blob.file_size ||
+			   u64(f.compressed_size) > blob.file_size - f.offset) {
 		return false
 	}
 	return fume_frame_counts_fit(f) && (f.size == 0) == (f.compressed_size == 0)
@@ -220,8 +250,8 @@ fume_frame :: proc "contextless" (data: []byte, blob: ^Fume_Blob, mip, index: u3
 	return fume_frames(data, blob)[mip * blob.frame_count + index]
 }
 
-// fume_frame_block is a frame's LZ4 block, which fume_view has checked is inside the blob. It is empty for a frame
-// without density.
+// fume_frame_block is a frame's LZ4 block, which fume_view has checked is inside the blob, from data that holds the
+// whole blob (fume_has_blocks). It is empty for a frame without density.
 fume_frame_block :: proc "contextless" (data: []byte, f: Fume_Frame) -> []byte {
 	return data[f.offset:][:f.compressed_size]
 }
@@ -388,12 +418,13 @@ Fume_Contents :: struct {
 	source_path: string,
 }
 
-// fume_write builds a fume blob: its header, its table of frames, its source path, and then the frames' blocks, so the
-// slices stay near the start whatever the blocks' size.
+// fume_write builds a fume blob: its head, which is its header, its table of frames and its source path, and then the
+// frames' blocks, so the slices stay near the start whatever the blocks' size, and a reader can load the head alone.
 fume_write :: proc(contents: Fume_Contents, allocator := context.allocator) -> []byte {
 	buffer := make([dynamic]byte, size_of(Fume_Blob), allocator)
 	frames := reserve_records(&buffer, Fume_Frame, len(contents.frames))
 	source_path := append_bytes(&buffer, transmute([]byte)contents.source_path)
+	head_size := u64(len(buffer))
 	for e, i in contents.frames {
 		record := e.record
 		record.offset = 0
@@ -426,6 +457,8 @@ fume_write :: proc(contents: Fume_Contents, allocator := context.allocator) -> [
 		bounds_max = contents.bounds_max,
 		frames = frames,
 		source_path = source_path,
+		head_size = head_size,
+		file_size = u64(len(buffer)),
 	}
 	mem.copy(raw_data(buffer), &blob, size_of(blob))
 	return buffer[:]

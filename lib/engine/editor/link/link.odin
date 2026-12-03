@@ -1486,11 +1486,16 @@ Game_Stats :: struct {
 	// The bytes that the reflections keep between frames: the probes' cubes and the screen-space or traced
 	// reflections' histories (see render.reflection_memory).
 	reflection_memory:          u64,
-	// The pool of fume frames: the frames that are resident, the bytes that the sequences' frames take of it, and its
-	// bytes, 0 before a fume renderer asks for a sequence (see docs/rendering/fumes.md#the-pool).
+	// The pool of fume frames: the frames that are resident, the bytes that they take of it, and its bytes, 0 before a
+	// frame takes a range of it; the frames that the renderers asked for in the last frame that are not resident, the
+	// renderers that drew another frame than their clock's or none, and the bytes a second that the frames since the last
+	// stats copied into it (see docs/rendering/fumes.md#the-pool-and-the-stream).
 	fume_frames:                u32,
 	fume_pool_bytes:            u64,
 	fume_pool_capacity:         u64,
+	fume_frames_wanted:         u32,
+	fume_late:                  u32,
+	fume_streamed_bytes:        u32,
 	// The lights' shadow views of the fumes, as the last frame that executed planned them: the views with a slot, those
 	// whose light reads them, those that wait for their first march, those that marched in it, and the most frames that a
 	// view's texels are old (see docs/rendering/fumes.md#shadows).

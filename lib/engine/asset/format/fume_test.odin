@@ -77,6 +77,21 @@ fume_blobs_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, blob.albedo, [3]f32{0.8, 0.7, 0.6})
 	testing.expect_value(t, blob_string(data, blob.source_path), "game/fumes/puff.fume")
 	testing.expect_value(t, len(fume_frames(data, blob)), 4)
+	// The head is everything before the frames' blocks, which follow it to the blob's end.
+	testing.expect_value(t, blob.file_size, u64(len(data)))
+	testing.expect_value(t, blob.head_size, u64(len(data) - 10))
+	testing.expect(t, fume_has_blocks(data, blob))
+	head_size, is_fume := fume_head_size(data)
+	testing.expect(t, is_fume && head_size == blob.head_size)
+	head := aligned(data[:head_size])
+	head_blob, head_ok := fume_view(head)
+	testing.expect(t, head_ok, "the head alone checks")
+	if head_ok {
+		testing.expect(t, !fume_has_blocks(head, head_blob))
+		testing.expect_value(t, fume_frame(head, head_blob, 1, 1).origin, [3]i32{32, 0, 0})
+	}
+	_, head_ok = fume_view(aligned(data[:head_size - 1]))
+	testing.expect(t, !head_ok, "a head cut short")
 	f := fume_frame(data, blob, 0, 0)
 	testing.expect_value(t, f.compressed_size, 5)
 	testing.expect_value(t, f.origin, [3]i32{-16, 0, 8})
@@ -146,8 +161,14 @@ a_fume_blob_that_is_wrong_is_refused :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	_, ok = blob_open(data, .Fume, fume_layout() + 1, Fume_Blob)
 	testing.expect(t, !ok, "a blob of another layout")
-	_, ok = fume_view(data[:len(data) - 1])
+	short := aligned(data)
+	(^Fume_Blob)(raw_data(short)).file_size -= 1
+	_, ok = fume_view(short)
 	testing.expect(t, !ok, "a frame's block past the blob's end")
+	inside := aligned(data)
+	(^Fume_Blob)(raw_data(inside)).head_size += 1
+	_, ok = fume_view(inside)
+	testing.expect(t, !ok, "a frame's block inside the head")
 	_, ok = fume_view(data[:size_of(Fume_Blob) - 1])
 	testing.expect(t, !ok, "a blob cut short")
 

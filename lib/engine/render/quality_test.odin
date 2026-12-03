@@ -240,6 +240,7 @@ quality_keeps_to_what_the_device_can_do :: proc(t: ^testing.T) {
 	bad.gi.technique = Gi_Technique(200)
 	bad.reflections = {Reflection_Technique(200), Quality_Level(200)}
 	bad.clouds = Quality_Level(200)
+	bad.fumes = Quality_Level(200)
 	bad.aa = Aa_Technique(200)
 	bad.render_scale = 0.1
 	clamped := clamp_quality(bad, {})
@@ -261,6 +262,7 @@ quality_keeps_to_what_the_device_can_do :: proc(t: ^testing.T) {
 	testing.expect_value(t, clamped.gi.technique, Gi_Technique.Off)
 	testing.expect_value(t, clamped.reflections, Reflection_Quality{.Off, .High})
 	testing.expect_value(t, clamped.clouds, Quality_Level.High)
+	testing.expect_value(t, clamped.fumes, Quality_Level.High)
 	testing.expect_value(t, clamped.aa, Aa_Technique.Off)
 
 	// An upscaler that the device does not run gives temporal AA, which upscales too.

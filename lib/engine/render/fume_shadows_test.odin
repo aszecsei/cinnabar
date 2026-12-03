@@ -148,7 +148,7 @@ replan :: proc(
 @(test)
 a_shadow_view_marches_again_only_when_what_it_holds_changes :: proc(t: ^testing.T) {
 	slots: [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot
-	p := FUME_SHADOW_PARAMS
+	p := FUME_SHADOW_PARAMS[.High]
 	wants := []Fume_Shadow_Want{test_want(1, 64)}
 	plan := replan(&slots, p, wants, 1)
 	first := plan.planned[0]
@@ -187,7 +187,7 @@ the_budget_marches_views_without_texels_first_then_the_furthest_behind_for_their
 	t: ^testing.T,
 ) {
 	slots: [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot
-	p := FUME_SHADOW_PARAMS
+	p := FUME_SHADOW_PARAMS[.High]
 	p.updates = 1
 	wants := []Fume_Shadow_Want{test_want(1, 64), test_want(2, 64), test_want(3, 64)}
 	for frame in 1 ..= 3 {
@@ -221,7 +221,7 @@ the_budget_marches_views_without_texels_first_then_the_furthest_behind_for_their
 @(test)
 a_view_whose_slot_moves_waits_as_pending_when_the_budget_leaves_it_out :: proc(t: ^testing.T) {
 	slots: [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot
-	p := FUME_SHADOW_PARAMS
+	p := FUME_SHADOW_PARAMS[.High]
 	wants := []Fume_Shadow_Want{test_want(1, 64), test_want(2, 64)}
 	replan(&slots, p, wants, 1)
 	p.updates = 0
@@ -245,7 +245,7 @@ a_view_whose_slot_moves_waits_as_pending_when_the_budget_leaves_it_out :: proc(t
 @(test)
 two_lights_of_one_entity_keep_a_view_each :: proc(t: ^testing.T) {
 	slots: [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot
-	p := FUME_SHADOW_PARAMS
+	p := FUME_SHADOW_PARAMS[.High]
 	wants := []Fume_Shadow_Want{test_want(1, 64), test_want(1, 64, .Spot)}
 	first := replan(&slots, p, wants, 1)
 	testing.expect(t, first.planned[0].slot != first.planned[1].slot)
@@ -267,7 +267,7 @@ every_view_marches_within_a_wait_that_its_place_bounds :: proc(t: ^testing.T) {
 	FRAMES :: 400
 	for updates in ([]int{1, 3, 6, 12}) {
 		slots: [MAX_FUME_SHADOW_VIEWS]Fume_View_Slot
-		p := FUME_SHADOW_PARAMS
+		p := FUME_SHADOW_PARAMS[.High]
 		p.updates = updates
 		wants: [VIEWS]Fume_Shadow_Want
 		for &want, i in wants {
