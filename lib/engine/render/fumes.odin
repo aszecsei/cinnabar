@@ -646,12 +646,13 @@ sync_fume_pipelines :: proc(r: ^Renderer, force: bool) {
 	}
 }
 
-// begin_fumes steps the renderers' clocks and asks for their sequences, in the frame's own view, after begin_clouds and
-// before the lights are uploaded. Each renderer asks for the frame that its clock shows and the FUME_AHEAD after it, and
-// draws that frame once it is resident, or the nearest earlier one that is (see fume_frame_drawn). It streams the frames
-// that are asked for into the pool, within the budget, and writes the view's records and tiles. delta is the frame's
-// simulation time, in seconds; a renderer in playing steps by the host's time instead while delta is 0, as the editor
-// plays its selection.
+// begin_fumes steps the renderers' and the open previews' clocks and asks for their sequences, in the frame's own view,
+// after begin_clouds and before the lights are uploaded. Each renderer asks for the frame that its clock shows and the
+// FUME_AHEAD after it, and draws that frame once it is resident, or the nearest earlier one that is (see
+// fume_frame_drawn). A preview plays the same way, by the host's time (see docs/rendering/fumes.md#previews). It
+// streams the frames that are asked for into the pool, within the budget, and finds the renderers that the frame shows,
+// which each view's begin_fumes_draw writes into its records and tiles. delta is the frame's simulation time, in
+// seconds; a renderer in playing steps by the host's time instead while delta is 0, as the editor plays its selection.
 @(private)
 begin_fumes :: proc(
 	f: ^Frame,
@@ -761,7 +762,7 @@ begin_fumes :: proc(
 				continue
 			}
 			step := fume_step_delta(delta, fs.wall_delta, slice_has(playing, e))
-			played := play_fume(fs, slot, renderer, streaming, s, step, &asks, &drew_old)
+			played := play_fume(fs, slot, renderer, streaming, s, step, 0, &asks, &drew_old)
 			if played.late {
 				fs.late += 1
 			}
@@ -787,7 +788,17 @@ begin_fumes :: proc(
 		}
 		renderer := DEFAULT_FUME_RENDERER
 		renderer.fume = slot.fume
-		played := play_fume(fs, slot, renderer, streaming, s, fs.wall_delta, &asks, &drew_old)
+		played := play_fume(
+			fs,
+			slot,
+			renderer,
+			streaming,
+			s,
+			fs.wall_delta,
+			FUME_PREVIEW_REST,
+			&asks,
+			&drew_old,
+		)
 		if !fume_preview_drawn(previews, id) {
 			continue
 		}
@@ -840,9 +851,10 @@ Fume_Played :: struct {
 }
 
 // play_fume steps a clock, a renderer's or a preview's, by step and asks for the frame that it shows and the frames
-// ahead of it. It plays the frame of its clock, or the nearest earlier one that is resident, or the old stream's at the
-// same time, which marks the sequence's old stream as drawn from in drew_old so it stays. A sequence that ends by
-// clearing plays nothing after its end, and is not late.
+// ahead of it. rest is a preview's pause at the end of a sequence that ends, after which it plays again (see
+// step_fume_slot); a renderer's is 0. It plays the frame of its clock, or the nearest earlier one that is resident, or
+// the old stream's at the same time, which marks the sequence's old stream as drawn from in drew_old so it stays. A
+// sequence that ends by clearing plays nothing after its end, and is not late.
 @(private = "file")
 play_fume :: proc(
 	fs: ^Fumes,
@@ -851,6 +863,7 @@ play_fume :: proc(
 	streaming: ^Sequence_Streaming,
 	s: int,
 	step: f32,
+	rest: f64,
 	asks: ^[dynamic]Fume_Ask,
 	drew_old: ^[MAX_FUMES]bool,
 ) -> (
@@ -864,6 +877,7 @@ play_fume :: proc(
 		fume_duration(stream.blob.frame_count, stream.blob.rate),
 		stream.blob.end,
 		step,
+		rest,
 	)
 	index, shown := fume_frame_at(
 		seconds,
@@ -1160,7 +1174,8 @@ fume_step_delta :: proc(delta, wall_delta: f32, playing: bool) -> f32 {
 // step_fume_slot steps a slot's clock by dt and gives the time in the sequence that it shows: the renderer's time plus
 // what the slot has played. A new asset, time or version starts it again. A paused renderer shows its time, and plays
 // from it again when it is no longer paused. duration is the sequence's, in seconds, and end its rule after its last
-// frame.
+// frame. A sequence that holds or clears stops counting at its end, unless rest is above 0, as a preview's is: then it
+// stays at its end for rest seconds, holding or cleared, and plays again.
 @(private)
 step_fume_slot :: proc(
 	slot: ^Fume_Slot,
@@ -1169,6 +1184,7 @@ step_fume_slot :: proc(
 	duration: f64,
 	end: format.Fume_End,
 	dt: f32,
+	rest: f64 = 0,
 ) -> f64 {
 	start := renderer.time >= 0 ? renderer.time : 0
 	if renderer.fume != slot.fume || start != slot.time || version != slot.version {
@@ -1189,6 +1205,10 @@ step_fume_slot :: proc(
 			slot.played = math.mod(slot.played, duration)
 		}
 	case .Hold, .Clear:
+		if rest > 0 && duration > 0 {
+			slot.played = math.mod(slot.played, duration + rest)
+			return f64(start) + min(slot.played, duration)
+		}
 		slot.played = min(slot.played, duration)
 	}
 	return f64(start) + slot.played

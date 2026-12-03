@@ -95,6 +95,10 @@ a_fumes_clock_steps_in_play_and_for_a_selected_renderer_in_edit :: proc(t: ^test
 	seconds := step_fume_slot(&slot, renderer, 2, fume_duration(123, 30), .Clear, 10)
 	_, shown := fume_frame_at(seconds, 30, 123, .Clear)
 	testing.expect(t, !shown, "the sequence did not clear at its end")
+	// A preview's clock stays at the end for its rest, and then plays the sequence again.
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 3, 2, .Clear, 1.5, 1), 1.5)
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 3, 2, .Clear, 0.75, 1), 2)
+	testing.expect_value(t, step_fume_slot(&slot, renderer, 3, 2, .Hold, 1, 1), 0.25)
 }
 
 @(test)

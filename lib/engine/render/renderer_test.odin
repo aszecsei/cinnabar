@@ -1451,6 +1451,7 @@ View_Record :: struct {
 	fumes_traced:                                        bool,
 	// Whether the debug hook's frame's upscaler motion pass, which writes the upscalers' mask, read the fumes' light.
 	mask_reads_fumes:                                    bool,
+	debug_view_reads_fumes:                              bool,
 	// The lights that the debug hook's frame flagged with a shadow view of the fumes, whether its "fume shadows" pass was
 	// on the compute queue, whether its world pass read the views' atlas, and whether a pass read the atlas before the
 	// march wrote it.
@@ -1497,7 +1498,7 @@ RECORD_HOOKS :: Frame_Hooks {
 			rec.passes = make(map[string]int, f.renderer.platform.frame_allocator)
 		}
 		clear(&rec.passes)
-		rec.fumes_lit, rec.mask_reads_fumes = false, false
+		rec.fumes_lit, rec.mask_reads_fumes, rec.debug_view_reads_fumes = false, false, false
 		rec.fumes_traced = false
 		rec.marks_volume = virtual_marks_volume(f)
 		rec.fume_lights = 0
@@ -1525,6 +1526,15 @@ RECORD_HOOKS :: Frame_Hooks {
 				rec.world_reads_fume_shadows ||= reads && pass.name == "world"
 				rec.fume_shadows_read_early ||=
 					reads && !marched && len(f.fume_shadows.marches) > 0
+			}
+			if pass.name == "debug view" {
+				for use in pass.uses {
+					rec.debug_view_reads_fumes ||=
+						f.fume_light != 0 &&
+						!use.buffer &&
+						use.reads &&
+						Texture(use.index + 1) == f.fume_light
+				}
 			}
 			if pass.name == "upscale motion" {
 				for use in pass.uses {
@@ -3479,6 +3489,11 @@ a_frame_with_fumes_marches_them_in_every_view :: proc(t: ^testing.T) {
 	)
 	testing.expect_value(t, record_a.passes["fume ids"], 0)
 
+	// The Fumes view shows the march's light.
+	desc.debug_view = .Fumes
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect(t, record_a.debug_view_reads_fumes, "the Fumes view reads the march's light")
+
 	desc.debug_view = .Lit
 	platform.gpu_destroy_pipeline(r.fumes.march.pipeline)
 	r.fumes.march.pipeline = {}
@@ -3625,6 +3640,9 @@ a_fume_preview_plays_on_a_frame_of_its_own :: proc(t: ^testing.T) {
 		testing.expect(t, !complete, "a fume's preview draws again in the next frame")
 	}
 	frame := test_fume_preview_frame(r, guid)
+	if !testing.expect(t, frame != nil, "the preview's sequence is not in the pool") {
+		return
+	}
 	resident, is_resident := frame.state.(Frame_Resident)
 	testing.expect(t, is_resident && resident.shown == r.fumes.frame)
 	slot, _ = r.fumes.previews[1].?
@@ -3641,7 +3659,9 @@ a_fume_preview_plays_on_a_frame_of_its_own :: proc(t: ^testing.T) {
 	slot, _ = r.fumes.previews[1].?
 	testing.expectf(t, abs(slot.played - 0.03) < 1e-6, "the clock played %v", slot.played)
 	frame = test_fume_preview_frame(r, guid)
-	testing.expect(t, frame != nil, "the preview's sequence left while it was open")
+	if !testing.expect(t, frame != nil, "the preview's sequence left while it was open") {
+		return
+	}
 	resident, is_resident = frame.state.(Frame_Resident)
 	testing.expect(t, is_resident && resident.shown == r.fumes.frame - 1)
 
@@ -3703,7 +3723,8 @@ a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t
 	target := extra_target(platform, {48, 24})
 	defer platform.gpu_destroy_texture(target)
 	record_a, record_b: View_Record
-	extras := [1]Extra_View {
+	// The second extra view has no size, so it does not draw, and reads no shadow view whatever its toggles.
+	extras := [2]Extra_View {
 		{
 			view = {
 				position = ecs.position_offset({}, {1, 1, 0}),
@@ -3715,6 +3736,7 @@ a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t
 			state = &state_b,
 			hooks = RECORD_HOOKS,
 		},
+		{},
 	}
 	extras[0].hooks.data = &record_b
 	desc := Frame_Desc {
@@ -3753,6 +3775,7 @@ a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t
 	testing.expect_value(t, record_a.passes["fume march"], 0)
 	testing.expect_value(t, record_a.fume_lights, 0)
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect(t, !record_a.world_reads_fume_shadows, "the hidden own view reads the atlas")
 	testing.expect_value(t, record_b.passes["fume march"], 1)
 	testing.expect_value(t, record_b.fume_lights, 2)
 	testing.expect(t, record_b.world_reads_fume_shadows)
@@ -3778,11 +3801,16 @@ a_viewport_without_fumes_draws_none_and_its_lights_read_no_shadow_view :: proc(t
 	testing.expect_value(t, record_a.passes["fume march"], 1)
 	testing.expect_value(t, record_a.fume_lights, 0)
 	testing.expect_value(t, record_a.passes["fume shadows"], 1)
+	testing.expect(
+		t,
+		!record_a.world_reads_fume_shadows,
+		"the own view without shadows reads the atlas",
+	)
 	testing.expect_value(t, record_b.fume_lights, 2)
 	testing.expect_value(t, fume_stats(r).views, 2)
 	testing.expect_value(t, ready(r), 2)
 
-	// With no view that reads them, the own view plans none, and its commit frees every slot.
+	// With no view that draws and reads them, the own view plans none, and its commit frees every slot.
 	extras[0].disable = {.Fumes}
 	testing.expect(t, draw_frame(r, rig.w, desc))
 	testing.expect_value(t, record_a.passes["fume march"], 1)

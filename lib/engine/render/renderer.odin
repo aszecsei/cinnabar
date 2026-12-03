@@ -740,10 +740,13 @@ draw_frame :: proc(r: ^Renderer, w: ^ecs.World, desc: Frame_Desc) -> bool {
 	world.cameras = cameras[1:1 + count]
 
 	frame_target := desc.target != {} ? desc.target : r.platform.gpu_frame_target()
+	// The own view sees only the extra views that draw, for what it does for them (see fume_shadows_read).
+	own_desc := desc
+	own_desc.extra_views = extras[:count]
 	ok := draw_view(
 		r,
 		w,
-		desc,
+		own_desc,
 		world,
 		own,
 		output,

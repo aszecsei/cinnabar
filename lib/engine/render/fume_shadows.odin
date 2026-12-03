@@ -310,6 +310,9 @@ Fume_Shadow_March :: struct {
 @(private)
 Fume_Shadow_Frame :: struct {
 	renderer: ^Renderer,
+	// The view's lights read no view (begin_fume_shadows' hidden). The own view may still march the views for the
+	// others, but its light loop neither binds nor reads the atlas.
+	hidden:   bool,
 	zeroth:   Texture,
 	moments:  Texture,
 	views:    gpu.Upload,
@@ -888,11 +891,11 @@ ensure_fume_shadow_atlas :: proc(r: ^Renderer, p: Fume_Shadow_Params) -> bool {
 	return true
 }
 
-// fume_shadows_read is whether one of a frame's extra views reads the fumes' shadow views: one with neither its
-// Shadows nor its Fumes toggle off. A view past MAX_EXTRA_VIEWS does not draw.
+// fume_shadows_read is whether one of the extra views that draw reads the fumes' shadow views: one with neither its
+// Shadows nor its Fumes toggle off.
 @(private)
 fume_shadows_read :: proc(views: []Extra_View) -> bool {
-	for v in views[:min(len(views), MAX_EXTRA_VIEWS)] {
+	for v in views {
 		if v.disable & {.Shadows, .Fumes} == {} {
 			return true
 		}
@@ -918,7 +921,7 @@ begin_fume_shadows :: proc(f: ^Frame, hidden: bool, read: bool) {
 	}
 	p := s.params
 	sf := new(Fume_Shadow_Frame, platform.frame_allocator)
-	sf.renderer = r
+	sf.renderer, sf.hidden = r, hidden
 	f.fume_shadows = sf
 	lf := f.lights
 	records := make([]Fume_Shadow_View, MAX_FUME_SHADOW_VIEWS, platform.frame_allocator)
@@ -969,7 +972,8 @@ begin_fume_shadows :: proc(f: ^Frame, hidden: bool, read: bool) {
 			count = max(count, planned.slot + 1)
 		}
 	}
-	if count == 0 {
+	// A hidden own view uploads the records only for its marches.
+	if count == 0 || (hidden && len(sf.marches) == 0) {
 		return
 	}
 	ok: bool
@@ -1056,7 +1060,7 @@ fume_shadow_stats :: proc(r: ^Renderer) -> Fume_Shadow_Stats {
 @(private)
 fume_shadow_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
 	sf := f.fume_shadows
-	if sf == nil || sf.zeroth == 0 {
+	if sf == nil || sf.zeroth == 0 || sf.hidden {
 		return
 	}
 	atlas := f.renderer.fumes.shadows.atlas.? or_else {}
@@ -1074,7 +1078,7 @@ fume_shadow_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
 // illumination's hit light (add_hit_light_passes) and the voxel cones' injection (add_gi_voxel_passes).
 @(private)
 declare_fume_shadow :: proc(f: ^Frame, p: Pass) {
-	if sf := f.fume_shadows; sf != nil && sf.zeroth != 0 {
+	if sf := f.fume_shadows; sf != nil && sf.zeroth != 0 && !sf.hidden {
 		read(f.graph, p, sf.zeroth)
 		read(f.graph, p, sf.moments)
 	}

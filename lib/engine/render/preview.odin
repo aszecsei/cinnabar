@@ -32,6 +32,9 @@ EFFECT_PREVIEW_HEIGHT :: 0.75
 // farther by its box's radius over this, so the whole fume shows at first and the orbit's zoom keeps its steps (see
 // docs/rendering/fumes.md#previews).
 FUME_PREVIEW_RADIUS :: 1.5
+// The seconds that a preview stays at the end of a sequence that holds or clears before it plays it again, since
+// nothing else starts it again (see docs/rendering/fumes.md#previews).
+FUME_PREVIEW_REST :: 1.0
 
 // The preview's camera, its light and its background.
 PREVIEW_FOV :: math.PI / 4
