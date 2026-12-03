@@ -435,7 +435,11 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 					constants.world_probe_grid,
 					gpu.read_index(f.gi.probes.upload.buffer),
 				)
-				testing.expect_value(t, constants.world_probe_grid_offset, f.gi.probes.upload.offset)
+				testing.expect_value(
+					t,
+					constants.world_probe_grid_offset,
+					f.gi.probes.upload.offset,
+				)
 			}
 		}
 		add_gi_passes(f)

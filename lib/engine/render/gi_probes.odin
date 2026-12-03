@@ -948,5 +948,6 @@ declare_probe_reads :: proc(f: ^Frame, pass: Pass) {
 @(private)
 set_world_probe_constants :: proc(c: ^Frame_Constants, pf: ^Gi_Probe_Frame) {
 	c.world_probes = 1
-	c.world_probe_grid, c.world_probe_grid_offset = gpu.read_index(pf.upload.buffer), pf.upload.offset
+	c.world_probe_grid, c.world_probe_grid_offset =
+		gpu.read_index(pf.upload.buffer), pf.upload.offset
 }

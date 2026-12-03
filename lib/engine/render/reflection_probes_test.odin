@@ -1284,7 +1284,10 @@ the_probe_levels_fit_their_memory :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		reflection_probe_memory(REFLECTION_PARAMS[.Probes][.Low]),
-		u64(6 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) * 4 * 18 + 17 * REFLECTION_PROBE_IRRADIANCE_STRIDE),
+		u64(
+			6 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) * 4 * 18 +
+			17 * REFLECTION_PROBE_IRRADIANCE_STRIDE,
+		),
 	)
 	testing.expect(t, reflection_probe_memory(REFLECTION_PARAMS[.Probes][.Ultra]) < 140 << 20)
 }

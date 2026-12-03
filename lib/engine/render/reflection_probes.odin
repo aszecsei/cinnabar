@@ -24,7 +24,10 @@ import "cinnabar:engine/ecs"
 // The engine's reflection probe shaders, by their .meta files. The prefilter is the sky cubemap's.
 REFLECTION_PROBE_FACE_SHADER :: #load("../content/shaders/reflection_probe_face.hlsl.meta", string)
 CUBE_DOWNSAMPLE_SHADER :: #load("../content/shaders/cube_downsample.hlsl.meta", string)
-REFLECTION_PROBE_IRRADIANCE_SHADER :: #load("../content/shaders/reflection_probe_irradiance.hlsl.meta", string)
+REFLECTION_PROBE_IRRADIANCE_SHADER :: #load(
+	"../content/shaders/reflection_probe_irradiance.hlsl.meta",
+	string,
+)
 
 // The most slots that a level has.
 MAX_REFLECTION_PROBES :: 64
@@ -411,37 +414,37 @@ ensure_reflection_probes :: proc(r: ^Renderer, params: Reflection_Params) -> boo
 		samples = params.samples,
 	}
 	create, create_view := r.platform.gpu_create_texture, r.platform.gpu_create_texture_view
-	if !make_sky_cube_texture(
-		   &rp.cubes,
-		   create,
-		   create_view,
-		   cube_params,
-		   rp.mips,
-		   "reflection probes",
-		   params.probes + 1,
-	   ) ||
-	   !make_sky_cube_texture(
-			   &rp.source,
-			   create,
-			   create_view,
-			   cube_params,
-			   rp.mips,
-			   "reflection probe source",
-		   ) {
-		destroy_reflection_probe_textures(rp, r)
-		rp.made = true
-		return false
+	made :=
+		make_sky_cube_texture(
+			&rp.cubes,
+			create,
+			create_view,
+			cube_params,
+			rp.mips,
+			"reflection probes",
+			params.probes + 1,
+		) &&
+		make_sky_cube_texture(
+			&rp.source,
+			create,
+			create_view,
+			cube_params,
+			rp.mips,
+			"reflection probe source",
+		)
+	if made {
+		// A new buffer starts zeroed (see docs/gpu/resources-and-pipelines.md), so no cube's place reads as written.
+		rp.irradiance_buffer = r.platform.gpu_create_buffer(
+			{
+				size = (params.probes + 1) * REFLECTION_PROBE_IRRADIANCE_STRIDE,
+				usage = {.Storage},
+				label = "reflection probe irradiance",
+			},
+			nil,
+		)
+		made = rp.irradiance_buffer != {}
 	}
-	// A new buffer starts zeroed (see docs/gpu/resources-and-pipelines.md), so no cube's place reads as written.
-	rp.irradiance_buffer = r.platform.gpu_create_buffer(
-		{
-			size = (params.probes + 1) * REFLECTION_PROBE_IRRADIANCE_STRIDE,
-			usage = {.Storage},
-			label = "reflection probe irradiance",
-		},
-		nil,
-	)
-	if rp.irradiance_buffer == {} {
+	if !made {
 		destroy_reflection_probe_textures(rp, r)
 		rp.made = true
 		return false
