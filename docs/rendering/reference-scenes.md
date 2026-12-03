@@ -2,7 +2,7 @@
 
 A reference scene is a scene of the sample with a path traced image of the same view: Blender's Cycles, with the same geometry, materials, sun and camera. `tools/refdiff` compares the engine's image with it in linear light, so the global illumination can be tuned toward a known answer instead of toward what looks right (`samples/mygame/reference/`, `tools/refdiff`).
 
-**In this document:** [The reference room](#the-reference-room) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
+**In this document:** [The reference room](#the-reference-room) · [The room with a probe](#the-room-with-a-probe) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
 
 ## The reference room
 
@@ -15,6 +15,32 @@ A reference scene is a scene of the sample with a path traced image of the same 
 - **The volume.** A black `Environment` with no ambient light, `Manual` exposure of 2 (one stop, as the reference has), and AgX for viewing.
 
 The Blender file's camera is a custom one with depth of field at f/2.8. The reference drops both for a plain perspective camera of the same lens, since the engine's image has neither (see [Making a reference](#making-a-reference)).
+
+## The room with a probe
+
+`scenes/reference_room_probe.scene` is the reference room with one [reflection probe](lighting-and-shadows.md#reflection-probes) that fills it. The walls' roughness of 0.2 is below the probes' fade, so they take the probe's light, and the room's reference has their true reflections. It checks the probe's light, and its scale by the irradiance, against Cycles ([#740](https://github.com/aszecsei/cinnabar/issues/740)).
+
+- **The probe** is at the room's middle, (0, 0, 19.31). Its `extent` of (2.2, 2.2, 10.9) holds the room, with a `blend_distance` of 0.25 m, and its projection box of (1.942, 1.942, 10.63) is the walls' inner faces. It is `Realtime`, so its cube follows the GI as the light settles.
+- **The comparison** is the room's, with the Game view's reflections at `Probes`, which `just reference` leaves as they are:
+
+```
+just edit reference_room_probe
+./build/tools/editorctl.exe viewport --viewport 4 --set reflections=Probes
+just reference room
+```
+
+On an RTX 5090, one run of 8 screenshots after 25 s at each preset, in stops against Cycles. The regions are pixel columns: the glossy east wall at the right edge (1185 to 1280), the east wall's sunlit corner (1137 to 1173, rows 110 to 620), the west wall (124 to 146), and the end wall's left part (160 to 490), at roughness 0.5, which takes no probe's light.
+
+| | Ultra (ReSTIR GI) | High (split cascades) |
+|---|---|---|
+| Mean luminance | +0.18 | +0.16 |
+| The east wall | +0.40 | +0.15 |
+| The sunlit corner | +0.36 | +0.32 |
+| The west wall | +0.36 | +0.76 |
+| The end wall | +0.82 | +0.73 |
+| The east wall with the reflections off | +0.11 | +0.08 |
+
+The probe makes the glossy walls 0.08 to 0.3 stops brighter. The GI's diffuse light on them is more than the cube's irradiance, so the scale stays at its cap of 1, and every region is within 0.02 stops of the same room without the scale. In this room, a cap of 2 or 4 raised the end wall, which takes no probe's light, by 0.31 or 0.91 stops at Ultra, through the GI's next frame, which is why the scale only dims.
 
 ## The metal scene
 
