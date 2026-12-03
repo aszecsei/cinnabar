@@ -627,9 +627,9 @@ Fume_Caster_Box :: struct {
 
 // fume_shadow_wants are the lights that want a view this frame, in the own view, in their order: the directional
 // lights first, then the others by their light in view, as assign_shadows ranks them, up to p.views. A light wants one
-// when it has light and its reach meets the box of a shown renderer that casts: a directional light's, the casters
-// within the shadows' distance of a view of the frame, and any other light's, the casters that its range's sphere
-// meets. Whether it casts the meshes' shadows does not count.
+// when it has light, its Light_Options leave fume_shadows on, and its reach meets the box of a shown renderer that
+// casts: a directional light's, the casters within the shadows' distance of a view of the frame, and any other light's,
+// the casters that its range's sphere meets. Whether it casts the meshes' shadows does not count.
 @(private = "file")
 fume_shadow_wants :: proc(
 	f: ^Frame,
@@ -679,7 +679,8 @@ fume_shadow_wants :: proc(
 	ranked := make([dynamic]Ranked, allocator)
 	near_boxes := make([dynamic]Near, allocator)
 	for record, i in lf.records {
-		if max(record.color.r, record.color.g, record.color.b) <= 0 {
+		if max(record.color.r, record.color.g, record.color.b) <= 0 ||
+		   !lf.options[i].fume_shadows {
 			continue
 		}
 		clear(&near_boxes)
@@ -908,9 +909,10 @@ fume_shadows_read :: proc(views: []Extra_View) -> bool {
 // also when no light wants a view, as without casters or without the march's pipeline: then every slot is free. Each
 // view flags the lights that have a view with its index, and writes the views' records relative to its camera: the own
 // view from its plan, and the other views from the slots as the own view's commit left them, so they read the atlas as
-// the own view left it. A view with hidden, the viewport's Shadows or Fumes toggle off, flags no light, so it reads no
-// view. The own view still plans and marches them for the other views, unless read is false: no view of the frame reads
-// them, so it plans none and frees every slot, as without casters.
+// the own view left it. No view flags a light whose Light_Options turn fume_shadows off. A view with hidden, the
+// viewport's Shadows or Fumes toggle off, flags no light, so it reads no view. The own view still plans and marches
+// them for the other views, unless read is false: no view of the frame reads them, so it plans none and frees every
+// slot, as without casters.
 @(private)
 begin_fume_shadows :: proc(f: ^Frame, hidden: bool, read: bool) {
 	r := f.renderer
@@ -933,6 +935,10 @@ begin_fume_shadows :: proc(f: ^Frame, hidden: bool, read: bool) {
 		for slot, j in s.slots {
 			ready := slot.(Fume_View_Ready) or_continue
 			for &record, i in lf.records {
+				// After an own view that failed, a light whose fume_shadows went off still has its ready slot.
+				if !lf.options[i].fume_shadows {
+					continue
+				}
 				if (Fume_Shadow_Light{lf.entities[i], record.type}) == ready.light {
 					set_fume_shadow_view(&record, j)
 					records[j] = fume_shadow_view_record(

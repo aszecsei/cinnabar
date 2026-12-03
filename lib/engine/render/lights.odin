@@ -211,6 +211,8 @@ Light_Frame :: struct {
 	// the world, which a cached shadow map's light keeps (see shadow_cache.odin).
 	entities:          [dynamic]ecs.Entity,
 	positions:         [dynamic]ecs.World_Position,
+	// Each record's Light_Options, as its entity has them or DEFAULT_LIGHT_OPTIONS.
+	options:           [dynamic]Light_Options,
 	directional_count: int,
 	// The directional lights' entities, in their records' order, so the sky finds its sun's.
 	directional:       [MAX_DIRECTIONAL_LIGHTS]ecs.Entity,
@@ -260,12 +262,25 @@ lights_init :: proc(l: ^Lights, platform: ^core.Platform_API, w: ^ecs.World) {
 
 // lights_register makes the light extractors, in init and after a code reload.
 lights_register :: proc(l: ^Lights, w: ^ecs.World) {
-	l.directional = extractor(w, {ecs.read(w, Directional_Light)})
-	l.point = extractor(w, {ecs.read(w, Point_Light)})
-	l.spot = extractor(w, {ecs.read(w, Spot_Light)})
-	l.quad = extractor(w, {ecs.read(w, Quad_Light)})
-	l.disk = extractor(w, {ecs.read(w, Disk_Light)})
-	l.line = extractor(w, {ecs.read(w, Line_Light)})
+	// Each light's Light_Options, at LIGHT_OPTIONS_TERM (see light_options).
+	options := ecs.optional(ecs.read(w, Light_Options))
+	l.directional = extractor(w, {ecs.read(w, Directional_Light), options})
+	l.point = extractor(w, {ecs.read(w, Point_Light), options})
+	l.spot = extractor(w, {ecs.read(w, Spot_Light), options})
+	l.quad = extractor(w, {ecs.read(w, Quad_Light), options})
+	l.disk = extractor(w, {ecs.read(w, Disk_Light), options})
+	l.line = extractor(w, {ecs.read(w, Line_Light), options})
+}
+
+// The term of a light extractor's optional Light_Options, after the light's own.
+@(private = "file")
+LIGHT_OPTIONS_TERM :: EXTRACT_TERMS + 1
+
+// light_options is the Light_Options of a light extractor's row, or DEFAULT_LIGHT_OPTIONS for an entity without one.
+@(private = "file")
+light_options :: proc(view: ecs.Chunk_View, i: int) -> Light_Options {
+	options := ecs.column(view, LIGHT_OPTIONS_TERM, Light_Options)
+	return options != nil ? options[i] : DEFAULT_LIGHT_OPTIONS
 }
 
 lights_destroy :: proc(l: ^Lights, platform: ^core.Platform_API) {
@@ -322,6 +337,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 	lf.casts = make([dynamic]bool, r.platform.frame_allocator)
 	lf.entities = make([dynamic]ecs.Entity, r.platform.frame_allocator)
 	lf.positions = make([dynamic]ecs.World_Position, r.platform.frame_allocator)
+	lf.options = make([dynamic]Light_Options, r.platform.frame_allocator)
 	l := &r.lights
 
 	add :: proc(
@@ -330,6 +346,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 		casts: bool,
 		entity: ecs.Entity,
 		position: ecs.World_Position,
+		options: Light_Options,
 	) {
 		if len(lf.records) == MAX_LIGHTS {
 			return
@@ -338,6 +355,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 		append(&lf.casts, casts)
 		append(&lf.entities, entity)
 		append(&lf.positions, position)
+		append(&lf.options, options)
 	}
 	color_of :: proc(color: [3]f32, intensity: f32) -> [3]f32 {
 		return (color == {} ? 1 : color) * intensity
@@ -388,7 +406,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 					0,
 				},
 			}
-			add(lf, record, light.cast_shadows, e, pose.position)
+			add(lf, record, light.cast_shadows, e, pose.position, light_options(view, i))
 			lf.directional[lf.directional_count] = e
 			lf.directional_count += 1
 		}
@@ -415,6 +433,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 				light.cast_shadows,
 				e,
 				pose.position,
+				light_options(view, i),
 			)
 		}
 	}
@@ -447,6 +466,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 				light.cast_shadows,
 				e,
 				pose.position,
+				light_options(view, i),
 			)
 		}
 	}
@@ -476,6 +496,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 				light.cast_shadows,
 				e,
 				pose.position,
+				light_options(view, i),
 			)
 		}
 	}
@@ -504,6 +525,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 				light.cast_shadows,
 				e,
 				pose.position,
+				light_options(view, i),
 			)
 		}
 	}
@@ -532,6 +554,7 @@ extract_lights :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32) -> ^Light_Frame 
 				light.cast_shadows,
 				e,
 				pose.position,
+				light_options(view, i),
 			)
 		}
 	}

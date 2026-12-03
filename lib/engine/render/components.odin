@@ -26,6 +26,7 @@ REFLECTION_PROBE_ID :: ecs.Component_Id(54)
 TINT_ID :: ecs.Component_Id(57)
 // 58 is the Depth_Of_Field settings component (see settings.odin).
 FUME_RENDERER_ID :: ecs.Component_Id(59)
+LIGHT_OPTIONS_ID :: ecs.Component_Id(60)
 // 160 is the Cinematic_Camera (see cinematic_camera.odin).
 
 // The view of a Camera that leaves a field at 0, as a component added in the editor does.
@@ -183,6 +184,20 @@ Line_Light :: struct {
 	cast_shadows: bool,
 }
 
+// Light_Options holds the settings that any light can carry
+// (see docs/rendering/lighting-and-shadows.md#lights-and-clusters). It is a component of its own on the light's entity,
+// as a Tint is beside a Mesh_Renderer, so a light without one pays nothing and takes DEFAULT_LIGHT_OPTIONS. It applies
+// to every light of its entity.
+Light_Options :: struct {
+	// Whether the light has a shadow view of the fumes that cast (see docs/rendering/fumes.md#shadows).
+	fume_shadows: bool,
+}
+
+// A light without Light_Options, or with one added in the editor or by a script, has a shadow view of the fumes.
+DEFAULT_LIGHT_OPTIONS :: Light_Options {
+	fume_shadows = true,
+}
+
 // A Reflection_Probe's influence box's half size, in meters, for an extent left at 0.
 DEFAULT_PROBE_EXTENT :: 5
 
@@ -269,6 +284,13 @@ register_components :: proc(r: ^ecs.Registry) {
 	ecs.register_component(r, Quad_Light, QUAD_LIGHT_ID, category = "Lighting")
 	ecs.register_component(r, Disk_Light, DISK_LIGHT_ID, category = "Lighting")
 	ecs.register_component(r, Line_Light, LINE_LIGHT_ID, category = "Lighting")
+	ecs.register_component(
+		r,
+		Light_Options,
+		LIGHT_OPTIONS_ID,
+		DEFAULT_LIGHT_OPTIONS,
+		category = "Lighting",
+	)
 	ecs.register_component(r, Surface_Renderer, SURFACE_RENDERER_ID, category = "Rendering")
 	ecs.register_component(r, Particle_System, PARTICLE_SYSTEM_ID, category = "Rendering")
 	ecs.register_component(
