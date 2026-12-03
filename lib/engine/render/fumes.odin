@@ -501,7 +501,8 @@ Fume_Eviction :: struct {
 }
 
 // Fume_Load is a frame that this frame copies into the pool: which frame of which sequence's stream, its range, its
-// block, and the upload that it decompresses into. ok once it decompresses into the frame that its record names.
+// block, the frame memory that it decompresses into, and the upload that it is copied to from there. ok once it
+// decompresses into the frame that its record names.
 @(private = "file")
 Fume_Load :: struct {
 	sequence:  int,
@@ -514,6 +515,7 @@ Fume_Load :: struct {
 	block:     []byte,
 	// Whether the block was read from the blob's file, rather than taken from the asset's data.
 	from_file: bool,
+	scratch:   []byte,
 	upload:    gpu.Upload,
 	ok:        bool,
 }
@@ -1769,7 +1771,14 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 			ask.ahead,
 		) or_break plan
 		upload, uploaded := platform.gpu_upload(int(record.size), FUME_POOL_ALIGN)
-		if !uploaded {
+		// LZ4 reads back what it wrote for each match, and the upload ring is write-combined memory, which is slow to
+		// read: so a frame decompresses into frame memory, and is checked there, before it is copied to the ring.
+		scratch, err := mem.alloc_bytes_non_zeroed(
+			int(record.size),
+			FUME_POOL_ALIGN,
+			platform.frame_allocator,
+		)
+		if !uploaded || err != nil {
 			give_fume_range(fs, range)
 			break plan
 		}
@@ -1787,6 +1796,7 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 				record = record,
 				block = block,
 				from_file = from_file,
+				scratch = scratch,
 				upload = upload,
 			},
 		)
@@ -1865,9 +1875,11 @@ decompress_fume_frame :: proc(data: rawptr) {
 	if hash.fnv32a(load.block) != load.record.checksum {
 		return
 	}
-	out := load.upload.data[:load.record.size]
-	if lz4.decompress(load.block, out) {
-		_, load.ok = format.fume_frame_parts(load.record, out)
+	if lz4.decompress(load.block, load.scratch) {
+		_, load.ok = format.fume_frame_parts(load.record, load.scratch)
+	}
+	if load.ok {
+		copy(load.upload.data[:load.record.size], load.scratch)
 	}
 }
 
