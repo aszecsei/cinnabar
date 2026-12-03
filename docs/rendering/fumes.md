@@ -1,8 +1,8 @@
 # Fumes
 
-Local volumes of smoke, steam and dust: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
+Local volumes of smoke, steam, dust and fire: a `Fume_Renderer` places a fume asset, a sequence of frames of density, at its entity's Transform, and plays it by its own clock. Read [Content: Fumes](../content/kinds/fumes.md#fumes) first for the asset and its blob. The design follows IO Interactive's Smolder (SIGGRAPH 2026). Its differences are in [Where it differs from Smolder](../content/kinds/fumes.md#where-it-differs-from-smolder).
 
-A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box. In the editor, a fume asset plays in a preview, a click on smoke selects its renderer, and a viewport can turn the volumes off or show their light alone (see [The editor](#the-editor)). The frames stream into a pool, as the renderers ask for them (see [The pool and the stream](#the-pool-and-the-stream)), and the quality's level chooses the cost (see [Levels](#levels)).
+A compute pass marches each pixel's ray through the volumes, between the moments pass and the transparent pass of [moment-based transparency](transparency.md#transparency). So a volume draws behind, in front of and through glass and sprites, with no sort. Each sample takes the frame's lights with the world's shadow maps, or with rays for the lights of the traced shadow mask, and the ambient light through the volume's baked occlusion: the screen's GI, the volume's own light from the world probes, or the frame's. A fume with emission adds the light of its curve at each sample, so a fire glows through its smoke (see [The emission](#the-emission)). The air and the fog in front of it dim it (see [The light](#the-light)). Each light that reaches a volume has a shadow view of the volumes, which the light loop reads, so a volume shadows itself, the world, the fog and the sprites (see [Shadows](#shadows)). A wave marches up to four volumes that overlap, through segments of its ray, and lights them with one list of lights (see [The wave's volumes](#the-waves-volumes)). Where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share them (see [The shared light](#the-shared-light)). A selected renderer shows its box. In the editor, a fume asset plays in a preview, a click on smoke selects its renderer, and a viewport can turn the volumes off or show their light alone (see [The editor](#the-editor)). The frames stream into a pool, as the renderers ask for them (see [The pool and the stream](#the-pool-and-the-stream)), and the quality's level chooses the cost (see [Levels](#levels)).
 
 **In this document:** [Fumes](#fumes) · [The component](#the-component) · [Time](#time) · [The pool and the stream](#the-pool-and-the-stream) · [Records and tiles](#records-and-tiles) · [The march](#the-march) · [The composite](#the-composite) · [Shadows](#shadows) · [Views](#views) · [The editor](#the-editor) · [Levels](#levels) · [Limits](#limits)
 
@@ -140,14 +140,14 @@ The issue's arithmetic: a sequence of 256³ voxels, with 15% of its bricks occup
 
 | Fume | Grid at full resolution, voxels | Frame, full and half | Loop, full and half | LZ4's ratio, full and half |
 |---|---|--:|--:|--:|
-| `campfire` | 64 × 128 × 56 | 0.108, 0.017 MiB | 6.5, 1.0 MiB | 1.59, 1.73 |
+| `campfire`, with its glow | 64 × 128 × 56 | 0.215, 0.033 MiB | 12.9, 2.0 MiB | 2.45, 2.53 |
 | `chimney_plume` | 112 × 48 × 48 | 0.048, 0.009 MiB | 5.8, 1.1 MiB | 1.71, 2.19 |
 | `smoke_grenade` | 80 × 64 × 80 | 0.035, 0.006 MiB | 5.3, 0.9 MiB | 1.35, 1.55 |
 | `vent_steam` | 64 × 48 × 32 | 0.015, 0.003 MiB | 1.9, 0.4 MiB | 1.91, 2.63 |
 
-- **None is near 256³.** The largest frame is 0.115 MiB, about 22 times less than the issue's.
-- **The four at once,** at each level: within about 5 seconds, all of their 417 frames with density are resident, 19.3 MiB at High and Ultra and 3.4 MiB at Low and Medium. The first turn copies at most 0.71 MiB in a frame, 0.12 MiB at half, and 0.6 to 0.8% of the renderers' frames in the first 1.25 seconds are late. After that, nothing copies, and no renderer is late.
-- **The head** that the asset runtime keeps is 11.7 KB of the campfire's 4.9 MB blob.
+- **None is near 256³.** The largest frame is the campfire's, 0.229 MiB with its glow, about 11 times less than the issue's.
+- **The four at once,** at each level: within about 5 seconds, all of their 417 frames with density are resident, 19.3 MiB at High and Ultra and 3.4 MiB at Low and Medium. The first turn copies at most 0.71 MiB in a frame, 0.12 MiB at half, and 0.6 to 0.8% of the renderers' frames in the first 1.25 seconds are late. After that, nothing copies, and no renderer is late. These runs had the campfire without its glow, whose emission doubles its frames: with it, the four's frames are 25.9 MiB at full resolution and 4.4 MiB at half, which every level's pool holds.
+- **The head** that the asset runtime keeps is 12.7 KB of the campfire's 6.3 MB blob, with the 1 KiB row of its emission curve.
 
 **A sequence at the issue's scale.** The campfire resampled to 1.04 cm (`voxel = 0.0104`), as a temporary fume, is 176 × 352 × 152 voxels: 2.02 MiB a frame, 2.15 at most, and a loop of 121 MiB, or 0.30 MiB a frame and 18 MiB a loop at half. Up to 8 copies of it played at once, each a sequence of its own. Its LZ4 ratio, 1.31, is a resampled grid's, and does not stand for a real one.
 
@@ -170,7 +170,7 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
 
 - **Culling.** A renderer is drawn when its sequence's box, which holds every frame, is in the view. A box that is wholly behind the near plane, outside a side of the view, or beyond an orthographic view's far plane, is not.
 - **The nearest first.** The renderers are ordered by their distance from the camera to the nearest point of the sequence's box, 0 inside it. At most `MAX_FRAME_FUMES` (64) draw in a view. More are left out, which is logged once.
-- **`Fume_Record`** (144 bytes) is relative to the view's camera:
+- **`Fume_Record`** (160 bytes) is relative to the view's camera:
   - `to_grid`: the world, relative to the camera, to the shown frame's grid, in voxels of its copy from its corner lattice point, as three rows;
   - the frame's box in its grid;
   - where its groups, bricks, ranges and occlusion are in the pool, in bytes;
@@ -179,7 +179,9 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
   - the asset's extinction times `density`, per meter of the world;
   - the voxel in meters of the world, along the entity's smallest scale;
   - the asset's albedo times `tint`, and its anisotropy;
-  - the frame's blocks of occlusion on each axis, and the component's `density`, which the occlusion is raised to.
+  - the frame's blocks of occlusion on each axis, and the component's `density`, which the occlusion is raised to;
+  - for a frame with emission, where its emission's bricks and ranges are in the pool, and where its emission curve is in the records' upload, `emission_curve`. Each is 0 without emission.
+- **The records' upload** holds the records, then each record's entity ID for the [pick](#picking), then, from a multiple of 16 bytes, the emission curve of each record that has one (`fume_pack_records`). Each curve is a copy that the shown renderer keeps in frame memory, so a blob that streams in later in the frame does not change it.
 - **Tiles** are `FUME_TILE` (32) pixels square, as the sprites' tiles are. Each tile has `FUME_TILE_WORDS` (2) words of bits, a bit for each record, x fastest. A record sets its bit in each tile under the rect of its frame's box on the screen, with a pixel more on each side for the jitter. A box that crosses a perspective view's near plane sets every tile. An orthographic view projects such a box as any other.
 
 ## The march
@@ -216,7 +218,7 @@ Each view writes `Fume_Draws`: a record for each renderer that it draws, the nea
 A wave marches up to `FUME_WAVE_VOLUMES` (4) volumes, through the segments of its ray between their entries and exits (Smolder, pp. 69 to 71).
 
 1. **Hits.** For each bit of the tile, each lane cuts its ray with that volume's box, in the grid of its shown frame (`to_grid`). It clips the result to the near plane and the opaque depth.
-2. **Four volumes.** The wave keeps the 4 volumes whose entries are the nearest of its lanes' (`WaveActiveMin`), the nearest first. A fifth is left out of this wave. The talk has the same limit. A record's index is below 64, so the four indices are one word, a byte each.
+2. **Four volumes.** The wave keeps the 4 volumes whose entries are the nearest of its lanes' (`WaveActiveMin`), the nearest first. A fifth is left out of this wave. The talk has the same limit. A record's index is below 64, so the four indices are one word, a byte each. The top bit of a volume's byte marks a volume with [emission](#the-emission) (`FUME_CHOSEN_GLOWS`).
    - **No index into a vector.** DXC puts an array or a vector that a variable indexes in memory, as an `alloca`. So the march finds and keeps the four, their bounds and the segments with masks and selects, and every index is a constant. The walk moves along a mask of its axes for the same reason.
 3. **The occupancy walk** (`fume_occupied_hit` in `fume_common.hlsli`). Each lane tightens its hit with each of the four to the groups of bricks:
    - From its entry, it walks the groups along its ray by Amanatides and Woo's traversal, until a group has a brick. A group's mask word is 0 when it has none.
@@ -237,7 +239,7 @@ A wave marches up to `FUME_WAVE_VOLUMES` (4) volumes, through the segments of it
 - **Whole steps.** A segment of length `L` takes `n = ceil(L / (base × ratio))` steps of `L / n` (`fume_segment_steps`). So its steps cover it exactly, and no step reaches into the next segment, where the volumes differ.
 - `step` and `steps` are the view's level's (see [Levels](#levels)).
 
-**The look.** Where volumes overlap, a sample's extinction is the sum of theirs. Its albedo, its anisotropy and its baked occlusion are the volumes' means, weighted by each one's extinction at the sample (`Fume_Look`). So the look does not jump where one volume's density goes to 0, also at its box's face.
+**The look.** Where volumes overlap, a sample's extinction is the sum of theirs. Its albedo, its anisotropy and its baked occlusion are the volumes' means, weighted by each one's extinction at the sample (`Fume_Look`), and so is its [emission](#the-emission). So the look does not jump where one volume's density goes to 0, also at its box's face.
 
 **In the fume shaft scene** (`scenes/fume_shaft.scene`), dust fills the end of the reference room, and a puff stands low beside its blue end wall. It is the scene of the [comparison](#the-traced-lights) of the traced lights and of the [ambient pass](#the-ambient-pass).
 
@@ -249,7 +251,7 @@ A wave marches up to `FUME_WAVE_VOLUMES` (4) volumes, through the segments of it
 
 ### The density
 
-`fume_density` (`fume_common.hlsli`) reads a frame's density at a point of its grid, in voxels from its corner lattice point, as `fume_brick_at` and `fume_sample` do (see [Content: A frame's data](../content/kinds/fumes.md#a-frames-data)):
+`fume_density` (`fume_common.hlsli`) reads a frame's density at a point of its grid, in voxels from its corner lattice point, as `fume_brick_at` and `fume_sample` do (see [Content: A frame's data](../content/kinds/fumes.md#a-frames-data)). `fume_brick_place` does steps 1 and 2 and finds the point's place in the brick, and `fume_brick_share` does steps 3 and 4 for one channel, the density's or the [emission](#the-emission)'s:
 
 1. One `Load2` of the group's mask and first brick. A bit of 0 is a density of 0.
 2. The brick's index: the group's first brick, plus the bits below the brick's own bit.
@@ -289,7 +291,7 @@ A sample's light, for each unit of its opacity, is its [look](#the-waves-volumes
   - Every directional light, through `light_falloff`, which darkens the sun by the [cloud shadow](clouds.md#shadow).
   - The punctual and area lights of the [wave's list](#the-waves-lights). An area light is a point light at its middle, as the fog sees it.
 - **The ambient light**, through the [baked occlusion](#the-baked-occlusion).
-- **No emission.** A sample emits no light of its own (#725).
+- **The emission** of a fume that has it (see [The emission](#the-emission)).
 
 The direction toward the camera and the GI's light are the same at each sample of a ray, so a thread finds them once. Without the GI, each sample takes the frame's ambient light through the phase of its own [look](#the-waves-volumes).
 
@@ -374,6 +376,24 @@ The ambient light at a sample is dimmed by the frame's baked occlusion: the mean
 - **The density.** The cooker baked the occlusion at the asset's extinction. The record's extinction is that times the component's `density`, so the blend is raised to that power: a transmittance `T` at `d` times the extinction is `T^d`.
 - **Only the ambient light.** The lights take the world's shadow maps and the volumes' own [shadow views](#shadows).
 
+#### The emission
+
+A fume with emission adds its curve's light at each sample, for each unit of the sample's opacity, as the scattered light counts (see [Content: Emission](../content/kinds/fumes.md#emission)). So a sample's light is `albedo × (direct + ambient × occlusion) + emission`.
+
+- **The lookup** (`fume_glow_at` in `fume_march_pass.hlsli`). After the step's light, the march finds the brick again for each glowing volume in which the sample found density, and reads the emission there (`fume_emission` in `fume_common.hlsli`): the record, one `Load2` of the group, four `Load2`s of codes and one range. The emission's bricks are at the density's brick indices, so the brick is there. The share of the sequence's largest emission value indexes the curve's row of 64 samples, linear between them (`fume_emission_light` in `fumes.odin` is its Odin port). The row is in the records' upload, at the record's `emission_curve` (see [Records and tiles](#records-and-tiles)).
+- **Why it finds the brick again.** One more value that the step loop keeps makes the march about 11% slower, also where no volume glows. That is so of the glow's sum through the lights' loop, and of a mask of the glowing volumes beside the wave's indices, at High and at Low in the fumes sample on an RTX 5090. So the wave marks its glowing volumes in the top bits of its bytes of indices (see [The wave's volumes](#the-waves-volumes)), and the step keeps nothing for the glow.
+- **A fume without emission** has an `emission_curve` of 0, so its byte has no mark, and its samples read neither the emission's bricks nor a row.
+- **Where volumes overlap,** the glow is the sum of their emissions, each weighted by its extinction, over the sample's extinction: their mean, as the look's are. A step's opacity then counts it once, so the volumes' glows add.
+- **Each pixel's own.** The [shared light](#the-shared-light) shares only the lights' loop. A lane's emission is its own sample's, and the sample that a lane lights for its block reads none.
+- **The opacity.** A glow counts by its density. So a place that glows and has no density shows nothing, and thin smoke shows less of a glow than dense smoke at the same value (see [Limits](#limits)).
+- **The air, the fog and the exposure** take the glow with the rest of the step's light.
+
+- **In the campfire scene** (`scenes/campfire.scene`), the sample's campfire glows by its flame grid on a dark floor at night. At 1280 × 720 on an RTX 5090, from 5 m, the flame is orange at its edges and yellow-white in its core, through its own smoke, at High and at Low. Low draws the half-resolution copy, whose emission OpenVDB resampled onto the density's lattice too. The `Fumes` debug view shows the glow alone.
+- **The cost.** These are `fume march` medians of `editorctl timing` over 9 summaries, with the two cases in turn in one session. In the campfire scene from 5 m, the campfire's march takes 0.181 ms at High and 0.069 ms at Low with its glow, and 0.153 and 0.057 ms without its two settings, so the glow adds about 20%. Where no fume glows, the march takes at most about 1% more than the same march without the glow's code, in the medians of 4 runs each:
+  - **The fumes sample,** from 2.6 m: 3.91 ms at High and 0.672 ms at Low, against 3.81 and 0.669 ms. Both differences are less than the runs' spread, which is about 0.3 ms at High.
+  - **The fume shaft scene,** from its camera: 0.757 ms at High and 0.178 ms at Low, against 0.765 and 0.176 ms. At Low the runs' spread is about 0.001 ms, so the 1% there is real.
+  - **Which march.** Neither the campfire scene nor the fumes sample has a light that casts shadows, so both take the plain march at each level. The fume shaft's sun casts, so its High takes the traced march.
+
 #### The air and the fog
 
 - **No fog removal.** In Cinnabar, each transparent sample takes the air and the fog between it and the camera (`air_and_fog_at`), and blends by its coverage over a scene that holds the fog up to the opaque surface. That blend is exact:
@@ -404,7 +424,7 @@ The talk measured about 20% more for each sample when it read the other surfaces
 The talk's GPU capture showed that most of a sample's cost is its light, not its density (Smolder, pp. 95 to 98). So where a wave's smoke is dense, the lanes of a block of pixels each light one sample, and share the results.
 
 - **What is shared** is the frame's lights at a sample, `fume_direct`: every directional light and the [wave's list](#the-waves-lights), through the phase, the world's shadow maps and the volumes' [shadow views](#shadows). That is the light loop, and most of the cost.
-- **What stays each pixel's own:** the density, the transmittance, the depth and the moments, as the issue asks. The [look](#the-waves-volumes) and the [ambient light](#the-ambient-light) stay each pixel's own too, since they cost little: a sample's light is its own albedo times the shared light plus its own ambient light through its own occlusion.
+- **What stays each pixel's own:** the density, the transmittance, the depth and the moments, as the issue asks. The [look](#the-waves-volumes), the [ambient light](#the-ambient-light) and the [emission](#the-emission) stay each pixel's own too, since they cost little: a sample's light is its own albedo times the shared light plus its own ambient light through its own occlusion, plus its own emission.
 - **The talk** makes each thread group one wave, with a shader for each wave size, and shares through group-shared memory. Cinnabar cannot assume a wave size. So the march shares through wave intrinsics and a [table of lanes](#the-table-of-lanes), and draws the same image at any lane count.
 
 #### The rate
@@ -477,6 +497,7 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 ### Tests
 
 - `the_marchs_weights_add_up_to_one_minus_its_transmittance` runs an Odin port of the step and the span's end (`fume_march_step` and `fume_march_flush` in `fumes.odin`). It checks that a volume alone, and a volume behind glass, composite exactly, also for a ray that stops behind 99% of the volume.
+- `a_glow_gives_its_light_by_its_opacity_at_any_step_count` checks with the same port that a slab whose only light is its emission `E` gives `E × (1 − e^−b0)` in 1, 4 and 32 steps, and nothing without density. `the_emission_curve_is_read_between_its_samples` checks `fume_emission_light`, and `a_views_records_point_at_their_emission_curves` checks the records' upload and each record's emission offsets.
 - `a_volume_in_fog_composites_as_the_fog_over_it_over_the_fogged_scene` checks a volume in a fog against the fog and the volume front to back, with each step a span of its own.
 - `the_spans_take_the_other_surfaces_as_each_step_does_where_they_are_even` checks that the two modes of [The other surfaces](#the-other-surfaces) agree.
 - `a_frames_occlusion_blends_between_its_blocks_middles` checks `format.fume_occlusion_at`.
@@ -911,7 +932,9 @@ The look is the asset's and the component's, the same at every level. The qualit
 - **Rounds stay inside a segment.** A short segment's last round shares fewer steps. A segment of one step has one lit sample, which the whole block takes as it is.
 - **Smaller waves share less.** A wave shares only at a rate whose blocks it holds whole: on 16 lanes, never at quarter rate, and on 8, never. Only an RTX 5090, with 32 lanes, was measured. Smaller waves were run through a temporary switch of the table.
 - **16 lights a wave.** A wave's list holds at most `FUME_LIGHTS` (16) punctual and area lights, nearest slice first. Past that, the farther lights do not light the wave's samples. The list's slices include the gaps between volumes, so lights that reach only a gap can take places that a farther volume's lights need.
-- **No emission** (#725).
+- **A glow needs density.** A sample's emission counts by its opacity, as a sprite's does in the moments' composite. So a medium that glows and has no density cannot show, and a flame shows only where its smoke is above the `threshold` (see [Content: Emission](../content/kinds/fumes.md#emission)).
+- **A glow lights nothing else.** A fume's emission does not light a surface, the GI, the fog or another volume, and casts no light into the shadow views. A light in the fire gives the world its light.
+- **The renderer does not change the curve.** `tint` colors the scattered light only, and `density` changes the glow only through the opacity.
 - **The occlusion does not follow the entity's scale.** A volume at a scale of 2 is twice as dense across, and its occlusion is still the one at a scale of 1.
 - **The fog of a span is at its mean depth.** Within a span of 16 m, every step takes the fog at the span's mean depth. That is exact for a span of one step.
 - **Four volumes a wave.** Where more than four volumes overlap in a wave's pixels, the wave marches the four that its lanes enter first, and draws nothing of the others. The choice is the wave's, so where it changes from one wave to the next, it can show the blocks of the waves.

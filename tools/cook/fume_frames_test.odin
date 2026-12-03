@@ -137,6 +137,18 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 			{"content/fumes/corrupt.fume", "fume 1\nframes = corrupt.vdb\n"},
 			{"content/fumes/lfs.fume", "fume 1\nframes = lfs.vdb\n"},
 			{"content/fumes/fine.fume", "fume 1\nframes = tiny.vdb\nup = z\nvoxel = 0.00001\n"},
+			{
+				"content/fumes/glow.fume",
+				"fume 1\nframes = blender_raw.vdb\nup = z\nemission_grid = temperature\nemission = 0:0,0,0 1:4,2,1\n",
+			},
+			{
+				"content/fumes/self_glow.fume",
+				"fume 1\nframes = blender_raw.vdb\nup = z\nthreshold = 0\nemission_grid = density\nemission = 0:1,1,1\n",
+			},
+			{
+				"content/fumes/no_glow.fume",
+				"fume 1\nframes = tiny.vdb\nup = z\nemission_grid = flames\nemission = 0:1,1,1\n",
+			},
 		},
 	)
 	defer remove_tree(tree)
@@ -152,14 +164,14 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 		return
 	}
 
-	testing.expect_value(t, pass.cooked[.Fume], 5)
+	testing.expect_value(t, pass.cooked[.Fume], 7)
 	// The frame that is not there, the corrupt file, the LFS pointer and a voxel that would resample the file far past
 	// FUME_MAX_GRID, which is refused before the resample, are problems on the frames' line, and the grid that the file
-	// lacks on the grid's, or the frames' when the text does not set it.
+	// lacks on the grid's, or the frames' when the text does not set it. An emission grid that it lacks is on its own.
 	for c in ([]struct {
 			name: string,
 			line: int,
-		}{{"missing.fume", 2}, {"no_grid.fume", 4}, {"vector.fume", 2}, {"corrupt.fume", 2}, {"lfs.fume", 2}, {"fine.fume", 2}}) {
+		}{{"missing.fume", 2}, {"no_grid.fume", 4}, {"vector.fume", 2}, {"corrupt.fume", 2}, {"lfs.fume", 2}, {"fine.fume", 2}, {"no_glow.fume", 4}}) {
 		lines := fume_frames_problem_lines(pass, c.name)
 		testing.expectf(t, slice.equal(lines, []int{c.line}), "%s: %v", c.name, lines)
 	}
@@ -235,9 +247,11 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 		testing.expect_value(t, scaled.bounds_max, 2 * mip0.bounds_max)
 	}
 
+	fume_frames_check_emission(t, tree)
+
 	// A second cook finds them up to date, without opening a file.
 	pass = cook(options, {.Fume}, log_problems = false)
-	testing.expect_value(t, pass.current[.Fume], 5)
+	testing.expect_value(t, pass.current[.Fume], 7)
 	testing.expect_value(t, pass.cooked[.Fume], 0)
 
 	// A frame's new bytes cook its fume again.
@@ -248,6 +262,98 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 	)
 	pass = cook(options, {.Fume}, log_problems = false)
 	testing.expect_value(t, pass.cooked[.Fume], 1)
+}
+
+// fume_frames_check_emission checks the emission that fumes_cook_from_openvdb_frames cooked from Blender's frame:
+// glow.fume's is its temperature grid on the density's lattice, within a code. self_glow.fume reads its density grid
+// as its emission too, with no threshold, so at each mip its emission's bricks and ranges are its density's, which they
+// are only where both grids are read onto the same lattice points: as they are at mip 0, and through
+// cn_vdb_resample_like onto the density's resample at mip 1.
+@(private = "file")
+fume_frames_check_emission :: proc(t: ^testing.T, tree: Tree) {
+	data := tree_blob(t, tree, tree_guid(t, tree, "fumes/glow.fume"))
+	glow, ok := format.fume_view(data)
+	row := ok ? format.fume_emission(data, glow) : nil
+	testing.expect(t, row != nil)
+	if row == nil {
+		return
+	}
+	testing.expect(t, row[format.FUME_EMISSION_SAMPLES - 1].x > 0)
+	text, _ := fume_parse(
+		"fume 1\nframes = blender_raw.vdb\nup = z\nemission_grid = temperature\nemission = 0:1,1,1\n",
+		context.temp_allocator,
+	)
+	g, problem := vdb_frame_grid(
+		fmt.tprintf("%s/content/fumes/blender_raw.vdb", tree.dir),
+		text,
+		glow.voxel,
+		context.temp_allocator,
+	)
+	testing.expect(t, problem == nil && len(g.emission) == len(g.samples), fmt.tprint(problem))
+	emission_max := slice.max(g.emission)
+	testing.expect(t, emission_max > 0)
+	f := format.fume_frame(data, glow, 0, 0)
+	parts, parts_ok := fume_test_decompress(
+		t,
+		{record = f, compressed = format.fume_frame_block(data, f)},
+	)
+	testing.expect(t, parts_ok && len(parts.emission) == int(f.brick_count))
+	if !parts_ok {
+		return
+	}
+	source := Fume_Grid {
+		origin  = g.origin,
+		size    = g.size,
+		samples = g.emission,
+	}
+	worst: f32
+	bricks := f.extent * format.FUME_GROUP_BRICKS
+	for z in 0 ..< bricks.z {
+		for y in 0 ..< bricks.y {
+			for x in 0 ..< bricks.x {
+				index := format.fume_brick_at(parts, f, {x, y, z}) or_continue
+				want := fume_cut_brick(source, f.origin / 4 + [3]i32{i32(x), i32(y), i32(z)})
+				low := format.fume_range_value(parts.emission_ranges[index][0])
+				high := format.fume_range_value(parts.emission_ranges[index][1])
+				code := (high - low) / format.FUME_CODE_MAX * emission_max
+				for s, i in want {
+					decoded :=
+						format.fume_sample(
+							parts.emission[index],
+							parts.emission_ranges[index],
+							i % 5,
+							i / 5 % 5,
+							i / 25,
+						) *
+						emission_max
+					worst = max(worst, abs(decoded - max(s, 0)) - code)
+				}
+			}
+		}
+	}
+	testing.expectf(t, worst <= 1e-5, "an emission sample is %v past its code", worst)
+
+	self_data := tree_blob(t, tree, tree_guid(t, tree, "fumes/self_glow.fume"))
+	self, self_ok := format.fume_view(self_data)
+	testing.expect(t, self_ok && self.mip_count == 2)
+	if !self_ok {
+		return
+	}
+	for mip in u32(0) ..< self.mip_count {
+		frame := format.fume_frame(self_data, self, mip, 0)
+		self_parts, self_parts_ok := fume_test_decompress(
+			t,
+			{record = frame, compressed = format.fume_frame_block(self_data, frame)},
+		)
+		testing.expect(t, self_parts_ok && frame.brick_count > 0)
+		testing.expectf(
+			t,
+			slice.equal(self_parts.emission, self_parts.bricks) &&
+			slice.equal(self_parts.emission_ranges, self_parts.ranges),
+			"mip %d: the density's own emission is on another lattice",
+			mip,
+		)
+	}
 }
 
 // A .vdb file is not an asset: the scan gives it no .meta file, and the saved index keeps no source for it.

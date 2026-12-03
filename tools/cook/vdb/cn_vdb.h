@@ -57,6 +57,9 @@ void cn_vdb_read(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, const int32_t min[3], const int
 // first, as many times as it takes. A level set's values are sampled as a density's are, not rebuilt as a level set.
 // Null, with the error set, on a failure.
 Cn_Vdb_Grid *cn_vdb_resample(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, double voxel);
+// The grid resampled by BoxSampler, as cn_vdb_resample does, onto like's map, so its index space is like's: a fume's
+// emission grid onto its density grid's lattice. Null, with the error set, on a failure.
+Cn_Vdb_Grid *cn_vdb_resample_like(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, Cn_Vdb_Grid *like);
 
 #ifdef __cplusplus
 }

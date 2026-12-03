@@ -16,6 +16,9 @@ static const uint FUME_BRICK_BYTES = 64;
 static const float FUME_CODE_MAX = 15;
 static const uint3 FUME_GROUP_VOXELS = uint3(16, 16, 8);
 static const float FUME_BLOCK_VOXELS = 32;
+// Match FUME_EMISSION_SAMPLES in lib/engine/asset/format/fume.odin: an emission curve's row has this many samples, a
+// float4 each.
+static const uint FUME_EMISSION_SAMPLES = 64;
 // Farther than any ray goes.
 static const float FAR_AWAY = 3.0e38;
 
@@ -24,7 +27,9 @@ static const float FAR_AWAY = 3.0e38;
 // point. grid_min and grid_max are the frame's box in that grid. groups, bricks, ranges and occlusion are where its parts
 // are in the pool, in bytes, and extent its groups on each axis. extinction is per meter of the world at a density of 1,
 // and voxel the frame's voxel in meters of the world. blocks is the occlusion's blocks on each axis, and density the
-// renderer's, which the occlusion is raised to.
+// renderer's, which the occlusion is raised to. A frame with emission has its emission's bricks and their ranges in the
+// pool at emission and emission_ranges, and its curve's row in the records' buffer at emission_curve, which is 0 for a
+// record without emission.
 struct Fume_Record {
 	float4 to_grid[3];
 	float3 grid_min;
@@ -41,6 +46,10 @@ struct Fume_Record {
 	float anisotropy;
 	uint3 blocks;
 	float density;
+	uint emission;
+	uint emission_ranges;
+	uint emission_curve;
+	uint padding;
 };
 
 // Fume_Ambient is a record's ambient light where it is, as ambient_light takes it, which fume_ambient.hlsl writes for each
@@ -104,36 +113,72 @@ float2 brick_range(ByteAddressBuffer pool, uint ranges, uint index) {
 	return b * b;
 }
 
-// fume_density is a record's frame's density at v, in voxels from the corner lattice point of its grid: 0 outside the
-// grid and in a brick that the frame does not have, and otherwise a trilinear lookup inside one brick. One load for the
-// group, four for the brick's pairs of samples, and one for its range, as fume_brick_at and fume_sample in
-// lib/engine/asset/format/fume.odin read it.
-float fume_density(ByteAddressBuffer pool, Fume_Record f, float3 v) {
+// Fume_Brick_Place is where a point of a record's grid is in its frame's bricks: the brick's index among the frame's,
+// the first of the 8 samples around the point, and the point's place between them. found is false outside the grid and
+// in a brick that the frame does not have.
+struct Fume_Brick_Place {
+	bool found;
+	uint index;
+	uint first;
+	float3 t;
+};
+
+// fume_brick_place finds the brick of a record's frame at v, in voxels from the corner lattice point of its grid, as
+// fume_brick_at in lib/engine/asset/format/fume.odin finds it: one load for the group.
+Fume_Brick_Place fume_brick_place(ByteAddressBuffer pool, Fume_Record f, float3 v) {
+	Fume_Brick_Place b = (Fume_Brick_Place)0;
 	// Written so that a point that is not a number is outside.
 	if (!(all(v >= 0) && all(v < float3(f.extent * FUME_GROUP_VOXELS)))) {
-		return 0;
+		return b;
 	}
 	uint3 brick = uint3(v) >> 2;
 	uint3 group = brick >> uint3(2, 2, 1);
 	uint2 entry = pool.Load2(f.groups + 8 * (group.x + f.extent.x * (group.y + f.extent.y * group.z)));
 	uint bit = (brick.x & 3) | (brick.y & 3) << 2 | (brick.z & 1) << 4;
 	if ((entry.x >> bit & 1) == 0) {
-		return 0;
+		return b;
 	}
-	uint index = entry.y + countbits(entry.x & ((1u << bit) - 1));
-	uint base = f.bricks + FUME_BRICK_BYTES * index;
+	b.found = true;
+	b.index = entry.y + countbits(entry.x & ((1u << bit) - 1));
 	// In [0, 4) on each axis of the brick, whose 5 samples a side reach the next brick's first.
 	float3 p = v - float3(brick << 2);
 	uint3 i = min(uint3(p), 3);
-	uint first = i.x + 5 * i.y + 25 * i.z;
-	float2 a = brick_pair(pool, base, first);
-	float2 b = brick_pair(pool, base, first + 5);
-	float2 c = brick_pair(pool, base, first + 25);
-	float2 d = brick_pair(pool, base, first + 30);
-	float3 t = p - float3(i);
-	float code = lerp(lerp(lerp(a.x, a.y, t.x), lerp(b.x, b.y, t.x), t.y), lerp(lerp(c.x, c.y, t.x), lerp(d.x, d.y, t.x), t.y), t.z);
-	float2 range = brick_range(pool, f.ranges, index);
-	return lerp(range.x, range.y, code / FUME_CODE_MAX) * f.density_max;
+	b.first = i.x + 5 * i.y + 25 * i.z;
+	b.t = p - float3(i);
+	return b;
+}
+
+// fume_brick_share is a channel's trilinear lookup inside the brick at a place, as a share of the channel's largest
+// value: the density's with the record's bricks and ranges, or the emission's with its own. Four loads for the brick's
+// pairs of samples, and one for its range, as fume_sample in lib/engine/asset/format/fume.odin reads it.
+float fume_brick_share(ByteAddressBuffer pool, uint bricks, uint ranges, Fume_Brick_Place b) {
+	uint base = bricks + FUME_BRICK_BYTES * b.index;
+	float2 p = brick_pair(pool, base, b.first);
+	float2 q = brick_pair(pool, base, b.first + 5);
+	float2 r = brick_pair(pool, base, b.first + 25);
+	float2 s = brick_pair(pool, base, b.first + 30);
+	float3 t = b.t;
+	float code = lerp(lerp(lerp(p.x, p.y, t.x), lerp(q.x, q.y, t.x), t.y), lerp(lerp(r.x, r.y, t.x), lerp(s.x, s.y, t.x), t.y), t.z);
+	float2 range = brick_range(pool, ranges, b.index);
+	return lerp(range.x, range.y, code / FUME_CODE_MAX);
+}
+
+// fume_density is a record's frame's density at v, in voxels from the corner lattice point of its grid: 0 outside the
+// grid and in a brick that the frame does not have, and otherwise a trilinear lookup inside one brick.
+float fume_density(ByteAddressBuffer pool, Fume_Record f, float3 v) {
+	Fume_Brick_Place b = fume_brick_place(pool, f, v);
+	return b.found ? fume_brick_share(pool, f.bricks, f.ranges, b) * f.density_max : 0;
+}
+
+// fume_emission is the light that a record's frame emits at a place for each unit of its opacity: its curve's row, in
+// records, at the emission's share there, linear between the row's samples. The record has emission, and the place is
+// in one of its bricks.
+float3 fume_emission(ByteAddressBuffer pool, ByteAddressBuffer records, Fume_Record f, Fume_Brick_Place b) {
+	float x = saturate(fume_brick_share(pool, f.emission, f.emission_ranges, b)) * (FUME_EMISSION_SAMPLES - 1);
+	uint i = min(uint(x), FUME_EMISSION_SAMPLES - 2);
+	float3 low = asfloat(records.Load3(f.emission_curve + i * 16));
+	float3 high = asfloat(records.Load3(f.emission_curve + (i + 1) * 16));
+	return lerp(low, high, x - float(i));
 }
 
 // fume_group_occupied is whether a record's frame has a brick in group g of its grid.

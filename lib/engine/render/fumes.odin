@@ -302,6 +302,8 @@ Fume_Stream :: struct {
 	whole:    bool,
 	// The blob's start, whose slices are not used: its frame count, rate and end rule, mip 0's voxel, its look and its box.
 	blob:     format.Fume_Blob,
+	// The blob's emission curve, nil for a fume without emission.
+	emission: Maybe(format.Fume_Emission_Row),
 	// In the heap allocator: the mip's records, and its frames.
 	records:  []format.Fume_Frame,
 	frames:   []Fume_Stream_Frame,
@@ -404,7 +406,8 @@ Frame_Left :: struct {}
 // is in the pool, its sequence's box, and its look with the renderer's density and tint, and that density, which the
 // baked occlusion is raised to. The frame's own view finds them, and every view culls and bins them for its camera. The
 // shadow views key what they hold by the renderer's asset, the frame's index, the blob's version and the copy's mip, and
-// march the renderers that cast.
+// march the renderers that cast. emission is a copy of the blob's emission curve in frame memory, nil for a frame
+// without emission, so that a blob that streams in later in the frame does not change what the views draw.
 @(private)
 Fume_Shown :: struct {
 	entity:       ecs.Entity,
@@ -426,38 +429,45 @@ Fume_Shown :: struct {
 	albedo:       [3]f32,
 	anisotropy:   f32,
 	density:      f32,
+	emission:     ^format.Fume_Emission_Row,
 }
 
 // Fume_Record is a renderer that a view draws this frame, relative to its camera, as the march reads it.
 Fume_Record :: struct {
 	// The world relative to the camera, to the shown frame's grid, in voxels from its corner lattice point, as rows.
-	to_grid:     [3][4]f32,
+	to_grid:         [3][4]f32,
 	// The shown frame's box in its grid, where its density can be above 0. Each part's offset is in bytes from the
 	// pool's start.
-	grid_min:    [3]f32,
-	groups:      u32,
-	grid_max:    [3]f32,
-	bricks:      u32,
+	grid_min:        [3]f32,
+	groups:          u32,
+	grid_max:        [3]f32,
+	bricks:          u32,
 	// The frame's groups on each axis, x fastest in its table of groups.
-	extent:      [3]u32,
-	ranges:      u32,
-	occlusion:   u32,
+	extent:          [3]u32,
+	ranges:          u32,
+	occlusion:       u32,
 	// The sequence's largest density, which the bricks' ranges are shares of.
-	density_max: f32,
+	density_max:     f32,
 	// The asset's extinction times the renderer's density: the optical depth of a meter of the world at a density of 1.
-	extinction:  f32,
+	extinction:      f32,
 	// The frame's voxel in meters of the world, along the entity's smallest scale, which the march steps by.
-	voxel:       f32,
+	voxel:           f32,
 	// The asset's albedo times the renderer's tint, and Henyey-Greenstein's g.
-	albedo:      [3]f32,
-	anisotropy:  f32,
+	albedo:          [3]f32,
+	anisotropy:      f32,
 	// The frame's blocks of occlusion on each axis, and the renderer's density, which the occlusion is raised to: the
 	// cooker baked it at the asset's extinction, and the record's is that times the density.
-	blocks:      [3]u32,
-	density:     f32,
+	blocks:          [3]u32,
+	density:         f32,
+	// A frame with emission: its emission's bricks and ranges in the pool, and its curve's row, in bytes from the start
+	// of the records' buffer. Each is 0 without emission, and the curve also in a shadow view, which does not read it.
+	emission:        u32,
+	emission_ranges: u32,
+	emission_curve:  u32,
+	_:               u32,
 }
 
-#assert(size_of(Fume_Record) == 144)
+#assert(size_of(Fume_Record) == 160)
 
 // Fume_Draws is what a view draws of the fumes this frame, in frame memory: its records, the nearest first, and its
 // tiles' bits, FUME_TILE_WORDS words for each tile with a bit for each record, x fastest, with the pool that the
@@ -768,7 +778,18 @@ begin_fumes :: proc(
 			}
 			// An empty frame draws nothing.
 			if range, drawn := fume_draw_played(fs, platform, played); drawn {
-				append(&shown, fume_shown(e, pose, renderer, played.stream, played.index, range))
+				append(
+					&shown,
+					fume_shown(
+						e,
+						pose,
+						renderer,
+						played.stream,
+						played.index,
+						range,
+						platform.frame_allocator,
+					),
+				)
 			}
 		}
 	}
@@ -816,6 +837,7 @@ begin_fumes :: proc(
 				played.stream,
 				played.index,
 				range,
+				platform.frame_allocator,
 			)
 		}
 		if f.fume_previews == nil {
@@ -1524,12 +1546,17 @@ begin_fume_stream :: proc(
 			return
 		}
 	}
+	emission: Maybe(format.Fume_Emission_Row)
+	if row := format.fume_emission(data, blob); row != nil {
+		emission = row^
+	}
 	stream := Fume_Stream {
 		version  = version,
 		mip      = mip,
 		modified = asset.modified(assets, seq.handle),
 		whole    = format.fume_has_blocks(data, blob),
 		blob     = blob^,
+		emission = emission,
 		records  = slice.clone(records, platform.heap_allocator),
 		frames   = make([]Fume_Stream_Frame, blob.frame_count, platform.heap_allocator),
 	}
@@ -1955,7 +1982,7 @@ log_fumes_full :: proc(fs: ^Fumes, what: string) {
 	}
 }
 
-// fume_shown is a renderer's frame of a stream as the views draw it.
+// fume_shown is a renderer's frame of a stream as the views draw it, with its emission curve copied into frame memory.
 @(private = "file")
 fume_shown :: proc(
 	e: ecs.Entity,
@@ -1964,6 +1991,7 @@ fume_shown :: proc(
 	stream: ^Fume_Stream,
 	index: u32,
 	range: Pool_Range,
+	allocator: mem.Allocator,
 ) -> Fume_Shown {
 	density := renderer.density > 0 ? renderer.density : 1
 	tint := [3]f32{1, 1, 1}
@@ -1971,10 +1999,15 @@ fume_shown :: proc(
 		tint = linalg.max(renderer.tint, 0)
 	}
 	blob := stream.blob
+	frame := stream.records[index]
+	emission: ^format.Fume_Emission_Row
+	if row, emits := stream.emission.?; emits && format.fume_frame_emits(frame) {
+		emission = new_clone(row, allocator)
+	}
 	return {
 		entity = e,
 		pose = pose,
-		frame = stream.records[index],
+		frame = frame,
 		fume = renderer.fume,
 		index = index,
 		version = stream.version,
@@ -1989,6 +2022,7 @@ fume_shown :: proc(
 		albedo = blob.albedo * tint,
 		anisotropy = blob.anisotropy,
 		density = density,
+		emission = emission,
 	}
 }
 
@@ -2318,6 +2352,7 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown, camera: ecs.World_Positi
 	bits := make([]u32, int(tiles.x * tiles.y) * FUME_TILE_WORDS, platform.frame_allocator)
 	records := make([dynamic]Fume_Record, platform.frame_allocator)
 	ids := make([dynamic]u32, platform.frame_allocator)
+	rows := make([dynamic]^format.Fume_Emission_Row, platform.frame_allocator)
 	for c in candidates {
 		if len(records) == MAX_FRAME_FUMES {
 			if !fs.view_logged {
@@ -2345,24 +2380,59 @@ fume_view_draws :: proc(f: ^Frame, shown: []Fume_Shown, camera: ecs.World_Positi
 		set_fume_tile_bits(bits, tiles, covered, len(records))
 		append(&records, record)
 		append(&ids, entity_id(s.entity))
+		append(&rows, s.emission)
 	}
 	if len(records) == 0 {
 		return
 	}
 	draws := new(Fume_Draws, platform.frame_allocator)
-	records_bytes := slice.to_bytes(records[:])
 	ok: bool
-	if draws.records, ok = platform.gpu_upload(len(records_bytes) + 4 * len(ids), 16); !ok {
+	if draws.records, ok = platform.gpu_upload(fume_records_size(records[:], rows[:]), 16); !ok {
 		return
 	}
-	copy(draws.records.data, records_bytes)
-	copy(draws.records.data[len(records_bytes):], slice.to_bytes(ids[:]))
+	fume_pack_records(records[:], ids[:], rows[:], draws.records.offset, draws.records.data)
 	if draws.tiles, ok = upload_bytes(platform, slice.to_bytes(bits)); !ok {
 		return
 	}
 	draws.count, draws.tile_count = len(records), tiles
 	draws.pool = import_buffer(f.graph, fume_pool_buffer(fs))
 	f.fumes = draws
+}
+
+// fume_records_size is the bytes of a view's records upload: its records, each record's entity ID, and then, from a
+// multiple of 16 bytes, the emission curves' rows of the records that have one, in rows, which is beside records.
+@(private)
+fume_records_size :: proc(records: []Fume_Record, rows: []^format.Fume_Emission_Row) -> int {
+	size := mem.align_forward_int(len(records) * (size_of(Fume_Record) + 4), 16)
+	for row in rows {
+		if row != nil {
+			size += size_of(format.Fume_Emission_Row)
+		}
+	}
+	return size
+}
+
+// fume_pack_records writes a view's records upload into data, fume_records_size bytes at offset in its buffer, and
+// sets each record's emission_curve to its row's place in that buffer, or 0 for a record without a row.
+@(private)
+fume_pack_records :: proc(
+	records: []Fume_Record,
+	ids: []u32,
+	rows: []^format.Fume_Emission_Row,
+	offset: u32,
+	data: []u8,
+) {
+	at := mem.align_forward_int(len(records) * (size_of(Fume_Record) + 4), 16)
+	for &record, i in records {
+		record.emission_curve = 0
+		if rows[i] != nil {
+			record.emission_curve = offset + u32(at)
+			at += copy(data[at:], mem.ptr_to_bytes(rows[i]))
+		}
+	}
+	records_bytes := slice.to_bytes(records)
+	copy(data, records_bytes)
+	copy(data[len(records_bytes):], slice.to_bytes(ids))
 }
 
 // fume_shown_drawable is whether a shown renderer has a volume to draw or to cast: a scale that is not about 0 on any
@@ -2403,6 +2473,10 @@ fume_record :: proc(s: Fume_Shown, camera: ecs.World_Position) -> (record: Fume_
 	record.albedo, record.anisotropy = s.albedo, s.anisotropy
 	record.blocks = format.fume_block_extent(s.frame.extent)
 	record.density = s.density
+	if format.fume_frame_emits(s.frame) {
+		record.emission = s.base + s.frame.emission
+		record.emission_ranges = s.base + s.frame.emission_ranges
+	}
 	return record, true
 }
 
@@ -2805,6 +2879,15 @@ fume_pick_step :: proc(p: ^Fume_Pick, m: Fume_March, record: u32, t: f32) {
 // takes, reaches the cutoff, as the end of the march in fume_march_pass.hlsli has it.
 fume_pick_kept :: proc(p: Fume_Pick, m: Fume_March) -> bool {
 	return p.record != 0 && m.coverage >= TRANSPARENT_ID_CUTOFF
+}
+
+// fume_emission_light is the light at a share of a fume's largest emission value from its baked curve, linear between
+// the row's samples, with a share outside 0 to 1 held at the row's ends and one that is not a number at 0, as
+// fume_emission in fume_common.hlsli has it.
+fume_emission_light :: proc(row: ^format.Fume_Emission_Row, share: f32) -> [3]f32 {
+	x := (share > 0 ? min(share, 1) : 0) * (format.FUME_EMISSION_SAMPLES - 1)
+	i := min(int(x), format.FUME_EMISSION_SAMPLES - 2)
+	return linalg.lerp(row[i].rgb, row[i + 1].rgb, x - f32(i))
 }
 
 // fume_dominant is which of a sample's four volumes has the most of its extinction, the first of those that tie, as

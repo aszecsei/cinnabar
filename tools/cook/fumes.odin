@@ -12,14 +12,15 @@ import "core:strconv"
 import "core:strings"
 
 import "cinnabar:core/lz4"
+import core_math "cinnabar:core/math"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/random"
 
 // Fumes are .fume text files: a sequence of frames of density, from OpenVDB files or a puff of noise that the cooker
 // makes, with how they play and look (see docs/content/kinds/fumes.md#fumes). The cooker cuts each frame into sparse
-// bricks of 4-bit density, bakes its occlusion, makes a copy at half the resolution, and writes a Fume blob with an LZ4
-// block for each frame of each mip.
-FUME_COOK_VERSION :: "fumes 2"
+// bricks of 4-bit density, and of a second grid's emission when the fume has one, bakes its occlusion, makes a copy at
+// half the resolution, and writes a Fume blob with an LZ4 block for each frame of each mip.
+FUME_COOK_VERSION :: "fumes 3"
 
 // FUME_TEMPLATE is the text of a new fume, with %s for its frames, which New Fume finds from the files that the author
 // picks (see docs/content/kinds/fumes.md#new-fume).
@@ -31,6 +32,9 @@ rate = 30
 end = loop
 # Houdini and EmberGen export Y up. Blender exports Z up: set up = z for its files.
 up = y
+# A fire's glow: its second grid, such as flames, and the light at its values, as <value>:<r>,<g>,<b> ...
+# emission_grid = flames
+# emission = 0:0,0,0 0.2:2,0.5,0.1 1:20,8,2
 `
 
 // A puff's voxel, when its fume sets none, is its radius over this.
@@ -78,25 +82,42 @@ Fume_Source :: union {
 
 // Fume_Text is a fume's text, parsed.
 Fume_Text :: struct {
-	source:      Fume_Source,
+	source:             Fume_Source,
 	// The line that gave the source, which a problem with it names.
-	source_line: int,
+	source_line:        int,
 	// The name of the float grid that the frames' files hold, and the line that set it, or 0.
-	grid:        string,
-	grid_line:   int,
-	rate:        f32,
-	end:         format.Fume_End,
+	grid:               string,
+	grid_line:          int,
+	rate:               f32,
+	end:                format.Fume_End,
 	// Meters for each unit of the files, and their up axis.
-	scale:       f32,
-	up:          Fume_Up,
+	scale:              f32,
+	up:                 Fume_Up,
 	// The voxel in meters, or 0 for the source's own.
-	voxel:       f32,
+	voxel:              f32,
 	// The share of the sequence's largest density below which a sample is empty.
-	threshold:   f32,
-	mips:        int,
-	extinction:  f32,
-	albedo:      [3]f32,
-	anisotropy:  f32,
+	threshold:          f32,
+	mips:               int,
+	extinction:         f32,
+	albedo:             [3]f32,
+	anisotropy:         f32,
+	// The name of the frames' grid that the emission reads, the emission curve's keys over its values, and the lines
+	// that set each, or "", nil and 0. A fume with frames has both or neither.
+	emission_grid:      string,
+	emission_grid_line: int,
+	emission:           []Curve_Key,
+	emission_line:      int,
+}
+
+// What a fume's emission curve spans: its grid's values, which are 0 or more.
+@(private = "file")
+EMISSION_VALUES :: Curve_Span{0, max(f32), "a value of the grid, 0 or more"}
+
+// fume_emits is whether a fume's frames have emission: a fume with frames that names its emission grid. A puff has
+// none.
+fume_emits :: proc(text: Fume_Text) -> bool {
+	_, frames := text.source.(Fume_Frames)
+	return frames && text.emission_grid != ""
 }
 
 // A fume's settings when its text does not give them.
@@ -231,6 +252,7 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 	for job in measures {
 		cook := &work.cooks[job.cook]
 		cook.density_max = max(cook.density_max, job.largest)
+		cook.emission_max = max(cook.emission_max, job.largest_emission)
 		fume_job_failed(pass, cook, job)
 	}
 	work.jobs = encodes[:]
@@ -267,6 +289,10 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 		}
 		bounds_min, bounds_max := fume_sequence_bounds(entries)
 		t := cook.text
+		emission: Maybe(format.Fume_Emission_Row)
+		if fume_emits(t) {
+			emission = fume_bake_emission(t.emission, cook.emission_max)
+		}
 		blob := format.fume_write(
 			{
 				guid = a.meta.guid,
@@ -284,6 +310,7 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 				bounds_max = bounds_max,
 				frames = entries,
 				source_path = a.name,
+				emission = emission,
 			},
 			context.temp_allocator,
 		)
@@ -299,19 +326,20 @@ fume_text_cook :: proc() -> Text_Cook {
 }
 
 // Fume_Cook is a fume that cooks in this pass: its asset's index, its text, its key and blob, its voxel at mip 0, and
-// the largest density of its sequence once the jobs have measured it.
+// the largest density and emission value of its sequence once the jobs have measured them.
 @(private = "file")
 Fume_Cook :: struct {
-	asset:       int,
-	text:        Fume_Text,
-	key:         u64,
-	output:      string,
-	voxel:       f32,
-	density_max: f32,
+	asset:        int,
+	text:         Fume_Text,
+	key:          u64,
+	output:       string,
+	voxel:        f32,
+	density_max:  f32,
+	emission_max: f32,
 	// The path of each frame's file, for frames.
-	frame_paths: []string,
+	frame_paths:  []string,
 	// Whether a job found a problem with a frame's file, which the encodes then skip.
-	failed:      bool,
+	failed:       bool,
 }
 
 // Fume_Job is one frame of one mip of a fume. An encode keeps its block on the heap, as parallel_for frees each call's
@@ -319,13 +347,14 @@ Fume_Cook :: struct {
 // heap too.
 @(private = "file")
 Fume_Job :: struct {
-	cook:    int,
-	frame:   int,
-	mip:     int,
-	largest: f32,
-	entry:   format.Fume_Frame_Entry,
-	ok:      bool,
-	problem: Maybe(Vdb_Problem),
+	cook:             int,
+	frame:            int,
+	mip:              int,
+	largest:          f32,
+	largest_emission: f32,
+	entry:            format.Fume_Frame_Entry,
+	ok:               bool,
+	problem:          Maybe(Vdb_Problem),
 }
 
 // fume_job_failed reports the problem that a job found with its frame's file, the first of a fume's only, as one
@@ -345,9 +374,20 @@ fume_job_failed :: proc(pass: ^Pass, cook: ^Fume_Cook, job: Fume_Job) {
 }
 
 // fume_problem_line is the line that a problem with a frame's file names: the grid's for a grid that the file lacks,
-// when the text sets it, and the frames' otherwise.
+// when the text sets it, the emission grid's for an emission grid that it lacks, and the frames' otherwise.
 fume_problem_line :: proc(text: Fume_Text, p: Vdb_Problem) -> int {
-	return p.no_grid && text.grid_line > 0 ? text.grid_line : text.source_line
+	switch p.missing {
+	case .Grid:
+		if text.grid_line > 0 {
+			return text.grid_line
+		}
+	case .Emission_Grid:
+		if text.emission_grid_line > 0 {
+			return text.emission_grid_line
+		}
+	case .None:
+	}
+	return text.source_line
 }
 
 // fume_frame_files is the path of each of a fume's frames' files, beside the fume's. Each is clean, with forward
@@ -424,6 +464,11 @@ fume_measure_job :: proc(data: rawptr, index: int) {
 			job.largest = s
 		}
 	}
+	for s in grid.emission {
+		if s > job.largest_emission && !math.is_inf(s) {
+			job.largest_emission = s
+		}
+	}
 }
 
 @(private = "file")
@@ -445,6 +490,7 @@ fume_encode_job :: proc(data: rawptr, index: int) {
 	job.entry, job.ok = fume_encode_frame(
 		grid,
 		cook.density_max,
+		cook.emission_max,
 		cook.text.threshold,
 		cook.text.extinction,
 		seed,
@@ -513,6 +559,27 @@ fume_source_grid :: proc(
 		return g, nil
 	}
 	return {voxel = voxel}, nil
+}
+
+// fume_bake_emission samples a fume's emission curve at FUME_EMISSION_SAMPLES evenly spaced values of its grid, from 0
+// to the sequence's largest, emission_max: the march finds a sample's light at its share of the largest.
+fume_bake_emission :: proc(
+	keys: []Curve_Key,
+	emission_max: f32,
+) -> (
+	row: format.Fume_Emission_Row,
+) {
+	if len(keys) == 0 {
+		return
+	}
+	for &sample, i in row {
+		v := core_math.linear_value(
+			keys,
+			emission_max * f32(i) / (format.FUME_EMISSION_SAMPLES - 1),
+		)
+		sample = {v.x, v.y, v.z, 0}
+	}
+	return
 }
 
 // fume_sequence_bounds is the box of every frame of every mip that has density, or a box of zero for none.
@@ -590,6 +657,13 @@ fume_parse :: proc(
 			problem(&found, line, "%s is set on line %d already", key, earlier)
 			continue
 		}
+		// The emission's two lines count good or not, so that a bad one is not also a missing one.
+		switch key {
+		case "emission_grid":
+			fume.emission_grid_line = line
+		case "emission":
+			fume.emission_line = line
+		}
 		if message := fume_setting(&fume, key, strings.fields(trimmed[equals + 1:]));
 		   message != "" {
 			problem(&found, line, "%s", message)
@@ -618,8 +692,24 @@ fume_parse :: proc(
 	} else if !named {
 		problem(&found, 1, "a fume names its frames or a source")
 	}
-	if _, is_puff := fume.source.(Fume_Puff); is_puff {
-		for key in ([]string{"grid", "scale", "up"}) {
+	_, is_puff := fume.source.(Fume_Puff)
+	if !is_puff && (fume.emission_grid_line > 0) != (fume.emission_line > 0) {
+		if fume.emission_grid_line > 0 {
+			problem(
+				&found,
+				fume.emission_grid_line,
+				"emission_grid needs emission, the light at its values",
+			)
+		} else {
+			problem(
+				&found,
+				fume.emission_line,
+				"emission needs emission_grid, the grid that it reads",
+			)
+		}
+	}
+	if is_puff {
+		for key in ([]string{"grid", "scale", "up", "emission_grid", "emission"}) {
 			if line, set := given[key]; set {
 				append(
 					&found,
@@ -785,6 +875,22 @@ fume_setting :: proc(fume: ^Fume_Text, key: string, values: []string) -> string 
 			return "anisotropy is Henyey-Greenstein's g, from -0.95 to 0.95"
 		}
 		fume.anisotropy = n
+	case "emission_grid":
+		if len(values) != 1 {
+			return "emission_grid is the name of the frames' float grid that the emission reads"
+		}
+		fume.emission_grid = values[0]
+	case "emission":
+		keys := make([dynamic]Curve_Key)
+		if message := parse_curve(values, 3, EMISSION_VALUES, &keys); message != "" {
+			return fmt.tprintf("emission: %s", message)
+		}
+		for k in keys {
+			if k.value.x < 0 || k.value.y < 0 || k.value.z < 0 {
+				return "emission: each key's light is 0 or more"
+			}
+		}
+		fume.emission = keys[:]
 	case:
 		return fmt.tprintf("unknown setting %q", key)
 	}
@@ -856,12 +962,14 @@ fume_frame_paths :: proc(frames: Fume_Frames, allocator := context.allocator) ->
 }
 
 // Fume_Grid is a frame's density on a lattice as the cooker builds it: the samples of size points from the lattice
-// point origin, x fastest. Lattice point n is at n × voxel in the fume's space, in meters.
+// point origin, x fastest. Lattice point n is at n × voxel in the fume's space, in meters. emission is the emission
+// grid's samples at the same points, or empty for a fume without emission.
 Fume_Grid :: struct {
-	origin:  [3]i32,
-	size:    [3]int,
-	voxel:   f32,
-	samples: []f32,
+	origin:   [3]i32,
+	size:     [3]int,
+	voxel:    f32,
+	samples:  []f32,
+	emission: []f32,
 }
 
 // fume_grid_at is a grid's sample at a point counted from its origin, or 0 outside it.
@@ -1030,25 +1138,34 @@ floor_div :: proc(a: [3]i32, b: [3]i32) -> (q: [3]i32) {
 }
 
 // fume_encode_frame packs a frame's grid into its record and its LZ4 block, in allocator:
-//   1. Every sample under threshold × density_max is 0, and the others are clamped to density_max. This changes g's
+//   1. Every sample under threshold × density_max is 0, and the others are clamped to density_max. Every emission
+//      sample below 0, or that is not a number, is 0, and the others are clamped to emission_max. This changes g's
 //      samples, which the steps after it read.
 //   2. The grid covers the groups of the bricks that hold a sample above 0. A sample on a brick's face is in both of
 //      the bricks that share it.
-//   3. Each group's bricks that hold a sample above 0 are kept, in the order of their bits, with their ranges and codes.
-//      An empty brick's border is then 0 in the kept brick beside it as well.
+//   3. Each group's bricks that hold a sample above 0 are kept, in the order of their bits, with their ranges and codes,
+//      and with the emission's bricks, ranges and codes at the same places. An empty brick's border is then 0 in the
+//      kept brick beside it as well.
 //   4. Each block's occlusion is the mean transmittance of FUME_OCCLUSION_RAYS rays from random points in it, in random
 //      directions, to the edge of the grid, at the fume's extinction. The rays' randomness comes from seed, so a cook
 //      gives the same blob.
 // A frame without a sample above 0 has no bricks and no block. It is false only when LZ4 fails.
 fume_encode_frame :: proc(
 	g: Fume_Grid,
-	density_max, threshold, extinction: f32,
+	density_max, emission_max, threshold, extinction: f32,
 	seed: u64,
 	allocator := context.allocator,
 ) -> (
 	entry: format.Fume_Frame_Entry,
 	ok: bool,
 ) {
+	emissive := len(g.emission) > 0
+	for &s in g.emission {
+		s = !(s > 0) ? 0 : min(s, emission_max)
+	}
+	// The emission's samples as a grid of their own, on the same lattice, which bricks are cut from as the density's.
+	emission_grid := g
+	emission_grid.samples = g.emission
 	cutoff := threshold * density_max
 	low := [3]int{max(int), max(int), max(int)}
 	high := [3]int{min(int), min(int), min(int)}
@@ -1085,6 +1202,8 @@ fume_encode_frame :: proc(
 	groups := make([]format.Fume_Group, format.fume_group_count(extent), context.temp_allocator)
 	bricks := make([dynamic]format.Fume_Brick, context.temp_allocator)
 	ranges := make([dynamic]format.Fume_Range, context.temp_allocator)
+	emission_bricks := make([dynamic]format.Fume_Brick, context.temp_allocator)
+	emission_ranges := make([dynamic]format.Fume_Range, context.temp_allocator)
 	for gz in 0 ..< extent_i.z {
 		for gy in 0 ..< extent_i.y {
 			for gx in 0 ..< extent_i.x {
@@ -1100,6 +1219,14 @@ fume_encode_frame :: proc(
 					encoded, range := fume_encode_brick(samples, density_max)
 					append(&bricks, encoded)
 					append(&ranges, range)
+					if emissive {
+						encoded, range = fume_encode_brick(
+							fume_cut_brick(emission_grid, brick),
+							emission_max,
+						)
+						append(&emission_bricks, encoded)
+						append(&emission_ranges, range)
+					}
 					group.mask |= u32(1) << bit
 				}
 			}
@@ -1141,12 +1268,16 @@ fume_encode_frame :: proc(
 		o = fume_block_occlusion(g, &state, start, end, box_low, box_high, extinction)
 	}
 
-	l := format.fume_frame_layout(extent, u32(len(bricks)))
+	l := format.fume_frame_layout(extent, u32(len(bricks)), emissive)
 	block := make([]byte, l.size, context.temp_allocator)
 	copy(block[l.groups:], slice.to_bytes(groups))
 	copy(block[l.bricks:], slice.to_bytes(bricks[:]))
 	copy(block[l.ranges:], slice.to_bytes(ranges[:]))
 	copy(block[l.occlusion:], occlusion)
+	if emissive {
+		copy(block[l.emission:], slice.to_bytes(emission_bricks[:]))
+		copy(block[l.emission_ranges:], slice.to_bytes(emission_ranges[:]))
+	}
 	scratch := make([]byte, lz4.bound(len(block)), context.temp_allocator)
 	compressed := lz4.compress(block, scratch)
 	if len(compressed) == 0 {
@@ -1169,6 +1300,8 @@ fume_encode_frame :: proc(
 			bricks = u32(l.bricks),
 			ranges = u32(l.ranges),
 			occlusion = u32(l.occlusion),
+			emission = u32(l.emission),
+			emission_ranges = u32(l.emission_ranges),
 		},
 		compressed = slice.clone(compressed, allocator),
 	}

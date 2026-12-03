@@ -33,9 +33,20 @@ Effect_Problem :: struct {
 	message: string,
 }
 
-// Curve_Key is a key of a curve: a point of a particle's life, from 0 to 1, and the value there.
-@(private = "file")
+// Curve_Key is a key of a curve: a point of what the curve spans, such as a particle's life from 0 to 1, and the value
+// there.
 Curve_Key :: core_math.Linear_Key([4]f32)
+
+// Curve_Span is what a curve's keys are points of: the lowest and the highest point, and what a point is, which a
+// problem names. A fume's emission curve spans its grid's values (see docs/content/kinds/fumes.md#the-text).
+Curve_Span :: struct {
+	low, high: f32,
+	point:     string,
+}
+
+// An effect's curves span a particle's life.
+@(private = "file")
+LIFE :: Curve_Span{0, 1, "a point of life from 0 to 1"}
 
 // An emitter's settings when its text does not give them.
 @(private = "file")
@@ -226,6 +237,7 @@ effect_parse :: proc(
 			if message := parse_curve(
 				strings.fields(trimmed[equals + 1:]),
 				CURVE_COMPONENTS[curve],
+				LIFE,
 				&keys[curve],
 			); message != "" {
 				problem(&found, line, "%s", message)
@@ -470,9 +482,13 @@ parse_module :: proc(fields: []string) -> (m: format.Effect_Module, message: str
 	return {}, fmt.tprintf("unknown module %q: gravity, drag, noise or collide", fields[0])
 }
 
-// parse_curve parses a curve's keys, `<t>:<value>[,<value>...]`, with t from 0 to 1 and rising.
-@(private = "file")
-parse_curve :: proc(fields: []string, components: int, keys: ^[dynamic]Curve_Key) -> string {
+// parse_curve parses a curve's keys, `<t>:<value>[,<value>...]`, with t a point of the span, rising.
+parse_curve :: proc(
+	fields: []string,
+	components: int,
+	span: Curve_Span,
+	keys: ^[dynamic]Curve_Key,
+) -> string {
 	if len(fields) == 0 {
 		return "a curve has a key at least"
 	}
@@ -484,11 +500,8 @@ parse_curve :: proc(fields: []string, components: int, keys: ^[dynamic]Curve_Key
 		}
 		key: Curve_Key
 		t: [1]f32
-		if bad, ok := numbers({field[:colon]}, t[:]); !ok || t[0] < 0 || t[0] > 1 {
-			return fmt.tprintf(
-				"%q is not a point of life from 0 to 1",
-				bad if !ok else field[:colon],
-			)
+		if bad, ok := numbers({field[:colon]}, t[:]); !ok || t[0] < span.low || t[0] > span.high {
+			return fmt.tprintf("%q is not %s", bad if !ok else field[:colon], span.point)
 		}
 		key.t = t[0]
 		values := strings.split(field[colon + 1:], ",", context.temp_allocator)

@@ -14,11 +14,17 @@ OPENVDB_VERSION :: #config(OPENVDB_VERSION, "")
 // What a frame file that Git LFS has not fetched starts with.
 LFS_POINTER :: "version https://git-lfs"
 
-// Vdb_Problem is what went wrong with a frame's file, and whether it is the grid that the file lacks, which a problem
-// on the grid's line names.
+// Vdb_Missing is which of a fume's grids a frame's file lacks, if any, which a problem on that grid's line names.
+Vdb_Missing :: enum {
+	None,
+	Grid,
+	Emission_Grid,
+}
+
+// Vdb_Problem is what went wrong with a frame's file, and which grid the file lacks, if that is it.
 Vdb_Problem :: struct {
 	message: string,
-	no_grid: bool,
+	missing: Vdb_Missing,
 }
 
 // VDB_VOXEL_TOLERANCE is how far, as a share, a voxel may be from another and count as the same: a file's voxel sizes
@@ -77,6 +83,7 @@ when OPENVDB_VERSION != "" {
 		cn_vdb_active_box :: proc(grid: ^Cn_Vdb_Grid, min, max: ^[3]i32) -> i32 ---
 		cn_vdb_read :: proc(vdb: ^Cn_Vdb, grid: ^Cn_Vdb_Grid, min, max: ^[3]i32, out: [^]f32) ---
 		cn_vdb_resample :: proc(vdb: ^Cn_Vdb, grid: ^Cn_Vdb_Grid, voxel: f64) -> ^Cn_Vdb_Grid ---
+		cn_vdb_resample_like :: proc(vdb: ^Cn_Vdb, grid, like: ^Cn_Vdb_Grid) -> ^Cn_Vdb_Grid ---
 	}
 
 	vdb_string :: proc(s: Cn_Vdb_String) -> string {
@@ -95,8 +102,22 @@ when OPENVDB_VERSION != "" {
 	) {
 		vdb = cn_vdb_open(strings.clone_to_cstring(path, context.temp_allocator))
 		if err := vdb_string(cn_vdb_error(vdb)); err != "" {
-			return vdb, nil, Vdb_Problem{fmt.tprintf("cannot read %s: %s", path, err), false}
+			return vdb, nil, Vdb_Problem{fmt.tprintf("cannot read %s: %s", path, err), .None}
 		}
+		grid, problem = vdb_take(vdb, path, grid_name, .Grid)
+		return
+	}
+
+	// vdb_take takes an open file's float grid of that name, or gives the problem with it, as the grid that missing names.
+	@(private = "file")
+	vdb_take :: proc(
+		vdb: ^Cn_Vdb,
+		path, grid_name: string,
+		missing: Vdb_Missing,
+	) -> (
+		grid: ^Cn_Vdb_Grid,
+		problem: Maybe(Vdb_Problem),
+	) {
 		status: Cn_Vdb_Grid_Status
 		grid = cn_vdb_grid(
 			vdb,
@@ -107,17 +128,17 @@ when OPENVDB_VERSION != "" {
 		switch status {
 		case .Found:
 		case .Missing, .Not_Scalar:
-			return vdb, nil, Vdb_Problem {
+			return nil, Vdb_Problem {
 				fmt.tprintf("%s has no float grid %q: %s", path, grid_name, err),
-				true,
+				missing,
 			}
 		case .Failed:
-			return vdb, nil, Vdb_Problem {
+			return nil, Vdb_Problem {
 				fmt.tprintf("cannot read the grid %q of %s: %s", grid_name, path, err),
-				false,
+				.None,
 			}
 		}
-		return vdb, grid, nil
+		return grid, nil
 	}
 
 	// vdb_native is how a grid's map lies on the fume's lattice without a resample.
@@ -168,13 +189,13 @@ when OPENVDB_VERSION != "" {
 		if t.linear == 0 {
 			return 0, Vdb_Problem {
 				fmt.tprintf("%s's grid %q is not on a linear map: set voxel", path, text.grid),
-				false,
+				.None,
 			}
 		}
 		if !vdb_same(t.voxel.x, t.voxel.y) || !vdb_same(t.voxel.x, t.voxel.z) {
 			return 0, Vdb_Problem {
 				fmt.tprintf("%s's voxels are %v, not cubes: set voxel", path, t.voxel),
-				false,
+				.None,
 			}
 		}
 		voxel = f32(t.voxel.x * f64(text.scale))
@@ -186,14 +207,15 @@ when OPENVDB_VERSION != "" {
 					t.voxel,
 					text.scale,
 				),
-				false,
+				.None,
 			}
 		}
 		return voxel, nil
 	}
 
 	// vdb_frame_grid is a frame's grid in the fume's space at a voxel in meters: the file's own samples when its map lies
-	// on the lattice at that voxel (Vdb_Native), and OpenVDB's resample otherwise, as for the half-resolution copy.
+	// on the lattice at that voxel (Vdb_Native), and OpenVDB's resample otherwise, as for the half-resolution copy. With
+	// an emission grid, its samples are over the same box of the same lattice (vdb_emission_samples).
 	vdb_frame_grid :: proc(
 		path: string,
 		text: Fume_Text,
@@ -223,7 +245,7 @@ when OPENVDB_VERSION != "" {
 			if grid == nil {
 				return {
 					voxel = voxel,
-				}, Vdb_Problem{fmt.tprintf("cannot resample %s: %s", path, vdb_string(cn_vdb_error(vdb))), false}
+				}, Vdb_Problem{fmt.tprintf("cannot resample %s: %s", path, vdb_string(cn_vdb_error(vdb))), .None}
 			}
 			native = {
 				voxel = file_voxel,
@@ -248,9 +270,88 @@ when OPENVDB_VERSION != "" {
 		if err := vdb_string(cn_vdb_error(vdb)); err != "" {
 			return {
 				voxel = voxel,
-			}, Vdb_Problem{fmt.tprintf("cannot read %s: %s", path, err), false}
+			}, Vdb_Problem{fmt.tprintf("cannot read %s: %s", path, err), .None}
 		}
-		return vdb_to_fume(file_samples, low + native.offset, size, voxel, text.up, allocator), nil
+		g = vdb_to_fume(file_samples, low + native.offset, size, voxel, text.up, allocator)
+		if text.emission_grid != "" {
+			emission, emission_problem := vdb_emission_samples(
+				vdb,
+				path,
+				text.emission_grid,
+				grid,
+				low,
+				high,
+			)
+			if emission_problem != nil {
+				return {voxel = voxel}, emission_problem
+			}
+			g.emission =
+				vdb_to_fume(emission, low + native.offset, size, voxel, text.up, allocator).samples
+		}
+		return g, nil
+	}
+
+	// vdb_emission_samples reads the file's emission grid over the box from low to high of the density grid's index
+	// space, x fastest: as it is where the two grids have the same map, and resampled onto the density's map otherwise
+	// (cn_vdb_resample_like), so each sample is at the density's lattice point.
+	@(private = "file")
+	vdb_emission_samples :: proc(
+		vdb: ^Cn_Vdb,
+		path, name: string,
+		density: ^Cn_Vdb_Grid,
+		low, high: [3]i32,
+	) -> (
+		samples: []f32,
+		problem: Maybe(Vdb_Problem),
+	) {
+		grid := vdb_take(vdb, path, name, .Emission_Grid) or_return
+		dt, et: Cn_Vdb_Transform
+		cn_vdb_transform(density, &dt)
+		cn_vdb_transform(grid, &et)
+		if !vdb_same_map(dt, et) {
+			grid = cn_vdb_resample_like(vdb, grid, density)
+			if grid == nil {
+				return nil, Vdb_Problem {
+					fmt.tprintf(
+						"cannot resample the grid %q of %s: %s",
+						name,
+						path,
+						vdb_string(cn_vdb_error(vdb)),
+					),
+					.None,
+				}
+			}
+		}
+		low, high := low, high
+		size := [3]int {
+			int(high.x) - int(low.x) + 1,
+			int(high.y) - int(low.y) + 1,
+			int(high.z) - int(low.z) + 1,
+		}
+		samples = make([]f32, size.x * size.y * size.z, context.temp_allocator)
+		cn_vdb_read(vdb, grid, &low, &high, raw_data(samples))
+		if err := vdb_string(cn_vdb_error(vdb)); err != "" {
+			return nil, Vdb_Problem {
+				fmt.tprintf("cannot read the grid %q of %s: %s", name, path, err),
+				.None,
+			}
+		}
+		return samples, nil
+	}
+
+	// vdb_same_map is whether two grids have one linear map, entry by entry within VDB_VOXEL_TOLERANCE of a voxel.
+	@(private = "file")
+	vdb_same_map :: proc(a, b: Cn_Vdb_Transform) -> bool {
+		if a.linear == 0 || b.linear == 0 {
+			return false
+		}
+		tolerance := VDB_VOXEL_TOLERANCE * max(abs(a.voxel.x), abs(b.voxel.x))
+		for i in 0 ..< 16 {
+			if abs(a.index_to_file[i] - b.index_to_file[i]) > tolerance {
+				return false
+			}
+		}
+		return true
 	}
 
 	// vdb_resampled_across is about how many voxels across a grid's active box is at a voxel in the file's units, from
@@ -301,7 +402,7 @@ when OPENVDB_VERSION != "" {
 				voxel,
 				FUME_MAX_GRID,
 			),
-			false,
+			.None,
 		}
 	}
 } else {
@@ -312,7 +413,7 @@ when OPENVDB_VERSION != "" {
 		voxel: f32,
 		problem: Maybe(Vdb_Problem),
 	) {
-		return 0, Vdb_Problem{VDB_NOT_BUILT, false}
+		return 0, Vdb_Problem{VDB_NOT_BUILT, .None}
 	}
 
 	vdb_frame_grid :: proc(
@@ -324,7 +425,7 @@ when OPENVDB_VERSION != "" {
 		g: Fume_Grid,
 		problem: Maybe(Vdb_Problem),
 	) {
-		return {voxel = voxel}, Vdb_Problem{VDB_NOT_BUILT, false}
+		return {voxel = voxel}, Vdb_Problem{VDB_NOT_BUILT, .None}
 	}
 }
 
