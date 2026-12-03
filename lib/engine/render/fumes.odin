@@ -504,16 +504,18 @@ Fume_Eviction :: struct {
 // block, and the upload that it decompresses into. ok once it decompresses into the frame that its record names.
 @(private = "file")
 Fume_Load :: struct {
-	sequence: int,
-	guid:     format.Guid,
-	version:  u32,
-	mip:      u32,
-	frame:    u32,
-	range:    Pool_Range,
-	record:   format.Fume_Frame,
-	block:    []byte,
-	upload:   gpu.Upload,
-	ok:       bool,
+	sequence:  int,
+	guid:      format.Guid,
+	version:   u32,
+	mip:       u32,
+	frame:     u32,
+	range:     Pool_Range,
+	record:    format.Fume_Frame,
+	block:     []byte,
+	// Whether the block was read from the blob's file, rather than taken from the asset's data.
+	from_file: bool,
+	upload:    gpu.Upload,
+	ok:        bool,
 }
 
 // Fume_Stream_Pass is the stream pass's data, in frame memory.
@@ -1168,12 +1170,8 @@ fume_sequence_stream :: proc(
 	version := asset.version(assets, seq.handle)
 	switch &s in seq.state {
 	case Sequence_Streaming:
-		// A version that streams has a blob that checked, which a new copy is taken from.
-		if s.current.version == version {
-			blob, _ := format.fume_view(data)
-			if s.current.mip == fume_mip(blob, copy) {
-				return &s
-			}
+		if s.current.version == version && s.current.mip == fume_mip(&s.current.blob, copy) {
+			return &s
 		}
 	case Sequence_Refused:
 		if s.version == version {
@@ -1737,8 +1735,10 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 		frame := &stream.frames[ask.frame]
 		record := stream.records[ask.frame]
 		block: []byte
+		from_file: bool
 		switch s in frame.state {
 		case Frame_Reading:
+			from_file = true
 			result, state := platform.file_read_result(s.read)
 			switch state {
 			case .Pending:
@@ -1786,6 +1786,7 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 				range = range,
 				record = record,
 				block = block,
+				from_file = from_file,
 				upload = upload,
 			},
 		)
@@ -1811,6 +1812,21 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 			continue
 		}
 		seq := (&fs.sequences[load.sequence].?) or_continue
+		// A block read from a file that the cooker wrote over since the stream began is the next version's, not a wrong
+		// one: the frame leaves, and the next version streams.
+		if load.from_file {
+			streaming := &seq.state.(Sequence_Streaming)
+			location, found := asset.blob_location(assets, seq.guid)
+			if found && platform.file_modified(location.path) != streaming.current.modified {
+				change_fume_frame(
+					fs,
+					platform,
+					&streaming.current.frames[load.frame],
+					Frame_Left{},
+				)
+				continue
+			}
+		}
 		data, _ := asset.data(assets, seq.handle)
 		blob, is_fume := format.fume_view(data)
 		reason := fmt.tprintf(
