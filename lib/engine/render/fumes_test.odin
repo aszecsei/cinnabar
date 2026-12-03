@@ -339,6 +339,107 @@ the_marchs_weights_add_up_to_one_minus_its_transmittance :: proc(t: ^testing.T) 
 	}
 }
 
+// A glow counts by its volume's opacity, as the scattered light does: a slab of even density whose light for each unit of
+// opacity is its emission E alone gives E times its opacity, 1 - e^-b0, at any count of steps, and a slab without
+// density gives nothing, however bright its emission.
+@(test)
+a_glow_gives_its_light_by_its_opacity_at_any_step_count :: proc(t: ^testing.T) {
+	glow := [3]f32{4, 2, 0.5}
+	for depth in ([]f32{0, 0.05, 1, 6}) {
+		for steps in ([]int{1, 4, 32}) {
+			m := FUME_MARCH_START
+			for i in 0 ..< steps {
+				fume_march_step(&m, depth / f32(steps), 0, f32(i), 1, glow)
+			}
+			fume_march_flush(&m, {0, 0, 0, 1}, 1)
+			expected := glow * (1 - math.exp(-depth))
+			testing.expectf(
+				t,
+				linalg.length(m.light - expected) < 1e-5,
+				"a depth of %v in %d steps: %v, not %v",
+				depth,
+				steps,
+				m.light,
+				expected,
+			)
+		}
+	}
+}
+
+// The march reads a fume's emission curve at the decoded share of its largest emission value, linear between the row's
+// samples, held at its ends.
+@(test)
+the_emission_curve_is_read_between_its_samples :: proc(t: ^testing.T) {
+	row: format.Fume_Emission_Row
+	for &sample, i in row {
+		sample = {f32(i), 2 * f32(i), f32(i * i), 0}
+	}
+	last := f32(format.FUME_EMISSION_SAMPLES - 1)
+	testing.expect_value(t, fume_emission_light(&row, 0), [3]f32{0, 0, 0})
+	testing.expect_value(t, fume_emission_light(&row, 1), [3]f32{last, 2 * last, last * last})
+	// Halfway between samples 10 and 11.
+	testing.expect_value(t, fume_emission_light(&row, 10.5 / last), [3]f32{10.5, 21, 110.5})
+	testing.expect_value(t, fume_emission_light(&row, 2), [3]f32{last, 2 * last, last * last})
+	testing.expect_value(t, fume_emission_light(&row, -1), [3]f32{0, 0, 0})
+	testing.expect_value(t, fume_emission_light(&row, math.nan_f32()), [3]f32{0, 0, 0})
+}
+
+// A view's records upload holds its records, their entity IDs, and the emission curves of those that emit, each record
+// pointing at its curve in the buffer and one without emission at 0. A record's emission bricks and ranges are its
+// frame's in the pool, and 0 for a frame without emission.
+@(test)
+a_views_records_point_at_their_emission_curves :: proc(t: ^testing.T) {
+	plain := Fume_Shown {
+		pose = {scale = 1},
+		frame = {bricks = 16, ranges = 80, occlusion = 84, size = 88},
+		voxel = 0.1,
+		base = 4096,
+	}
+	glowing := plain
+	glowing.frame.emission, glowing.frame.emission_ranges = 96, 160
+	first, second: format.Fume_Emission_Row
+	first[0], second[format.FUME_EMISSION_SAMPLES - 1] = {1, 2, 3, 0}, {4, 5, 6, 0}
+	glowing.emission = &first
+	plain_record, plain_ok := fume_record(plain, {})
+	glowing_record, glowing_ok := fume_record(glowing, {})
+	testing.expect(t, plain_ok && glowing_ok)
+	testing.expect_value(t, plain_record.emission, 0)
+	testing.expect_value(t, plain_record.emission_ranges, 0)
+	testing.expect_value(t, glowing_record.emission, 4096 + 96)
+	testing.expect_value(t, glowing_record.emission_ranges, 4096 + 160)
+
+	records := []Fume_Record{glowing_record, plain_record, glowing_record}
+	ids := []u32{7, 8, 9}
+	rows := []^format.Fume_Emission_Row{&first, nil, &second}
+	size := fume_records_size(records, rows)
+	rows_start := 496 // 3 records and 3 IDs, 492 bytes, to a multiple of 16
+	testing.expect_value(t, size, rows_start + 2 * size_of(format.Fume_Emission_Row))
+	data := make([]u8, size, context.temp_allocator)
+	OFFSET :: 65536
+	fume_pack_records(records, ids, rows, OFFSET, data)
+	packed := slice.reinterpret([]Fume_Record, data[:3 * size_of(Fume_Record)])
+	testing.expect_value(t, packed[0].emission_curve, u32(OFFSET + rows_start))
+	testing.expect_value(t, packed[1].emission_curve, 0)
+	testing.expect_value(
+		t,
+		packed[2].emission_curve,
+		u32(OFFSET + rows_start + size_of(format.Fume_Emission_Row)),
+	)
+	testing.expect_value(t, packed[2].emission, glowing_record.emission)
+	testing.expect(
+		t,
+		slice.equal(slice.reinterpret([]u32, data[3 * size_of(Fume_Record):][:12]), ids),
+	)
+	for record, i in packed {
+		if record.emission_curve == 0 {
+			continue
+		}
+		at := int(record.emission_curve - OFFSET)
+		row := (^format.Fume_Emission_Row)(&data[at])
+		testing.expectf(t, row^ == rows[i]^, "record %d's curve", i)
+	}
+}
+
 // A volume in fog composites as the fog and the volume would, front to back: the fog in front of each step dims the
 // step and adds its own light once, and the fog behind the volume is in the scene, which the volume dims. Each step is a
 // span of its own here, so the result is exact.

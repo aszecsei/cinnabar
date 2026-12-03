@@ -144,11 +144,12 @@ bool fume_block_whole(uint2 local, uint side, uint wave) {
 }
 
 // Fume_Look is what a sample's volumes give its light, each the mean of theirs weighted by their extinction there: the
-// albedo, Henyey and Greenstein's g, and the baked occlusion.
+// albedo, Henyey and Greenstein's g, the baked occlusion, and the light that they emit for each unit of opacity.
 struct Fume_Look {
 	float3 albedo;
 	float anisotropy;
 	float occlusion;
+	float3 emission;
 };
 
 // Fume_Sample is what a point's volumes give it: the sum of their extinction, each one's, their look, and the bits of the
@@ -161,16 +162,22 @@ struct Fume_Sample {
 };
 
 // fume_sample_at is the volumes of mask at p, relative to the camera, each the record whose index is its byte of chosen.
-// The overdraw view needs only the extinction and the bits, so its look is 0.
-Fume_Sample fume_sample_at(ByteAddressBuffer pool, uint chosen, uint mask, float3 p, bool overdraw) {
+// The overdraw view needs only the extinction and the bits, so its look is 0. The look's emission is 0 without emitting,
+// which a lit sample of the shared light does not need.
+Fume_Sample fume_sample_at(ByteAddressBuffer pool, uint chosen, uint mask, float3 p, bool overdraw, bool emitting) {
 	Fume_Sample s = (Fume_Sample)0;
+	ByteAddressBuffer records = cn_buffer(push.records);
 	uint each = mask;
 	while (each != 0) {
 		uint k = firstbitlow(each);
 		each &= each - 1;
 		Fume_Record r = load_fume_record(push.records, push.records_offset, (chosen >> (8 * k)) & 0xff);
 		float3 v = fume_grid_point(r, p);
-		float density = fume_density(pool, r, v) * r.extinction;
+		Fume_Brick_Place b = fume_brick_place(pool, r, v);
+		if (!b.found) {
+			continue;
+		}
+		float density = fume_brick_share(pool, r.bricks, r.ranges, b) * r.density_max * r.extinction;
 		if (density <= 0) {
 			continue;
 		}
@@ -182,12 +189,16 @@ Fume_Sample fume_sample_at(ByteAddressBuffer pool, uint chosen, uint mask, float
 			s.look.albedo += density * r.albedo;
 			s.look.anisotropy += density * r.anisotropy;
 			s.look.occlusion += density * fume_occlusion(pool, r, v);
+			if (emitting && r.emission_curve != 0) {
+				s.look.emission += density * fume_emission(pool, records, r, b);
+			}
 		}
 	}
 	if (s.sigma > 0 && !overdraw) {
 		s.look.albedo /= s.sigma;
 		s.look.anisotropy /= s.sigma;
 		s.look.occlusion /= s.sigma;
+		s.look.emission /= s.sigma;
 	}
 	return s;
 }
@@ -508,7 +519,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 					// With one volume, the look's anisotropy is the segment's, so the sample needs no lookup of its density.
 					float g_lit = segment_anisotropy(mask, anisotropies);
 					if ((mask & (mask - 1)) != 0) {
-						Fume_Sample s = fume_sample_at(pool, chosen, mask, p, false);
+						Fume_Sample s = fume_sample_at(pool, chosen, mask, p, false, false);
 						g_lit = s.sigma > 0 ? s.look.anisotropy : g_lit;
 					}
 					lit = float4(fume_direct(g_lit, p, ray.depth_start + t * ray.depth_per_meter, toward, group_index, lights), 1);
@@ -541,7 +552,7 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 				}
 				// The segment's volumes at the sample, and their look, weighted by their extinction there.
 				float3 p = ray.origin + ray.direction * t;
-				Fume_Sample s = fume_sample_at(pool, chosen, mask, p, overdraw);
+				Fume_Sample s = fume_sample_at(pool, chosen, mask, p, overdraw, true);
 				found |= s.found;
 				if (s.sigma <= 0 || overdraw) {
 					continue;
@@ -557,10 +568,11 @@ void fume_march(uint3 id, uint3 group, uint3 local, uint group_index) {
 				} else {
 					ambient = gi ? gi_light : ambient_scattered(frame.ambient, s.look.anisotropy, toward);
 				}
-				// The block's light where it has one, and the lane's own otherwise. The albedo, the ambient light and the
-				// occlusion are each pixel's own.
+				// The block's light where it has one, and the lane's own otherwise. The albedo, the ambient light, the
+				// occlusion and the emission are each pixel's own. The emission counts by the step's opacity, as the
+				// scattered light does (see docs/rendering/fumes.md#the-emission).
 				float3 direct = block_light.w > 0 ? block_light.rgb : fume_direct(s.look.anisotropy, p, depth, toward, group_index, lights);
-				float3 light = s.look.albedo * (direct + ambient * s.look.occlusion);
+				float3 light = s.look.albedo * (direct + ambient * s.look.occlusion) + s.look.emission;
 				fume_march_step(m, s.sigma * step, z, t, others, light);
 				if (push.pick_ids != 0) {
 					fume_pick_step(pick, m, (chosen >> (8 * fume_dominant(s.sigmas))) & 0xff, t);

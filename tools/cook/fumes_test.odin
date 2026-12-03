@@ -9,6 +9,7 @@ import "core:strings"
 import "core:testing"
 
 import "cinnabar:core/lz4"
+import core_math "cinnabar:core/math"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/random"
 
@@ -150,7 +151,6 @@ a_bricks_last_samples_are_the_next_bricks_first :: proc(t: ^testing.T) {
 }
 
 // fume_test_decompress decompresses a frame's block and gives its parts.
-@(private = "file")
 fume_test_decompress :: proc(
 	t: ^testing.T,
 	entry: format.Fume_Frame_Entry,
@@ -173,7 +173,7 @@ the_groups_find_every_brick_of_a_frame_and_no_other :: proc(t: ^testing.T) {
 	original := slice.clone(g.samples, context.temp_allocator)
 	density_max := slice.max(g.samples)
 	threshold: f32 = 0.05
-	entry, ok := fume_encode_frame(g, density_max, threshold, 8, 1, context.temp_allocator)
+	entry, ok := fume_encode_frame(g, density_max, 0, threshold, 8, 1, context.temp_allocator)
 	testing.expect(t, ok)
 	f := entry.record
 	parts, parts_ok := fume_test_decompress(t, entry)
@@ -342,6 +342,31 @@ mips = 1
 	)
 	_, quiet := fume_parse("fume 1\nframes = steam.vdb\nscale = 2\n", context.temp_allocator)
 	testing.expect_value(t, len(quiet), 0)
+
+	// A fire's glow: its grid and the light at its values, in the effects' form.
+	fire, fire_problems := fume_parse(
+		"fume 1\nframes = fire.vdb\nemission_grid = flames\nemission = 0:0,0,0 0.5:2,1,0.25 4:20,8,2\n",
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(fire_problems) == 0, "problems: %v", fire_problems)
+	testing.expect(t, fume_emits(fire))
+	testing.expect_value(t, fire.emission_grid, "flames")
+	testing.expect_value(t, fire.emission_grid_line, 3)
+	testing.expect_value(t, fire.emission_line, 4)
+	testing.expect_value(t, len(fire.emission), 3)
+	testing.expect_value(t, fire.emission[2], Curve_Key{4, {20, 8, 2, 0}})
+	testing.expect(t, !fume_emits(frames))
+	// A puff has no second grid, so each is a warning on it.
+	puff_fire, warnings := fume_parse(
+		"fume 1\nsource = puff 1 1\nemission = 0:1,1,1\n",
+		context.temp_allocator,
+	)
+	testing.expect(
+		t,
+		len(warnings) == 1 && warnings[0].warning && warnings[0].line == 3,
+		fmt.tprint(warnings),
+	)
+	testing.expect(t, !fume_emits(puff_fire))
 }
 
 @(test)
@@ -382,7 +407,7 @@ a_frames_occlusion_is_its_transmittance :: proc(t: ^testing.T) {
 		return g
 	}
 	occlusion :: proc(t: ^testing.T, extinction: f32) -> (format.Fume_Frame_Entry, []u8) {
-		entry, ok := fume_encode_frame(dense(), 1, 0, extinction, 3, context.temp_allocator)
+		entry, ok := fume_encode_frame(dense(), 1, 0, 0, extinction, 3, context.temp_allocator)
 		testing.expect(t, ok)
 		parts, parts_ok := fume_test_decompress(t, entry)
 		testing.expect(t, parts_ok && len(parts.occlusion) > 0)
@@ -407,15 +432,126 @@ a_frame_under_the_threshold_has_no_block :: proc(t: ^testing.T) {
 	for &s in g.samples {
 		s = min(s, 0.04)
 	}
-	entry, ok := fume_encode_frame(g, 1, 0.05, 8, 0, context.temp_allocator)
+	entry, ok := fume_encode_frame(g, 1, 0, 0.05, 8, 0, context.temp_allocator)
 	testing.expect(t, ok)
 	testing.expect_value(t, entry.record, format.Fume_Frame{})
 	testing.expect_value(t, len(entry.compressed), 0)
 }
 
+// A frame's emission is in the bricks that its density keeps, each sample within a code of the grid's, with those below
+// 0 or not a number at 0. The density's parts are as in the same frame without emission.
+@(test)
+a_frames_emission_is_in_the_bricks_of_its_density :: proc(t: ^testing.T) {
+	density_max: f32
+	plain := fume_test_grid(5)
+	density_max = slice.max(plain.samples)
+	g := fume_test_grid(5)
+	g.emission = make([]f32, len(g.samples), context.temp_allocator)
+	state: random.State
+	random.seed(&state, 9)
+	for &e, i in g.emission {
+		e = 3 * g.samples[i] + random.float32(&state) - 0.2
+	}
+	g.emission[0] = transmute(f32)u32(0x7fc00000)
+	emission := slice.clone(g.emission, context.temp_allocator)
+	emission_max := slice.max(g.emission[1:])
+	entry, ok := fume_encode_frame(
+		g,
+		density_max,
+		emission_max,
+		0.05,
+		8,
+		1,
+		context.temp_allocator,
+	)
+	plain_entry, plain_ok := fume_encode_frame(
+		plain,
+		density_max,
+		0,
+		0.05,
+		8,
+		1,
+		context.temp_allocator,
+	)
+	testing.expect(t, ok && plain_ok)
+	parts, parts_ok := fume_test_decompress(t, entry)
+	plain_parts, plain_parts_ok := fume_test_decompress(t, plain_entry)
+	testing.expect(t, parts_ok && plain_parts_ok)
+	if !parts_ok || !plain_parts_ok {
+		return
+	}
+	f := entry.record
+	testing.expect(t, format.fume_frame_emits(f))
+	testing.expect(t, !format.fume_frame_emits(plain_entry.record))
+	testing.expect_value(t, len(parts.emission), int(f.brick_count))
+	testing.expect_value(t, f.brick_count, plain_entry.record.brick_count)
+	testing.expect_value(t, f.occlusion, plain_entry.record.occlusion)
+	testing.expect(t, slice.equal(parts.groups, plain_parts.groups))
+	testing.expect(t, slice.equal(parts.bricks, plain_parts.bricks))
+	testing.expect(t, slice.equal(parts.ranges, plain_parts.ranges))
+	testing.expect(t, slice.equal(parts.occlusion, plain_parts.occlusion))
+	source := Fume_Grid {
+		origin  = g.origin,
+		size    = g.size,
+		samples = emission,
+	}
+	bricks := f.extent * format.FUME_GROUP_BRICKS
+	for z in 0 ..< bricks.z {
+		for y in 0 ..< bricks.y {
+			for x in 0 ..< bricks.x {
+				index := format.fume_brick_at(parts, f, {x, y, z}) or_continue
+				place := f.origin / 4 + [3]i32{i32(x), i32(y), i32(z)}
+				want := fume_cut_brick(source, place)
+				code := fume_test_one_code(parts.emission_ranges[index], emission_max)
+				for s, i in want {
+					expected := !(s > 0) ? 0 : min(s, emission_max)
+					decoded :=
+						format.fume_sample(
+							parts.emission[index],
+							parts.emission_ranges[index],
+							i % 5,
+							i / 5 % 5,
+							i / 25,
+						) *
+						emission_max
+					testing.expectf(
+						t,
+						abs(decoded - expected) <= code + 1e-5,
+						"brick %v sample %d: %v against %v",
+						place,
+						i,
+						decoded,
+						expected,
+					)
+				}
+			}
+		}
+	}
+}
+
+// The emission curve bakes over its grid's values from 0 to the sequence's largest, linear between its keys and held
+// beyond them.
+@(test)
+the_emission_curve_bakes_over_its_grids_values :: proc(t: ^testing.T) {
+	keys := []Curve_Key{{0.5, {0, 0, 0, 0}}, {1.5, {2, 4, 6, 0}}}
+	row := fume_bake_emission(keys, 3)
+	last := format.FUME_EMISSION_SAMPLES - 1
+	for sample, i in row {
+		v := 3 * f32(i) / f32(last)
+		testing.expect(t, abs(sample.x - core_math.linear_value(keys, v).x) < 1e-5)
+		testing.expect_value(t, sample.w, 0)
+	}
+	testing.expect_value(t, row[0], [4]f32{0, 0, 0, 0})
+	testing.expect_value(t, row[last], [4]f32{2, 4, 6, 0})
+	// A sequence without emission bakes the curve's value at 0 everywhere.
+	flat := fume_bake_emission({{0, {1, 2, 3, 0}}, {1, {9, 9, 9, 0}}}, 0)
+	testing.expect_value(t, flat[last], [4]f32{1, 2, 3, 0})
+}
+
 @(test)
 fume_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 	PUFF :: "fume 1\nsource = puff 1 1\n"
+	FRAMES :: "fume 1\nframes = a.vdb\n"
 	cases := []struct {
 		text: string,
 		line: int,
@@ -451,6 +587,14 @@ fume_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 		{"fume 1\nframes = s_##.vdb 1 100\n", 2},
 		{"fume 1\nframes = s_##.vdb 1 x\n", 2},
 		{"fume 1\nframes = s_###################.vdb 0 9223372036854775807\n", 2},
+		{FRAMES + "emission_grid = flames\n", 3},
+		{FRAMES + "emission = 0:1,1,1\n", 3},
+		{FRAMES + "emission_grid = a b\nemission = 0:1,1,1\n", 3},
+		{FRAMES + "emission_grid = flames\nemission = 0.5:1,1,1 0.2:1,1,1\n", 4},
+		{FRAMES + "emission_grid = flames\nemission = -1:1,1,1\n", 4},
+		{FRAMES + "emission_grid = flames\nemission = 0:1,-1,1\n", 4},
+		{FRAMES + "emission_grid = flames\nemission = 0:1,1\n", 4},
+		{FRAMES + "emission_grid = flames\nemission =\n", 4},
 	}
 	for c in cases {
 		_, problems := fume_parse(c.text, context.temp_allocator)

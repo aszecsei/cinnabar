@@ -2680,7 +2680,7 @@ write_test_fume :: proc(
 		extent      = {1, 1, 1},
 		bounds_max  = {1, 1, 0.5},
 	}
-	l := format.fume_frame_layout(record.extent, record.brick_count)
+	l := format.fume_frame_layout(record.extent, record.brick_count, false)
 	record.size = u32(l.size)
 	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
 	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
@@ -2697,7 +2697,7 @@ write_test_fume :: proc(
 	if kind == .Huge {
 		huge := record
 		huge.extent, huge.brick_count = {16, 16, 16}, 16 * 16 * 16 * 32
-		hl := format.fume_frame_layout(huge.extent, huge.brick_count)
+		hl := format.fume_frame_layout(huge.extent, huge.brick_count, false)
 		huge.size = u32(hl.size)
 		huge.groups, huge.bricks = u32(hl.groups), u32(hl.bricks)
 		huge.ranges, huge.occlusion = u32(hl.ranges), u32(hl.occlusion)
@@ -2744,7 +2744,7 @@ write_large_test_fume :: proc(t: ^testing.T, rig: ^Rig, guid: format.Guid) -> u3
 		bounds_max = {12, 12, 5.5},
 	}
 	record.brick_count = 12 * 12 * 11 * 32
-	l := format.fume_frame_layout(record.extent, record.brick_count)
+	l := format.fume_frame_layout(record.extent, record.brick_count, false)
 	record.size = u32(l.size)
 	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
 	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
@@ -3129,7 +3129,7 @@ write_streamed_test_fume :: proc(
 		extent      = {1, 1, 1},
 		bounds_max  = {1, 1, 0.5},
 	}
-	l := format.fume_frame_layout(record.extent, record.brick_count)
+	l := format.fume_frame_layout(record.extent, record.brick_count, false)
 	record.size = u32(l.size)
 	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
 	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)

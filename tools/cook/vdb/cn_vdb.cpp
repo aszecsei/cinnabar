@@ -59,6 +59,19 @@ void fail(Cn_Vdb *vdb, const char *what) {
 	}
 }
 
+// The grid resampled by BoxSampler onto a new grid of that map, kept by the handle. It throws as OpenVDB does.
+Cn_Vdb_Grid *resample_onto(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, openvdb::math::Transform::Ptr transform) {
+	// resampleToMatch rebuilds a level set's narrow band instead of sampling it, so the grid is taken as a plain field.
+	// The grid is this handle's own.
+	if (grid->grid->getGridClass() == openvdb::GRID_LEVEL_SET) {
+		grid->grid->setGridClass(openvdb::GRID_UNKNOWN);
+	}
+	auto target = openvdb::FloatGrid::create(0.0f);
+	target->setTransform(transform);
+	openvdb::tools::resampleToMatch<openvdb::tools::BoxSampler>(*grid->grid, *target);
+	return keep(vdb, target);
+}
+
 } // namespace
 
 extern "C" {
@@ -207,15 +220,18 @@ void cn_vdb_read(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, const int32_t min[3], const int
 
 Cn_Vdb_Grid *cn_vdb_resample(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, double voxel) {
 	try {
-		// resampleToMatch rebuilds a level set's narrow band instead of sampling it, so the grid is taken as a plain
-		// field. The grid is this handle's own.
-		if (grid->grid->getGridClass() == openvdb::GRID_LEVEL_SET) {
-			grid->grid->setGridClass(openvdb::GRID_UNKNOWN);
-		}
-		auto target = openvdb::FloatGrid::create(0.0f);
-		target->setTransform(openvdb::math::Transform::createLinearTransform(voxel));
-		openvdb::tools::resampleToMatch<openvdb::tools::BoxSampler>(*grid->grid, *target);
-		return keep(vdb, target);
+		return resample_onto(vdb, grid, openvdb::math::Transform::createLinearTransform(voxel));
+	} catch (const std::exception &e) {
+		fail(vdb, e.what());
+	} catch (...) {
+		fail(vdb, "OpenVDB failed");
+	}
+	return nullptr;
+}
+
+Cn_Vdb_Grid *cn_vdb_resample_like(Cn_Vdb *vdb, Cn_Vdb_Grid *grid, Cn_Vdb_Grid *like) {
+	try {
+		return resample_onto(vdb, grid, like->grid->transform().copy());
 	} catch (const std::exception &e) {
 		fail(vdb, e.what());
 	} catch (...) {

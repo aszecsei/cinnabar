@@ -199,7 +199,7 @@ a_paged_mesh_and_a_fume_load_only_their_heads :: proc(t: ^testing.T) {
 	testing.expect_value(t, modified(&f.assets, h), f.platform.file_modified(path))
 	testing.expect_value(t, modified(&f.assets, {}), 0)
 
-	layout := format.fume_frame_layout({1, 1, 1}, 1)
+	layout := format.fume_frame_layout({1, 1, 1}, 1, false)
 	frame := format.Fume_Frame {
 		brick_count = 1,
 		extent      = {1, 1, 1},

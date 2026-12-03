@@ -4,9 +4,10 @@ import "core:mem"
 import "core:slice"
 import "core:testing"
 
-// fume_test_block is a decompressed block of a frame of one group whose bricks 0 and 2 have density.
+// fume_test_block is a decompressed block of a frame of one group whose bricks 0 and 2 have density, with emission when
+// emissive.
 @(private = "file")
-fume_test_block :: proc() -> (record: Fume_Frame, block: []byte) {
+fume_test_block :: proc(emissive := false) -> (record: Fume_Frame, block: []byte) {
 	record = {
 		brick_count = 2,
 		origin      = {-16, 0, 8},
@@ -14,10 +15,11 @@ fume_test_block :: proc() -> (record: Fume_Frame, block: []byte) {
 		bounds_min  = {-1, 0, 0.5},
 		bounds_max  = {0.5, 1, 1},
 	}
-	l := fume_frame_layout(record.extent, record.brick_count)
+	l := fume_frame_layout(record.extent, record.brick_count, emissive)
 	record.size = u32(l.size)
 	record.groups, record.bricks = u32(l.groups), u32(l.bricks)
 	record.ranges, record.occlusion = u32(l.ranges), u32(l.occlusion)
+	record.emission, record.emission_ranges = u32(l.emission), u32(l.emission_ranges)
 	block, _ = mem.alloc_bytes(int(l.size), BLOB_ALIGN, context.temp_allocator)
 	group := Fume_Group{0b101, 0}
 	mem.copy(&block[l.groups], &group, size_of(group))
@@ -26,6 +28,12 @@ fume_test_block :: proc() -> (record: Fume_Frame, block: []byte) {
 	ranges := [2]Fume_Range{{0, 255}, {0, 128}}
 	mem.copy(&block[l.ranges], &ranges, size_of(ranges))
 	block[l.occlusion] = 200
+	if emissive {
+		// The first brick's emission sample (0, 0, 0) has code 15, and its range is the whole scale.
+		block[l.emission] = 0x0f
+		emission_ranges := [2]Fume_Range{{0, 255}, {64, 64}}
+		mem.copy(&block[l.emission_ranges], &emission_ranges, size_of(emission_ranges))
+	}
 	return
 }
 
@@ -231,4 +239,94 @@ a_frames_occlusion_blends_between_its_blocks_middles :: proc(t: ^testing.T) {
 	testing.expect(t, near(fume_occlusion_at(parts, f, {64, 64, 0}), 0))
 	// A frame without density has no blocks, and occludes nothing.
 	testing.expect_value(t, fume_occlusion_at({}, {}, {16, 16, 16}), 1)
+}
+
+// A frame of a fume with emission has its emission's bricks and their ranges after its occlusion, at each brick's index,
+// and a blob's frames with density emit exactly when the blob does.
+@(test)
+an_emissive_frame_holds_its_emission_after_its_occlusion :: proc(t: ^testing.T) {
+	plain, _ := fume_test_block()
+	f, decompressed := fume_test_block(emissive = true)
+	testing.expect(t, fume_frame_emits(f))
+	testing.expect(t, !fume_frame_emits(plain))
+	// The parts before the emission are where a frame without emission has them.
+	testing.expect_value(t, f.occlusion, plain.occlusion)
+	testing.expect_value(t, f.emission % 16, 0)
+	testing.expect(t, f.emission >= plain.size)
+	testing.expect_value(t, f.size % 4, 0)
+
+	parts, ok := fume_frame_parts(f, decompressed)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(parts.emission), 2)
+	testing.expect_value(t, len(parts.emission_ranges), 2)
+	testing.expect_value(t, parts.occlusion[0], 200)
+	testing.expect_value(t, fume_sample(parts.emission[0], parts.emission_ranges[0], 0, 0, 0), 1)
+	testing.expect_value(t, fume_sample(parts.emission[0], parts.emission_ranges[0], 1, 0, 0), 0)
+	testing.expect_value(
+		t,
+		fume_sample(parts.emission[1], parts.emission_ranges[1], 2, 3, 4),
+		fume_range_value(64),
+	)
+	plain_parts, plain_ok := fume_frame_parts(plain, decompressed[:plain.size])
+	testing.expect(t, plain_ok)
+	testing.expect_value(t, len(plain_parts.emission), 0)
+
+	write :: proc(frame: Fume_Frame, emissive: bool) -> []byte {
+		emission: Maybe(Fume_Emission_Row)
+		if emissive {
+			row: Fume_Emission_Row
+			row[FUME_EMISSION_SAMPLES - 1] = {4, 2, 1, 0}
+			emission = row
+		}
+		return aligned(
+			fume_write(
+				{
+					frame_count = 2,
+					mip_count = 1,
+					rate = 30,
+					voxel = 0.1,
+					frames = {{frame, {1, 2, 3}}, {}},
+					emission = emission,
+				},
+				context.temp_allocator,
+			),
+		)
+	}
+	emissive_data := write(f, true)
+	emissive_blob: ^Fume_Blob
+	emissive_blob, ok = fume_view(emissive_data)
+	testing.expect(
+		t,
+		ok,
+		"an emissive blob whose frame emits, and whose other frame has no density",
+	)
+	if ok {
+		row := fume_emission(emissive_data, emissive_blob)
+		testing.expect(t, row != nil && row[FUME_EMISSION_SAMPLES - 1] == {4, 2, 1, 0})
+		// The row is in the head, which is all that the renderer loads.
+		testing.expect(
+			t,
+			u64(emissive_blob.emission.offset) + size_of(Fume_Emission_Row) <=
+			emissive_blob.head_size,
+		)
+		half := emissive_data
+		(^Fume_Blob)(raw_data(half)).emission.size /= 2
+		_, ok = fume_view(half)
+		testing.expect(t, !ok, "an emission that is not a whole row")
+	}
+	_, ok = fume_view(write(plain, false))
+	testing.expect(t, ok)
+	_, ok = fume_view(write(plain, true))
+	testing.expect(t, !ok, "an emissive blob with a frame that does not emit")
+	_, ok = fume_view(write(f, false))
+	testing.expect(t, !ok, "a blob without emission with a frame that emits")
+	wrong := f
+	wrong.emission_ranges += 2
+	_, ok = fume_view(write(wrong, true))
+	testing.expect(t, !ok, "emission ranges where the layout does not put them")
+	empty_emits := Fume_Frame {
+		emission = 16,
+	}
+	_, ok = fume_frame_parts(empty_emits, nil)
+	testing.expect(t, !ok, "a frame without density that says it emits")
 }

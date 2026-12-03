@@ -28,6 +28,13 @@ FUME_BLOCK_GROUPS :: [3]u32{2, 2, 4}
 FUME_MAX_MIPS :: 2
 // The most groups that a frame has on an axis, which keeps its sizes far inside 64 bits.
 FUME_MAX_GROUPS :: 1 << 16
+// A fume's emission curve is baked to this many evenly spaced samples over its emission grid's values, from 0 to the
+// sequence's largest.
+FUME_EMISSION_SAMPLES :: 64
+
+// Fume_Emission_Row is a fume's emission curve, baked: the light that a sample emits for each unit of its opacity, in
+// rgb, at FUME_EMISSION_SAMPLES evenly spaced shares of the sequence's largest emission value, from 0 to 1. w is 0.
+Fume_Emission_Row :: [FUME_EMISSION_SAMPLES][4]f32
 
 // Fume_End is what a sequence shows after its last frame: the first frame again, the last frame, or nothing, as at the
 // end of a burst.
@@ -53,8 +60,9 @@ Fume_Brick :: [FUME_BRICK_BYTES]u8
 Fume_Range :: [2]u8
 
 // Fume_Frame is one frame of one mip in a fume's table: where its LZ4 block is in the blob, and what it holds.
-// Decompressed, the block is its groups, its bricks, their ranges and its occlusion, at the offsets that
-// fume_frame_layout gives. A frame without density has no groups, no bricks and no block.
+// Decompressed, the block is its groups, its bricks, their ranges and its occlusion, and in a fume with emission its
+// emission's bricks and their ranges, at the offsets that fume_frame_layout gives. A frame without density has no
+// groups, no bricks and no block.
 Fume_Frame :: struct {
 	// From the blob's start.
 	offset:          u64,
@@ -77,7 +85,10 @@ Fume_Frame :: struct {
 	bricks:          u32,
 	ranges:          u32,
 	occlusion:       u32,
-	padding:         [2]u32,
+	// The emission's bricks and their ranges, at each brick's index, as the density's are. A frame with emission has
+	// both after its occlusion, and a frame without has 0 for each: a frame emits when emission is not 0.
+	emission:        u32,
+	emission_ranges: u32,
 }
 
 // Fume_Blob is the start of a fume blob (see docs/content/kinds/fumes.md#the-blob).
@@ -105,7 +116,10 @@ Fume_Blob :: struct {
 	frames:      Slice,
 	// The path relative to the content root, prefixed with the root's name, such as "game/fumes/smoke.fume".
 	source_path: Slice,
-	padding:     u32,
+	// The emission curve, baked, in the head: one Fume_Emission_Row for a fume with emission, whose frames with density
+	// each have the emission's bricks, and empty for one without. Each brick's emission is a share of the sequence's
+	// largest emission value, which indexes the row.
+	emission:    Slice,
 	// The blob's first head_size bytes are all that a reader needs before a frame: the blob without the frames' blocks,
 	// which follow it. The asset runtime loads only these, and the renderer reads each block from the file when it
 	// streams the frame. file_size is the whole blob.
@@ -119,8 +133,9 @@ fume_layout :: proc() -> u64 {
 
 // Fume_Frame_Layout is where each part of a frame is in its decompressed block, in bytes, and the block's size. The
 // groups start it, the bricks are 16-aligned, their ranges follow them, and the occlusion and the size are 4-aligned.
+// A frame with emission then has its emission's bricks, 16-aligned, and their ranges, and 0 for each otherwise.
 Fume_Frame_Layout :: struct {
-	groups, bricks, ranges, occlusion, size: u64,
+	groups, bricks, ranges, occlusion, emission, emission_ranges, size: u64,
 }
 
 // fume_group_count is how many groups a frame of this extent has.
@@ -133,10 +148,12 @@ fume_block_extent :: proc "contextless" (extent: [3]u32) -> [3]u32 {
 	return (extent + FUME_BLOCK_GROUPS - 1) / FUME_BLOCK_GROUPS
 }
 
-// fume_frame_layout is the layout of a frame's block with this extent and this many bricks.
+// fume_frame_layout is the layout of a frame's block with this extent and this many bricks, and with emission when
+// emissive. A frame without bricks has no emission.
 fume_frame_layout :: proc "contextless" (
 	extent: [3]u32,
 	brick_count: u32,
+	emissive: bool,
 ) -> (
 	l: Fume_Frame_Layout,
 ) {
@@ -148,12 +165,18 @@ fume_frame_layout :: proc "contextless" (
 	l.ranges = l.bricks + u64(brick_count) * FUME_BRICK_BYTES
 	l.occlusion = align(l.ranges + u64(brick_count) * size_of(Fume_Range), 4)
 	l.size = align(l.occlusion + blocks, 4)
+	if emissive && brick_count > 0 {
+		l.emission = align(l.size, 16)
+		l.emission_ranges = l.emission + u64(brick_count) * FUME_BRICK_BYTES
+		l.size = align(l.emission_ranges + u64(brick_count) * size_of(Fume_Range), 4)
+	}
 	return
 }
 
 // fume_view checks a fume blob: its header, its layout, its counts, and that each frame's block is inside it with parts
-// that fit the frame's counts. data is the whole blob or its head alone: the blocks are checked against the blob's
-// file_size, and each block's contents by fume_frame_parts when it is read.
+// that fit the frame's counts, with emission in each frame with density when the blob is emissive and in none when it
+// is not. data is the whole blob or its head alone: the blocks are checked against the blob's file_size, and each
+// block's contents by fume_frame_parts when it is read.
 fume_view :: proc(data: []byte) -> (blob: ^Fume_Blob, ok: bool) {
 	blob = blob_open(data, .Fume, fume_layout(), Fume_Blob) or_return
 	if blob.head_size < size_of(Fume_Blob) ||
@@ -163,7 +186,9 @@ fume_view :: proc(data: []byte) -> (blob: ^Fume_Blob, ok: bool) {
 	}
 	head := data[:blob.head_size]
 	if !slice_fits(head, blob.frames, size_of(Fume_Frame), align_of(Fume_Frame)) ||
-	   !slice_fits(head, blob.source_path, 1, 1) {
+	   !slice_fits(head, blob.source_path, 1, 1) ||
+	   !slice_fits(head, blob.emission, size_of(Fume_Emission_Row), align_of(Fume_Emission_Row)) ||
+	   blob.emission.size > size_of(Fume_Emission_Row) {
 		return nil, false
 	}
 	if blob.frame_count == 0 ||
@@ -179,12 +204,20 @@ fume_view :: proc(data: []byte) -> (blob: ^Fume_Blob, ok: bool) {
 	if u64(len(frames)) != u64(blob.frame_count) * u64(blob.mip_count) {
 		return nil, false
 	}
+	emissive := fume_emission(data, blob) != nil
 	for f in frames {
-		if !fume_frame_fits(blob, f) {
+		if !fume_frame_fits(blob, f) || (f.brick_count > 0 && emissive != fume_frame_emits(f)) {
 			return nil, false
 		}
 	}
 	return blob, true
+}
+
+// fume_emission is a fume's emission curve, baked, in its head, which fume_view has checked: nil for a fume without
+// emission.
+fume_emission :: proc "contextless" (data: []byte, blob: ^Fume_Blob) -> ^Fume_Emission_Row {
+	rows := blob_records(data, blob.emission, Fume_Emission_Row)
+	return len(rows) > 0 ? &rows[0] : nil
 }
 
 // fume_head_size is how many of a blob's first bytes a reader needs, from at least its first size_of(Fume_Blob) bytes:
@@ -214,8 +247,14 @@ fume_frame_fits :: proc "contextless" (blob: ^Fume_Blob, f: Fume_Frame) -> bool 
 	return fume_frame_counts_fit(f) && (f.size == 0) == (f.compressed_size == 0)
 }
 
+// fume_frame_emits is whether a frame has emission: its emission's bricks are after its occlusion, never at 0.
+fume_frame_emits :: proc "contextless" (f: Fume_Frame) -> bool {
+	return f.emission != 0
+}
+
 // fume_frame_counts_fit is whether a frame's record holds counts that a block can have, and the sizes and offsets that
-// fume_frame_layout gives for them. A frame without bricks has no groups on any axis.
+// fume_frame_layout gives for them, with emission when its record has it. A frame without bricks has no groups on any
+// axis, and no emission.
 @(private = "file")
 fume_frame_counts_fit :: proc "contextless" (f: Fume_Frame) -> bool {
 	if f.extent.x > FUME_MAX_GROUPS ||
@@ -230,14 +269,16 @@ fume_frame_counts_fit :: proc "contextless" (f: Fume_Frame) -> bool {
 	if f.brick_count > 0 && (groups == 0 || u64(f.brick_count) > groups * 32) {
 		return false
 	}
-	l := fume_frame_layout(f.extent, f.brick_count)
+	l := fume_frame_layout(f.extent, f.brick_count, fume_frame_emits(f))
 	return(
 		l.size <= u64(max(u32)) &&
 		u64(f.size) == l.size &&
 		u64(f.groups) == l.groups &&
 		u64(f.bricks) == l.bricks &&
 		u64(f.ranges) == l.ranges &&
-		u64(f.occlusion) == l.occlusion \
+		u64(f.occlusion) == l.occlusion &&
+		u64(f.emission) == l.emission &&
+		u64(f.emission_ranges) == l.emission_ranges \
 	)
 }
 
@@ -259,13 +300,17 @@ fume_frame_block :: proc "contextless" (data: []byte, f: Fume_Frame) -> []byte {
 // Fume_Frame_Parts is a frame's decompressed block, as its parts.
 Fume_Frame_Parts :: struct {
 	// x fastest, over the frame's extent.
-	groups:    []Fume_Group,
-	bricks:    []Fume_Brick,
+	groups:          []Fume_Group,
+	bricks:          []Fume_Brick,
 	// At each brick's index.
-	ranges:    []Fume_Range,
+	ranges:          []Fume_Range,
 	// A byte for each block of FUME_BLOCK_GROUPS, x fastest: the mean transmittance from the block to the outside of
 	// the frame, at the fume's extinction, from 0 to 255.
-	occlusion: []u8,
+	occlusion:       []u8,
+	// The emission's bricks and their ranges at each brick's index, empty for a frame without emission. Its samples are
+	// shares of the sequence's largest emission value.
+	emission:        []Fume_Brick,
+	emission_ranges: []Fume_Range,
 }
 
 // fume_frame_parts gives the parts of a frame's decompressed block, which is the record's size and 4-aligned. It checks
@@ -287,7 +332,7 @@ fume_frame_parts :: proc "contextless" (
 	if uintptr(raw_data(block)) % align_of(Fume_Group) != 0 {
 		return
 	}
-	l := fume_frame_layout(f.extent, f.brick_count)
+	l := fume_frame_layout(f.extent, f.brick_count, fume_frame_emits(f))
 	groups := ([^]Fume_Group)(raw_data(block))[:fume_group_count(f.extent)]
 	// In 64 bits, as a frame's groups can hold more bits than a u32 counts.
 	running: u64
@@ -304,6 +349,10 @@ fume_frame_parts :: proc "contextless" (
 	parts.bricks = ([^]Fume_Brick)(&block[l.bricks])[:f.brick_count]
 	parts.ranges = ([^]Fume_Range)(&block[l.ranges])[:f.brick_count]
 	parts.occlusion = block[l.occlusion:][:fume_group_count(fume_block_extent(f.extent))]
+	if fume_frame_emits(f) {
+		parts.emission = ([^]Fume_Brick)(&block[l.emission])[:f.brick_count]
+		parts.emission_ranges = ([^]Fume_Range)(&block[l.emission_ranges])[:f.brick_count]
+	}
 	return parts, true
 }
 
@@ -341,7 +390,8 @@ fume_range_value :: proc "contextless" (b: u8) -> f32 {
 	return v * v
 }
 
-// fume_sample is a brick's sample at x, y and z, each from 0 to FUME_BRICK_VOXELS, as a share of density_max.
+// fume_sample is a brick's sample at x, y and z, each from 0 to FUME_BRICK_VOXELS, as a share of density_max, or for an
+// emission brick, of the sequence's largest emission value.
 fume_sample :: proc "contextless" (brick: Fume_Brick, range: Fume_Range, x, y, z: int) -> f32 {
 	low, high := fume_range_value(range[0]), fume_range_value(range[1])
 	code := fume_code(
@@ -416,6 +466,8 @@ Fume_Contents :: struct {
 	// Mip 0's frames, then mip 1's.
 	frames:      []Fume_Frame_Entry,
 	source_path: string,
+	// The emission curve, baked, for a fume whose frames with density each have emission, and nil for one without.
+	emission:    Maybe(Fume_Emission_Row),
 }
 
 // fume_write builds a fume blob: its head, which is its header, its table of frames and its source path, and then the
@@ -423,6 +475,11 @@ Fume_Contents :: struct {
 fume_write :: proc(contents: Fume_Contents, allocator := context.allocator) -> []byte {
 	buffer := make([dynamic]byte, size_of(Fume_Blob), allocator)
 	frames := reserve_records(&buffer, Fume_Frame, len(contents.frames))
+	emission: Slice
+	if row, emits := contents.emission.?; emits {
+		emission = reserve_records(&buffer, Fume_Emission_Row, 1)
+		put_record(&buffer, emission, 0, &row)
+	}
 	source_path := append_bytes(&buffer, transmute([]byte)contents.source_path)
 	head_size := u64(len(buffer))
 	for e, i in contents.frames {
@@ -457,6 +514,7 @@ fume_write :: proc(contents: Fume_Contents, allocator := context.allocator) -> [
 		bounds_max = contents.bounds_max,
 		frames = frames,
 		source_path = source_path,
+		emission = emission,
 		head_size = head_size,
 		file_size = u64(len(buffer)),
 	}
