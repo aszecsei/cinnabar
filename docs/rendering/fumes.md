@@ -88,7 +88,8 @@ One buffer holds the frames that the renderers show and the frames that they sho
 The frame's own view has a `fume stream` pass, among its first. It copies the asked frames whose blocks are at hand, the most wanted first, up to `FUME_COPY_BYTES` (4 MiB) of decompressed bytes in a frame, and as many as the upload ring has room for. A larger frame copies alone.
 
 - It is a graph pass, not a stream on the copy queue: the march and the shadow march read the pool's other ranges in the same frame, and the graph orders them by their uses.
-- Each frame decompresses on the job threads into the upload ring. Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`). A frame that fails refuses its sequence, which is logged once.
+- Each frame decompresses on the job threads into frame memory, is checked there, and is copied to the upload ring: LZ4 reads back what it wrote, and the ring's write-combined memory is slow to read (see [How much it streams](#how-much-it-streams)). Its block's checksum is checked first, and its groups against its record after the decompression (`format.fume_frame_parts`). A frame that fails refuses its sequence's version, which is logged once.
+- **A file written over.** A block that was read from a file that the cooker wrote over since the stream began is the next version's, not a wrong one: its frame leaves, with no refusal and no log, and the next version streams.
 - The ring is 16 MiB a frame on D3D12, and the rest of the frame shares it. So a sequence with a frame of more than `MAX_FUME_FRAME_BYTES` (8 MiB) is refused when its stream begins, rather than wait for room that never comes.
 - **Commits.** A frame is resident only once the frame that copies it executes (`on_executed`). A frame that does not execute leaves its frames copying, and the next frame sends them back to their reads, with their blocks, to copy again.
 
@@ -127,7 +128,37 @@ The pool's size is the quality's `fume_pool`, from `MIN_FUME_POOL` (16) to `MAX_
 
 ### How much it streams
 
-<!-- MEASUREMENTS -->
+The issue's arithmetic: a sequence of 256³ voxels, with 15% of its bricks occupied, is 2.54 MiB a frame, so one plays 76 MiB a second at 30 frames a second, and a loop of 305 MiB does not fit High's pool. These are the measurements.
+
+**The setup.** An RTX 5090, a scene view of 1051 × 418 in the editor, whose frame rate stops at 240 a second. Every renderer played by the host's time through a temporary switch, each sequence at 30 frames a second. Each number is the mean of windows of 300 frames, after the first 5 seconds, from a temporary count in `begin_fumes`.
+
+**The OpenVDB sequences of #716,** from their cooked frames' tables:
+
+| Fume | Grid at full resolution, voxels | Frame, full and half | Loop, full and half | LZ4's ratio, full and half |
+|---|---|--:|--:|--:|
+| `campfire` | 64 × 128 × 56 | 0.108, 0.017 MiB | 6.5, 1.0 MiB | 1.59, 1.73 |
+| `chimney_plume` | 112 × 48 × 48 | 0.048, 0.009 MiB | 5.8, 1.1 MiB | 1.71, 2.19 |
+| `smoke_grenade` | 80 × 64 × 80 | 0.035, 0.006 MiB | 5.3, 0.9 MiB | 1.35, 1.55 |
+| `vent_steam` | 64 × 48 × 32 | 0.015, 0.003 MiB | 1.9, 0.4 MiB | 1.91, 2.63 |
+
+- **None is near 256³.** The largest frame is 0.115 MiB, about 22 times less than the issue's.
+- **The four at once,** at each level: within about 5 seconds, all of their 417 frames with density are resident, 19.3 MiB at High and Ultra and 3.4 MiB at Low and Medium. The first turn copies at most 0.71 MiB in a frame, 0.12 MiB at half, and 0.6 to 0.8% of the renderers' frames in the first 1.25 seconds are late. After that, nothing copies, and no renderer is late.
+- **The head** that the asset runtime keeps is 11.7 KB of the campfire's 4.9 MB blob.
+
+**A sequence at the issue's scale.** The campfire resampled to 1.04 cm (`voxel = 0.0104`), as a temporary fume, is 176 × 352 × 152 voxels: 2.02 MiB a frame, 2.15 at most, and a loop of 121 MiB, or 0.30 MiB a frame and 18 MiB a loop at half. Up to 8 copies of it played at once, each a sequence of its own. Its LZ4 ratio, 1.31, is a resampled grid's, and does not stand for a real one.
+
+| Level | Loops that stay whole | Sequences that stream with no late renderer | Copied a frame | With 8 sequences |
+|---|--:|---|---|---|
+| Low: half, 64 MiB | 3 | 4, 6 and 8 | 0.15 to 0.30 MiB, at 237 to 240 fps | none late |
+| Medium: half, 128 MiB | 6 | 8 | 0.32 MiB, at 223 fps | none late |
+| High: full, 256 MiB | 2 | 3, 4 and 6 | 0.86 to 1.79 MiB, at 203 to 212 fps | 38% of the frames late, at 173 fps |
+| Ultra: full, 512 MiB | 4 | 6 | 1.86 MiB, at 196 fps | 33% late, at 180 fps |
+
+- **What binds is the copy.** 8 such sequences at full resolution need 485 MiB a second, and the copy, at most `FUME_COPY_BYTES` (4 MiB) a frame, gave about 424 at 173 frames a second.
+- **The budget is a frame's,** so the rate follows the frame rate: at 60 frames a second, 240 MiB a second is about 4 such sequences at full resolution, and at 30, 2, as the issue's arithmetic says.
+- **High keeps the full copy.** The sequences of #716 come nowhere near the pool or the copy at any level, and at the issue's scale, High plays 6 at once with no late renderer.
+- **The decompression.** A frame decompressed straight into the upload ring at first, as before streaming. LZ4 reads back what it wrote for each match, and the ring is write-combined memory, which is slow to read. With 4 sequences streaming at Low, that took about 40 ms of each frame, at 25 frames a second. A frame now decompresses into frame memory, is checked there, and is copied to the ring: 240 frames a second.
+- **A recook while streaming.** A sequence at the issue's scale was cooked again while its frames streamed from the file at High. No frame was wrong. The new version streamed beside the old one, the late renderers were 18% and then 4% of the frames for the 2 seconds in which the cooker ran beside the host, and 0 after.
 
 ## Records and tiles
 
@@ -807,7 +838,7 @@ The look is the asset's and the component's, the same at every level. The qualit
 - **Which view's level.** Each view marches at its own level. What the views share takes the frame's own view's level: the copy that streams, and the shadows' atlas, slots, views and updates, which `Fume_Shadows.params` keeps, so every view writes its records for the atlas as it was made.
 - **A new level, while the game runs,** takes effect in the next frame. A new atlas size makes the atlas again: its textures go once the GPU is done with them, and every slot is free, with no wait for a commit, since no frame's work makes it (`follow_fume_shadow_level`). A new copy streams beside the old one (see [A new blob or copy](#a-new-blob-or-copy)). A new pool makes the pool again (see [The pool's size](#the-pools-size)).
 - **No traced slots.** The issue's column of traced slots went with #719, whose rays at each lit sample have no slots (see [The traced lights](#the-traced-lights)).
-- **These numbers are where to start.** The shared light's thresholds come from [its measurements](#the-shared-lights-cost). The others are the issue's, and none of them is measured but the copy (see [How much it streams](#how-much-it-streams)).
+- **These numbers are where to start.** The shared light's thresholds come from [its measurements](#the-shared-lights-cost), and the copies from [How much it streams](#how-much-it-streams), which kept High's full copy. The others are the issue's, and none of them is measured.
 
 ## Limits
 
