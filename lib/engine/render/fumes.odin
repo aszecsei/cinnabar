@@ -484,16 +484,26 @@ Fume_Ask :: struct {
 	ahead:    u32,
 }
 
-// Fume_Victim is a resident frame that may leave the pool this frame: its sequence, its stream, its index, the last
-// frame that drew it, and whether a renderer asks for it this frame, and how far ahead.
+// Fume_Victim is a resident frame that may leave the pool this frame: its sequence, its stream, its index, its range,
+// the last frame that drew it, and whether a renderer asks for it this frame, and how far ahead.
 @(private)
 Fume_Victim :: struct {
 	sequence: int,
 	old:      bool,
 	frame:    u32,
+	range:    Pool_Range,
 	shown:    u64,
 	asked:    bool,
 	ahead:    u32,
+}
+
+// Fume_Take is what take_fume_range found: no pool, of which no frame can take a range in this frame, no room for this
+// frame, which a smaller one may still find, or a range.
+@(private)
+Fume_Take :: enum {
+	No_Pool,
+	No_Room,
+	Taken,
 }
 
 // Fume_Eviction is the frames that may leave the pool this frame, in their order (see fume_victims), nil until a range
@@ -1183,11 +1193,12 @@ fume_sequence_stream :: proc(
 		return nil
 	}
 	version := asset.version(assets, seq.handle)
+	streaming: ^Sequence_Streaming
 	switch &s in seq.state {
 	case Sequence_Streaming:
 		if s.current.version == version &&
 		   s.current.mip == fume_mip(s.current.blob.mip_count, copy) {
-			return &s
+			streaming = &s
 		}
 	case Sequence_Refused:
 		if s.version == version {
@@ -1199,9 +1210,43 @@ fume_sequence_stream :: proc(
 	case Sequence_Unloaded:
 		return nil
 	}
-	begin_fume_stream(fs, platform, assets, seq, data, version, copy)
-	streaming, _ := &seq.state.(Sequence_Streaming)
+	if streaming == nil {
+		begin_fume_stream(fs, platform, assets, seq, data, version, copy)
+		began, is_streaming := &seq.state.(Sequence_Streaming)
+		if !is_streaming {
+			return nil
+		}
+		streaming = began
+	}
+	// A head alone whose blocks cannot be read from its file would never draw, so its version is refused. That happens
+	// here, before any renderer of the sequence draws in this frame: a refusal frees the ranges of both streams, which
+	// the frame's copy may take at once.
+	if !fume_stream_readable(platform, assets, seq.guid, streaming.current) {
+		blob, is_fume := format.fume_view(data)
+		reason := "has its frames in its file, which cannot be read a part at a time here"
+		refused := Sequence_Refused {
+			version = version,
+		}
+		refuse_fume_sequence(fs, platform, seq, refused, data, is_fume ? blob : nil, reason)
+		return nil
+	}
 	return streaming
+}
+
+// fume_stream_readable is whether a stream's frames can come in: from the asset's data, which holds the whole blob, or
+// from the blob's file, a part at a time.
+@(private = "file")
+fume_stream_readable :: proc(
+	platform: ^core.Platform_API,
+	assets: ^asset.Assets,
+	guid: format.Guid,
+	stream: Fume_Stream,
+) -> bool {
+	if stream.whole {
+		return true
+	}
+	location, found := asset.blob_location(assets, guid)
+	return platform.file_read_begin != nil && found && location.raw
 }
 
 // fume_mip is the mip of a fume's copy, of a blob of mip_count mips: the copy at half the resolution where the asset
@@ -1547,8 +1592,8 @@ fume_pool_made :: proc(fs: ^Fumes, platform: ^core.Platform_API) -> ^Fume_Pool_M
 
 // take_fume_range is a free range of the pool of units for a frame that a renderer asks for ahead frames ahead of the
 // one that it shows. When none fits, the frames of eviction leave in their order until one does: those that nothing
-// asks for, and then those that are asked for farther ahead than this one. It is false while the pool cannot be made,
-// and when the range does not fit beside the frames that stay.
+// asks for, and then those that are asked for farther ahead than this one. They leave only when the range then fits,
+// which a copy of the free ranges finds first, so a frame that cannot fit evicts nothing.
 @(private)
 take_fume_range :: proc(
 	fs: ^Fumes,
@@ -1558,34 +1603,43 @@ take_fume_range :: proc(
 	ahead: u32,
 ) -> (
 	range: Pool_Range,
-	ok: bool,
+	take: Fume_Take,
 ) {
 	pool := fume_pool_made(fs, platform)
 	if pool == nil {
-		return
+		return {}, .No_Pool
 	}
+	if first, fits := pool_allocate(&pool.free, units); fits {
+		return {first, units}, .Taken
+	}
+	victims, listed := eviction.victims.?
+	if !listed {
+		victims = fume_victims(fs, platform.frame_allocator)
+		eviction.victims = victims
+	}
+	free := make([dynamic]Pool_Range, len(pool.free), platform.frame_allocator)
+	copy(free[:], pool.free[:])
+	last := eviction.next
 	for {
-		if first, fits := pool_allocate(&pool.free, units); fits {
-			return {first, units}, true
-		}
-		victims, listed := eviction.victims.?
-		if !listed {
-			victims = fume_victims(fs, platform.frame_allocator)
-			eviction.victims = victims
-		}
-		if eviction.next == len(victims) {
-			return
+		if _, fits := pool_allocate(&free, units); fits {
+			break
 		}
 		// The victims that are asked for come last, the farthest ahead first, so none after this one is farther ahead.
-		v := victims[eviction.next]
-		if v.asked && v.ahead <= ahead {
-			return
+		if last == len(victims) || (victims[last].asked && victims[last].ahead <= ahead) {
+			return {}, .No_Room
 		}
-		eviction.next += 1
+		pool_free(&free, victims[last].range.first, victims[last].range.count)
+		last += 1
+	}
+	for v in victims[eviction.next:last] {
 		if frame := fume_victim_frame(fs, v); frame != nil {
 			change_fume_frame(fs, platform, frame, Frame_Left{})
 		}
 	}
+	eviction.next = last
+	first, fits := pool_allocate(&pool.free, units)
+	assert(fits, "render: a fume frame's range did not fit where its victims' ranges left room")
+	return {first, units}, .Taken
 }
 
 // fume_victims is the resident frames that may leave the pool this frame, of either stream of each sequence: those that
@@ -1608,7 +1662,15 @@ fume_victims :: proc(fs: ^Fumes, allocator: mem.Allocator) -> []Fume_Victim {
 				asked := f.asked == frame
 				append(
 					victims,
-					Fume_Victim{s, old, u32(i), resident.shown, asked, asked ? f.ahead : 0},
+					Fume_Victim {
+						s,
+						old,
+						u32(i),
+						resident.range,
+						resident.shown,
+						asked,
+						asked ? f.ahead : 0,
+					},
 				)
 			}
 		}
@@ -1719,20 +1781,29 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 	slice.stable_sort_by(asks, proc(a, b: Fume_Ask) -> bool {
 		return a.ahead < b.ahead
 	})
+	// The reads whose frames nothing asked for in FUME_FORGET_FRAMES end. The others that nothing asks for this frame
+	// keep their blocks while the slots allow, and give their slots to frames that are asked for when they do not, the
+	// one asked for longest ago first.
+	unasked := make([dynamic]^Fume_Stream_Frame, platform.frame_allocator)
 	for &entry in fs.sequences {
 		seq := (&entry.?) or_continue
 		streaming := (&seq.state.(Sequence_Streaming)) or_continue
 		for &frame in streaming.current.frames {
-			if _, reading := frame.state.(Frame_Reading);
-			   reading && fs.frame - frame.asked > FUME_FORGET_FRAMES {
+			if _, reading := frame.state.(Frame_Reading); !reading || frame.asked == fs.frame {
+				continue
+			}
+			if fs.frame - frame.asked > FUME_FORGET_FRAMES {
 				change_fume_frame(fs, platform, &frame, Frame_Left{})
+			} else {
+				append(&unasked, &frame)
 			}
 		}
 	}
+	slice.stable_sort_by(unasked[:], proc(a, b: ^Fume_Stream_Frame) -> bool {
+		return a.asked < b.asked
+	})
+	given := 0
 	for ask in asks {
-		if fs.open_reads >= FUME_READS {
-			break
-		}
 		seq := (&fs.sequences[ask.sequence].?) or_continue
 		streaming := (&seq.state.(Sequence_Streaming)) or_continue
 		stream := &streaming.current
@@ -1740,27 +1811,22 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 		if frame.state != nil || stream.whole {
 			continue
 		}
-		// A head alone whose blocks cannot be read from its file would never draw: its version is refused.
+		// fume_sequence_stream refused a stream whose file cannot be read a part at a time.
 		location, found := asset.blob_location(assets, seq.guid)
-		if platform.file_read_begin == nil || !found || !location.raw {
-			data, _ := asset.data(assets, seq.handle)
-			blob, is_fume := format.fume_view(data)
-			reason := "has its frames in its file, which cannot be read a part at a time here"
-			refuse_fume_sequence(
-				fs,
-				platform,
-				seq,
-				{version = stream.version},
-				data,
-				is_fume ? blob : nil,
-				reason,
-			)
+		if !found || !location.raw {
 			continue
 		}
 		// A read begins only while the file is the one that the stream's head came from: a blob cooked over it is the
 		// next version's.
 		if platform.file_modified(location.path) != stream.modified {
 			continue
+		}
+		if fs.open_reads >= FUME_READS {
+			if given == len(unasked) {
+				break
+			}
+			change_fume_frame(fs, platform, unasked[given], Frame_Left{})
+			given += 1
 		}
 		record := stream.records[ask.frame]
 		read := platform.file_read_begin(
@@ -1809,13 +1875,21 @@ stream_fume_frames :: proc(f: ^Frame, assets: ^asset.Assets, asks: []Fume_Ask) {
 		if bytes > 0 && bytes + int(record.size) > FUME_COPY_BYTES {
 			break plan
 		}
-		range := take_fume_range(
+		range, take := take_fume_range(
 			fs,
 			platform,
 			&eviction,
 			(record.size + FUME_POOL_ALIGN - 1) / FUME_POOL_ALIGN,
 			ask.ahead,
-		) or_break plan
+		)
+		switch take {
+		case .No_Pool:
+			break plan
+		case .No_Room:
+			// A smaller frame behind it may still fit.
+			continue plan
+		case .Taken:
+		}
 		upload, uploaded := platform.gpu_upload(int(record.size), FUME_POOL_ALIGN)
 		// LZ4 reads back what it wrote for each match, and the upload ring is write-combined memory, which is slow to
 		// read: so a frame decompresses into frame memory, and is checked there, before it is copied to the ring.

@@ -828,8 +828,9 @@ Fume_Shadow_Atlas :: struct {
 }
 
 // change_fume_shadow_atlas is the one writer of the atlas. An atlas that goes destroys its textures, which the GPU
-// releases once it is done with them, and every slot's view goes with it, since its texels were in them. That is no work
-// of a frame, so it does not wait for a commit: a frame that fails leaves the slots free, with no atlas.
+// releases once it is done with them, and every slot's view goes with it, since its texels were in them, with the stats
+// of those views. That is no work of a frame, so it does not wait for a commit: a frame that fails leaves the slots
+// free, with no atlas.
 @(private = "file")
 change_fume_shadow_atlas :: proc(
 	s: ^Fume_Shadows,
@@ -839,7 +840,7 @@ change_fume_shadow_atlas :: proc(
 	if old, made := s.atlas.?; made {
 		platform.gpu_destroy_texture(old.zeroth)
 		platform.gpu_destroy_texture(old.moments)
-		s.slots = {}
+		s.slots, s.stats = {}, {}
 	}
 	s.atlas = atlas
 }

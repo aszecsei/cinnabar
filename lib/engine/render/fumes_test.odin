@@ -991,7 +991,8 @@ a_late_renderer_draws_the_nearest_earlier_resident_frame :: proc(t: ^testing.T) 
 
 // A frame that needs a range of a full pool takes the place of the resident frames that no renderer asks for, the one
 // drawn longest ago first, and then of those that a renderer asks for farther ahead of the frame that it shows than the
-// frame that needs the range, the farthest first. A frame that a renderer draws this frame never leaves.
+// frame that needs the range, the farthest first. A frame that a renderer draws this frame never leaves, and a range
+// that would not fit even then evicts nothing.
 @(test)
 the_frames_that_nothing_asks_for_leave_a_full_pool_first_the_one_drawn_longest_ago_first :: proc(
 	t: ^testing.T,
@@ -1023,23 +1024,36 @@ the_frames_that_nothing_asks_for_leave_a_full_pool_first_the_one_drawn_longest_a
 	}
 	eviction: Fume_Eviction
 	Take :: struct {
+		units: u32,
 		ahead: u32,
 		left:  int,
 	}
-	// -1 is a range that finds no room.
-	takes := []Take{{0, 1}, {0, 2}, {0, 0}, {0, 7}, {2, 5}, {2, -1}, {0, 6}, {0, 4}, {0, -1}}
+	// -1 is a range that finds no room. A range larger than the frames that may leave evicts none of them.
+	takes := []Take {
+		{9, 0, -1},
+		{1, 0, 1},
+		{1, 0, 2},
+		{1, 0, 0},
+		{1, 0, 7},
+		{1, 2, 5},
+		{1, 2, -1},
+		{1, 0, 6},
+		{1, 0, 4},
+		{1, 0, -1},
+	}
 	for take in takes {
 		absent_before: [8]bool
 		for frame, i in stream.frames {
 			absent_before[i] = frame.state == nil
 		}
-		_, ok := take_fume_range(fs, &platform, &eviction, 1, take.ahead)
+		_, took := take_fume_range(fs, &platform, &eviction, take.units, take.ahead)
 		testing.expectf(
 			t,
-			ok == (take.left >= 0),
-			"a frame %d ahead found room: %v",
+			(took == .Taken) == (take.left >= 0),
+			"%d units %d ahead: %v",
+			take.units,
 			take.ahead,
-			ok,
+			took,
 		)
 		for frame, i in stream.frames {
 			left := frame.state == nil && !absent_before[i]

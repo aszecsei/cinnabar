@@ -81,9 +81,9 @@ One buffer holds the frames that the renderers show and the frames that they sho
 
 - **What a renderer asks for.** Each renderer that is not hidden asks for the frame that its clock shows, and for the `FUME_AHEAD` (4) frames after it by its clock. A loop takes them from its start again, and a hold or a clear does not take them past its last frame. A paused renderer asks for its frame alone.
 - **The most wanted first.** Every renderer's shown frame comes before any frame ahead, and nearer frames ahead before farther ones (`stream_fume_frames`).
-- **Reads.** A frame that is asked for and absent begins a read of its block from the blob's file (`file_read_begin`), at most `FUME_READS` (16) open at once. A read begins only while the file has the time that the stream's head was read at: a blob that the cooker wrote over it is the next version's. A read that nothing asks for in `FUME_FORGET_FRAMES` (30) frames ends.
+- **Reads.** A frame that is asked for and absent begins a read of its block from the blob's file (`file_read_begin`), at most `FUME_READS` (16) open at once. A read begins only while the file has the time that the stream's head was read at: a blob that the cooker wrote over it is the next version's. A read that nothing asks for in `FUME_FORGET_FRAMES` (30) frames ends. One that nothing asks for in this frame gives its place to a frame that is asked for when all 16 are open, the one asked for longest ago first, so a renderer that jumps, as a cutscene scrubs it, does not wait for reads that it no longer needs.
 - **A blob in memory.** Where the asset's data holds the whole blob, as from an older bundle, or on a platform without ranged reads, a frame copies from the data with no read.
-- **A head that cannot be read from.** A head alone whose file cannot be read a part at a time, as a bundle that compresses the blob, refuses its version, which is logged once, rather than draw nothing in silence.
+- **A head that cannot be read from.** A head alone whose file cannot be read a part at a time, as a bundle that compresses the blob, refuses its version, which is logged once, rather than draw nothing in silence. It is refused before any of its renderers draw in the frame (`fume_sequence_stream`): the refusal frees the ranges of both its streams, which the frame's copy may take at once.
 
 ### The copy
 
@@ -101,12 +101,14 @@ A renderer whose frame is not resident draws the nearest earlier frame that is, 
 
 ### Eviction
 
-A frame that needs a range takes a free one, by first fit, in units of `FUME_POOL_ALIGN` (16 bytes). When none fits, resident frames leave, in this order, until one does (`fume_victims`):
+A frame that needs a range takes a free one, by first fit, in units of `FUME_POOL_ALIGN` (16 bytes). When none fits, resident frames leave, in this order, until one does (`fume_victims`, `take_fume_range`):
 
 1. The frames that no renderer asks for, the one drawn longest ago first.
 2. The frames that renderers ask for farther ahead than the frame that needs the range, the farthest first.
 
-A frame that a renderer draws this frame never leaves, so nothing that a view reads in the frame leaves. Neither does a frame asked for as near as the one that needs the range. A loop that fits in the pool stays whole: each of its frames was drawn within the last turn, and nothing else needs its ranges.
+A frame that a renderer draws this frame never leaves, so nothing that a view reads in the frame leaves. Neither does a frame asked for as near as the one that needs the range.
+
+- **Only when it then fits.** The frames leave only when the range then fits, which a copy of the free ranges finds first. A frame that would not fit beside the frames that stay evicts nothing, and the smaller frames behind it still copy. A loop that fits in the pool stays whole: each of its frames was drawn within the last turn, and nothing else needs its ranges.
 
 - **Ranges are used again at once.** A range that a frame gives back can take another frame in the same frame's copy. That is safe on either queue, so the [shadow march](#the-shadow-march) reads the pool on the compute queue: a frame's work starts after the previous frame's work on both queues ends (see [GPU: Barriers](../gpu/command-buffers.md#barriers)), and the frame that leaves is not drawn in this frame.
 - **Eviction is not a commit.** Which frames leave is a decision, made when the copy is planned, as a mesh page's slot is taken. So a frame that fails leaves no frame resident whose copy did not run, but the frames that its plan evicted stay absent, and stream again when they are asked for.
@@ -491,8 +493,8 @@ The issue asked for a check of `WaveReadLaneAt` with a lane index that differs f
 - The stream's tests:
   - `a_fume_frames_state_changes_only_as_change_fume_frame_allows` sends every event to every state of a frame: each state takes only its events, and every read that began ends and every range goes back.
   - `a_renderer_asks_for_its_frame_and_the_frames_ahead_by_its_clock` and `a_late_renderer_draws_the_nearest_earlier_resident_frame` check `fume_frames_asked` and `fume_frame_drawn` for a loop, a hold, a clear and a paused renderer.
-  - `the_frames_that_nothing_asks_for_leave_a_full_pool_first_the_one_drawn_longest_ago_first` checks the order of [eviction](#eviction), and that a frame that a renderer draws never leaves.
-  - On the null backend, `a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer` checks the commit, a frame that fails, a new blob that streams beside the old one, the stats, and the refusals, with a refused full copy whose half copy streams at Low. `a_sequence_copies_over_frames_and_a_late_renderer_draws_the_nearest_earlier_frame` checks the copy's budget. `a_fume_streams_its_frames_from_its_file_and_a_new_copy_beside_the_old` holds the host's reads, and checks the frames asked for, the late renderer, and a level's new copy. `a_new_pool_budget_makes_the_pool_again_and_every_frame_streams_again` checks the pool's size.
+  - `the_frames_that_nothing_asks_for_leave_a_full_pool_first_the_one_drawn_longest_ago_first` checks the order of [eviction](#eviction), that a frame that a renderer draws never leaves, and that a range that would not fit evicts nothing.
+  - On the null backend, `a_fume_sequence_copies_into_the_pool_once_and_leaves_with_its_last_renderer` checks the commit, a frame that fails, a new blob that streams beside the old one, the stats, and the refusals, with a refused full copy whose half copy streams at Low. `a_sequence_copies_over_frames_and_a_late_renderer_draws_the_nearest_earlier_frame` checks the copy's budget. `a_fume_streams_its_frames_from_its_file_and_a_new_copy_beside_the_old` holds the host's reads, and checks the frames asked for, the late renderer, and a level's new copy. `a_new_pool_budget_makes_the_pool_again_and_every_frame_streams_again` checks the pool's size. `a_read_that_nothing_asks_for_gives_its_place_to_a_frame_that_is_asked_for` checks that unasked reads do not hold the reads' places, and the streaming test checks that a file that cannot be read a part at a time refuses its version before anything draws from it.
 
 ### Cost
 

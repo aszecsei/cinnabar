@@ -3253,6 +3253,72 @@ a_fume_streams_its_frames_from_its_file_and_a_new_copy_beside_the_old :: proc(t:
 	testing.expect(t, record.fumes == 1 && fume_stats(r).late == 0)
 	testing.expect(t, streaming.old == nil, "the old copy stayed")
 	testing.expect_value(t, fume_stats(r).frames, 1 + FUME_AHEAD)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+
+	// A file that can no longer be read a part at a time refuses the version before anything draws from it, since the
+	// refusal frees the ranges that this frame's copy may take.
+	begin := platform.file_read_begin
+	platform.file_read_begin = nil
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	platform.file_read_begin = begin
+	testing.expect_value(t, record.fumes, 0)
+	testing.expect_value(t, fume_stats(r).frames, 0)
+	testing.expectf(
+		t,
+		len(rig.record.problems) == 1 &&
+		strings.contains(rig.record.problems[0], "cannot be read a part at a time"),
+		"problems: %v",
+		rig.record.problems,
+	)
+	forget_problems(rig)
+
+	ecs.despawn(rig.w, e)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, fake.reads_open, 0)
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// A read whose frame nothing asks for any more keeps its block while the reads allow, and gives its place to a frame
+// that is asked for when they do not: a paused renderer that jumps to another frame in each frame, as a cutscene
+// scrubs it, asks for one more frame than the reads that may be open.
+@(test)
+a_read_that_nothing_asks_for_gives_its_place_to_a_frame_that_is_asked_for :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	fake: Page_Fake
+	context.user_ptr = &fake
+	r, platform := rig.r, &rig.platform
+	page_file_reads(platform)
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	guid := format.Guid {
+		0  = 0x46,
+		15 = 0x0a,
+	}
+	write_streamed_test_fume(t, rig, guid, FUME_READS + 4)
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, {-0.5, 0, 5}), rotation = 1, scale = 1},
+	)
+	ecs.add(rig.w, e, Fume_Renderer{fume = guid, paused = true})
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+	}
+	fake.hold_reads = true
+	for i in 0 ..= FUME_READS {
+		ecs.get(rig.w, e, Fume_Renderer).time = (f32(i) + 0.5) / 30
+		testing.expect(t, draw_frame(r, rig.w, desc))
+	}
+	testing.expect_value(t, fake.reads_begun, FUME_READS + 1)
+	testing.expect_value(t, r.fumes.open_reads, FUME_READS)
+	testing.expect_value(t, fake.reads_open, FUME_READS)
 
 	ecs.despawn(rig.w, e)
 	testing.expect(t, draw_frame(r, rig.w, desc))
