@@ -56,3 +56,25 @@ a_capture_twice_as_bright_is_a_stop_brighter :: proc(t: ^testing.T) {
 	q := quantiles(r)
 	testing.expect_value(t, q.count, len(r.pixels) - 1)
 }
+
+// A region's mean is of its pixels alone, up to but not including its far corner, and a region that is empty or leaves
+// the image has none.
+@(test)
+a_region_is_the_mean_of_its_pixels :: proc(t: ^testing.T) {
+	size := [2]int{4, 3}
+	img := Linear{size, make([][3]f32, size.x * size.y)}
+	defer delete(img.pixels)
+	for i in 0 ..< len(img.pixels) {
+		img.pixels[i] = f32(i)
+	}
+	mean, ok := region_mean(img, {{1, 1}, {3, 3}})
+	testing.expect(t, ok && mean.r == (5 + 6 + 9 + 10) / 4.0)
+	_, ok = region_mean(img, {{1, 1}, {1, 3}})
+	testing.expect(t, !ok)
+	_, ok = region_mean(img, {{2, 0}, {5, 1}})
+	testing.expect(t, !ok)
+	v, parsed := parse_ints("1,-2,3,40", 4)
+	testing.expect(t, parsed && v == {1, -2, 3, 40})
+	_, parsed = parse_ints("1,2,3", 4)
+	testing.expect(t, !parsed)
+}

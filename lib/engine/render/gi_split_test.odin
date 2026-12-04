@@ -346,10 +346,27 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		&split.deposit,
 		&split.merge,
 		&split.gather,
+		&r.ao.depth,
+		&r.ao.searches[.Gtao],
+		&r.ao.denoise,
 	}
 	for p in pipelines {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
 	}
+	defer for p in ([]^Shader_Pipeline{&r.ao.depth, &r.ao.searches[.Gtao], &r.ao.denoise}) {
+		destroy_shader_pipeline(p, &platform)
+	}
+	r.blue_noise.texture = platform.gpu_create_texture(
+		{
+			size = {BLUE_NOISE_SIZE, BLUE_NOISE_SIZE},
+			layers = BLUE_NOISE_SLICES,
+			format = .RGBA8_Unorm,
+			usage = {.Sampled, .Storage},
+			label = "noise",
+		},
+		nil,
+	)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
 	r.ray_scene.accel = platform.gpu_create_accel(
 		{kind = .Top, max_instances = 4, label = "test scene"},
 	)
@@ -391,6 +408,7 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 			debug_view = view,
 		}
 		f.lights = new(Light_Frame, platform.frame_allocator)
+		f.post = new(Post_Frame, platform.frame_allocator)
 		f.depth = create_texture(&g, {size = f.size, format = DEPTH_FORMAT, label = "depth"})
 		f.normals = create_texture(&g, {size = f.size, format = .RG16_Float, label = "normals"})
 		f.velocity = create_texture(&g, {size = f.size, format = .RG16_Float, label = "velocity"})
@@ -422,7 +440,22 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		if f.gi == nil {
 			return
 		}
-		f.ray_scene.accel = import_accel(&g, r.ray_scene.accel)
+		// The ambient occlusion takes the prepass's marks, and makes its untraced levels, only for a technique whose
+		// reach is short of the radius: the split cascades, even in a frame that gives way to the screen cascades.
+		add_ao_passes(f, {technique = .Gtao, level = .Low})
+		testing.expect(t, f.ao != nil)
+		if f.ao == nil {
+			return
+		}
+		marked := settings.technique == .Split_Cascades
+		testing.expect_value(t, f.ao.marks, marked ? f.roughness : 0)
+		for level in f.ao.untraced {
+			testing.expect_value(t, level != 0, marked)
+		}
+		// The screen cascades trace no world, so their frame requests no ray scene.
+		if f.ray_scene != nil {
+			f.ray_scene.accel = import_accel(&g, r.ray_scene.accel)
+		}
 		add_gi_world_probes(f)
 		// The camera's views take the world probes that the frame updates, whose irradiance their transparent surfaces'
 		// reflection probes take.
@@ -442,11 +475,27 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 				)
 			}
 		}
-		add_gi_passes(f)
+		set_ao_reach(f, add_gi_passes(f))
+		// The ambient occlusion's reach follows the technique that ran: the split cascades' cells, or the radius in a
+		// frame that took the screen cascades, whose rays trace no contacts.
+		full := Ao_Reach {
+			meters = DEFAULT_AO_RADIUS,
+		}
+		if passes_split(&g) {
+			testing.expect_value(
+				t,
+				f.ao.constants.reach,
+				ao_reach(.Split_Cascades, settings.level, DEFAULT_AO_RADIUS),
+			)
+			testing.expect(t, f.ao.constants.reach != full)
+		} else {
+			testing.expect_value(t, f.ao.constants.reach, full)
+		}
 		// The forward pass reads the light on the graphics queue.
 		p := add_compute_pass(&g, "forward", proc(_: ^Pass_Context) {}, nil)
 		read(&g, p, f.gi_diffuse)
 		read(&g, p, f.gi_specular)
+		read(&g, p, f.ambient_occlusion)
 		keep_pass(&g, p)
 		// The debug view reads the probes' view, which the gather draws only while the view is on.
 		testing.expect_value(t, f.gi.probe_view != 0, view == .Gi_Probes && passes_split(&g))
@@ -484,6 +533,7 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		// The world probes update with them, which the camera's views take.
 		testing.expect_value(t, passes["gi probe update"], 1)
 		testing.expect_value(t, passes["gi trace"], 0)
+		testing.expect_value(t, passes["gtao depth"], 1)
 		free_all(platform.frame_allocator)
 	}
 	testing.expect_value(t, r.view.gi.split.stats_ring.next, 3 % READBACK_COPIES)
@@ -502,6 +552,20 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 	testing.expect_value(t, passes["gi split gather"], 1)
 	testing.expect_value(t, passes["gi split clear"], 1)
 	testing.expect_value(t, r.view.gi.split.params, GI_SPLIT_PARAMS[.High])
+	free_all(platform.frame_allocator)
+
+	// The screen cascades count every occluder to the radius, so the frame makes no untraced levels.
+	passes = run_frame(
+		t,
+		r,
+		&cache,
+		instances,
+		exposure,
+		{technique = .Screen_Cascades, level = .Low},
+		meters(0, 0, 0),
+	)
+	testing.expect_value(t, passes["gi trace"], 1)
+	testing.expect_value(t, passes["gtao depth"], 1)
 	free_all(platform.frame_allocator)
 
 	// Without the split's pipelines, the frame takes the screen cascades.

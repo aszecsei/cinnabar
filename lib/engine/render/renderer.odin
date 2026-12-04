@@ -1001,7 +1001,7 @@ draw_view :: proc(
 	f.emitters = add_gi_emitter_passes(f)
 	add_gi_world_probes(f)
 	add_fume_ambient_pass(f)
-	add_gi_passes(f)
+	set_ao_reach(f, add_gi_passes(f))
 	add_screen_reflection_passes(f)
 	add_cluster_passes(f)
 	add_shadow_passes(f)

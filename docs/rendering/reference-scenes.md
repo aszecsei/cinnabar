@@ -2,7 +2,7 @@
 
 A reference scene is a scene of the sample with a path traced image of the same view: Blender's Cycles, with the same geometry, materials, sun and camera. `tools/refdiff` compares the engine's image with it in linear light, so the global illumination can be tuned toward a known answer instead of toward what looks right (`samples/mygame/reference/`, `tools/refdiff`).
 
-**In this document:** [The reference room](#the-reference-room) · [The room with a probe](#the-room-with-a-probe) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows)
+**In this document:** [The reference room](#the-reference-room) · [The room with a probe](#the-room-with-a-probe) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows) · [The contacts](#the-contacts)
 
 ## The reference room
 
@@ -126,18 +126,64 @@ A new reference is a folder of its own with these files, a model, materials and 
 
 ## What the room shows
 
-On an RTX 5090, with `just reference room` and 8 screenshots after 20 s, the technique set in the Game view, two runs each, after [#701](https://github.com/aszecsei/cinnabar/issues/701) and against the reference rendered without Filter Glossy:
+On an RTX 5090, with `just reference room` and 8 screenshots after 20 s (25 s for High's column), the technique set in the Game view, two runs each, after [#701](https://github.com/aszecsei/cinnabar/issues/701) and [#743](https://github.com/aszecsei/cinnabar/issues/743), and against the reference rendered without Filter Glossy:
 
 | | Ultra (ReSTIR GI) | High (split cascades) |
 |---|---|---|
-| Mean luminance | +0.13 to +0.14 stops | +0.14 to +0.15 stops |
-| Pixels' \|stops\|, p50 / p90 / p99 | 0.38–0.40 / 0.89–0.97 / 1.04–1.09 | 0.40–0.43 / 0.87–0.95 / 1.20–1.22 |
-| The dark west half (2nd and 3rd columns) | +0.67 to +0.95 | +0.62 to +0.94 |
+| Mean luminance | +0.13 to +0.14 stops | +0.18 stops |
+| Pixels' \|stops\|, p50 / p90 / p99 | 0.38–0.40 / 0.89–0.97 / 1.04–1.09 | 0.50 / 0.97–0.98 / 1.28–1.29 |
+| The dark west half (2nd and 3rd columns) | +0.67 to +0.95 | +0.82 to +0.95 |
 | The sunlit patch (centre right) | −0.03 to +0.06 | −0.02 to +0.09 |
 | The east wall's sunlit corner (pixel 1155,360, red) | 0.197 against 0.160 | 0.197 against 0.160 |
 
-The same screenshots against the first reference, rendered with Filter Glossy on, read +0.19 to +0.22 stops in their mean and +0.77 to +1.09 in the dark west half. At first, before #701 and against that reference, the means were +0.18 stops at Ultra and +0.15 at High, and the dark west half +0.7 to +1.0.
+The same screenshots against the first reference, rendered with Filter Glossy on, read +0.19 to +0.22 stops in their mean and +0.77 to +1.09 in the dark west half. At first, before #701 and against that reference, the means were +0.18 stops at Ultra and +0.15 at High, and the dark west half +0.7 to +1.0. Before #743, High's mean was +0.14 to +0.15 and its dark west half +0.62 to +0.94: the split cascades' diffuse light now takes the occlusion within a cell, not within the radius, so less of its excess is hidden (see [The contacts](#the-contacts)).
 
 - **The indirect light is too bright.** Every surface that takes only bounced light is 0.6 to 0.95 stops brighter than Cycles, with both techniques, so the cause is likely what they share: the world probes, the hits' light, or the bounces past the first. Filter Glossy made the reference's dark half about 0.15 stops darker than it is, which is part of what was measured before.
 - **The direct light is right.** The sunlit blue patch is within a tenth of a stop. The east wall's sunlit corner is 0.3 stops brighter, which is the material model, not the global illumination: Cycles' Principled BSDF takes the diffuse's share from what the specular reflects, which at the camera's grazing angle there is most of it, and the engine's diffuse does not.
 - **The corner is missing light.** Next to the east wall, the blue wall is darker than in Cycles (blue in the ratio map): the light that bounces between the sunlit corner and the end wall, a few centimeters apart, is lost.
+
+## The contacts
+
+[#743](https://github.com/aszecsei/cinnabar/issues/743) measured how dark the contacts are against Cycles: the places where two surfaces meet. The results choose how far the [ambient occlusion](ambient-occlusion.md#what-the-rays-trace) counts the occluders that the global illumination's rays already trace. The runs were on an RTX 5090, with the view of `just reference` at three stops up and 8 screenshots after 25 s. Each run was at High and Ultra, with the split cascades and with ReSTIR GI set in the Game view. There were two runs of each, each in a fresh editor.
+
+- **The contacts** are rectangles of pixels that `refdiff --region` measures. Each is beside an open patch of the same surface, about 1 m from the contact:
+  - the room's west corner: the end wall's columns 148 to 168 next to the west wall, all rows, against columns 290 to 480;
+  - the end wall's side of the room's east corner: columns 1112 to 1131 in the shaded rows 0 to 60 and 660 to 720, against columns 980 to 1000;
+  - the east wall's side of the same corner: columns 1133 to 1140, against 1166 to 1185;
+  - the metal scene's wall where it meets the copper floor, from the far camera: rows 306 to 336 of columns 660 to 1000, against rows 150 to 190.
+- **The error** is the contact's contrast minus Cycles' contrast. The contrast is the contact's stops against its open patch. It cancels the error of the whole surface, such as the room's indirect light, which is 0.6 to 0.95 stops too bright (see [What the room shows](#what-the-room-shows)). Cycles' contrasts are +0.05 at the west corner, −1.14 on the east corner's end wall, −0.75 on its east wall and −1.45 at the metal wall's foot.
+- **The reaches** were swapped into `ao_common.hlsli` while the editor ran:
+  - the radius, which counts every occluder, as before;
+  - the split cascades' cell (see [What the rays trace](ambient-occlusion.md#what-the-rays-trace)), about 0.9 m at High and 0.7 m at Ultra in the room, and about 0.35 m and 0.27 m at the metal wall;
+  - 2 pixels, where the rays start;
+  - none: the diffuse light without ambient occlusion.
+
+  Each reach gave the same errors in both runs, within 0.03 stops. In the room, with the radius, the errors are within 0.03 of those of the build before the change.
+
+The error in stops, at High and then at Ultra. Each east corner's two bands of rows are averaged here; they differ by 0.07 at most.
+
+| Reach | West corner | East corner, end wall | East corner, east wall | Metal wall's foot | Mean \|error\| |
+|---|---|---|---|---|---|
+| ReSTIR GI: the radius | −1.24, −1.25 | −0.06, −0.09 | −0.43, −0.42 | −0.08, −0.10 | 0.388 |
+| ReSTIR GI: 2 pixels | −0.27, −0.23 | +0.62, +0.60 | +0.21, +0.24 | +0.39, +0.38 | 0.386 |
+| ReSTIR GI: none | −0.27, −0.24 | +0.62, +0.61 | +0.21, +0.24 | +0.39, +0.39 | 0.387 |
+| Split cascades: the radius | −0.94, −0.95 | +0.35, −0.08 | −0.53, −0.42 | −0.43, −0.53 | 0.467 |
+| Split cascades: the cell | −0.44, −0.27 | +0.69, +0.41 | −0.17, +0.06 | +0.01, −0.06 | 0.286 |
+| Split cascades: 2 pixels | −0.07, −0.00 | +0.99, +0.63 | +0.20, +0.32 | +0.08, −0.01 | 0.370 |
+| Split cascades: none | −0.07, +0.00 | +0.99, +0.63 | +0.20, +0.32 | +0.06, −0.03 | 0.368 |
+
+The mean is over every contact, both presets and both runs. Each band of rows of the east corner counts as a contact of its own.
+
+- **The rule** was set before the runs. Each technique takes the reach with the smallest mean |error|. It keeps the radius when the radius is within 0.05 stops of the smallest.
+- **The split cascades take the cell.** Its mean is 0.286, against 0.467 for the radius and 0.370 for 2 pixels. The cell is the best in both scenes, at both presets and in both runs. The cascades' light is a cell's, so their light has no contacts finer than a cell. The occlusion within the cell puts those contacts back.
+- **ReSTIR GI keeps the radius.** Its mean is 0.388, against 0.386 for 2 pixels: a tie. The two reaches fail at different contacts:
+  - With the radius, the west corner is 1.24 stops too dark and the east wall's side 0.43 too dark. Both errors come from the occlusion: without it, they are −0.25 and +0.22.
+  - With 2 pixels, the east corner's end wall is 0.61 stops too bright and the metal wall's foot 0.39 too bright. Both errors are the global illumination's own: they are the same with no occlusion.
+  - In absolute stops, the radius is nearer to Cycles at the room's contacts, because the room's indirect light is too bright: −0.37, +0.65 and +0.73, against +0.66, +1.39 and +1.40 for 2 pixels. 2 pixels is nearer at the foot: +0.14, against −0.34.
+- **The copper floor** in front of the foot has no diffuse light, so the reach does not apply to it. ReSTIR GI's error there is +0.48 to +0.51 with every reach. The split cascades' error moves with the wall's reach, from −0.53 with the radius to −0.32 with the cell. This is likely because their rays take the wall's light from the screen, where the occlusion darkened it (see [The screen's light on glossy hits](global-illumination.md#the-screens-light-on-glossy-hits)).
+
+ReSTIR GI's contacts in the room are within 0.1 stops of Cycles' contrast only on the east corner's end wall, at −0.06 and −0.09. Elsewhere:
+
+- **The west corner** is as bright as the open wall in Cycles. The occlusion counts the west wall as an occluder, so it darkens the corner by about a stop within 1 m. ReSTIR GI's rays find the light from that wall: without the occlusion, the corner is 0.25 stops too dark, and only within 15 cm of the wall. The split cascades are within 0.07 there, so the 0.25 stops are ReSTIR GI's own. Their likely cause is the spatial pass's plain weights, which make the light a little dark at the edges of surfaces (see [ReSTIR GI](global-illumination.md#restir-gi)).
+- **The east wall's side of the east corner** is 0.43 stops too dark with the occlusion, and 0.22 too bright without it.
+- **The east corner's end wall** is within 0.1 because the occlusion makes up for an error of the global illumination. Without the occlusion, the corner is 0.61 stops too bright with ReSTIR GI, and 0.63 to 0.99 with the split cascades. In the top rows, Cycles' end wall darkens by 1.5 stops toward the corner, and ReSTIR GI's by 0.8 stops without the occlusion. The east wall beside the corner is 1.2 stops brighter than in Cycles there, which is more than the room's 0.6 to 0.95. Its light likely fills the corner.

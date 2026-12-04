@@ -86,7 +86,7 @@ A terrain's material can blend layers by the weights of a `data` texture, an RGB
 
 ## Limits
 
-- A surface is not in the ray tracing acceleration structure, so a traced shadow mask does not see it as a caster; it receives traced shadows, since the mask is from the depth buffer, and it casts and receives mapped shadows.
+- A surface is not in the ray tracing acceleration structure, so a traced shadow mask does not see it as a caster; it receives traced shadows, since the mask is from the depth buffer, and it casts and receives mapped shadows. The global illumination's rays pass through it; the prepass marks its patches, so the [ambient occlusion](ambient-occlusion.md#what-the-rays-trace) counts it as an occluder within its radius.
 - Its collision is a height field of its `height_map`, at most 4097 samples a side, and holes in it are a cell smaller than the drawn ones. A material that displaces by anything but that map collides where the map says, not where it draws, and navmeshes leave a height field out.
 - It draws on the vertex-pulling path only: no mesh shaders, no vertex reuse, and no per-triangle culling of holes, which cost their vertex work.
 - Hole edges are the finest cells' edges.

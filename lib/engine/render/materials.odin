@@ -138,10 +138,12 @@ material_pipeline_destroy :: proc(p: ^Material_Pipeline, platform: ^core.Platfor
 }
 
 // The prepass's targets: the surface's normal in the world, folded into the octahedron, the velocity in UV, and the
-// shading model's roughness, 1 for a model without one.
+// shading model's roughness, 1 for a model without one, in r. The roughness target's g is 1 where the surface is not in
+// the ray scene: an instance set's, a patch surface's or a particle's, which the ambient occlusion counts for the
+// global illumination's rays (see Ao_Reach).
 NORMAL_FORMAT :: gpu.Format.RG16_Float
 VELOCITY_FORMAT :: gpu.Format.RG16_Float
-ROUGHNESS_FORMAT :: gpu.Format.R8_Unorm
+ROUGHNESS_FORMAT :: gpu.Format.RG8_Unorm
 PREPASS_COLORS :: []gpu.Color_Target {
 	{format = NORMAL_FORMAT},
 	{format = VELOCITY_FORMAT},
