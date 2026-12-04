@@ -2,7 +2,9 @@
 // around the normal, after Crytek's (Mittring 2007) as normal-oriented versions build it, from gtao_depth.hlsl's depth
 // levels and the prepass's normals. Each pixel places a few points in the hemisphere over its surface, cosine-weighted,
 // and a point that the depth buffer has a surface in front of is occluded, faded by that surface's distance from the
-// pixel. The cheapest of the three, and the coarsest: it counts occluded points, not how far the horizon rises.
+// pixel. The cheapest of the three, and the coarsest: it counts occluded points, not how far the horizon rises. Where
+// the reach is not the radius, it sums two occlusions from the same points: every occluder's, for the specular light,
+// and the diffuse light's, whose occluders count by ao_diffuse_falloff.
 #include "ao_common.hlsli"
 
 // A point is occluded by a surface at least this share of its depth in front of it, so a surface does not occlude
@@ -11,19 +13,16 @@ static const float DEPTH_BIAS = 0.003;
 // The golden angle, which spreads the points around the normal.
 static const float GOLDEN_ANGLE = 2.3999632;
 
-[numthreads(8, 8, 1)]
-void cs_main(uint3 id : SV_DispatchThreadID) {
-	Ao_Pixel p;
-	if (!ao_begin(id, p)) {
-		return;
-	}
+// search is a pixel's visibility, the diffuse light's in x and the specular light's in y. With apart, it sums the
+// diffuse light's occlusion apart; without it, the two are the same, and it sums one.
+float2 search(Ao_Pixel p, bool apart) {
 	// A basis around the normal.
 	float3 helper = abs(p.normal.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0);
 	float3 tangent = normalize(cross(helper, p.normal));
 	float3 bitangent = cross(p.normal, tangent);
 
 	uint samples = constants.samples;
-	// x for the specular light and y for the diffuse.
+	// x for the diffuse light and y for the specular.
 	float2 occlusion = 0;
 	[loop] for (uint i = 0; i < samples; i++) {
 		// A cosine-weighted point of a Fibonacci spiral over the hemisphere, turned by the noise, so the points count
@@ -47,9 +46,29 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		}
 		if (surface.position.z < target.z * (1 - DEPTH_BIAS)) {
 			float distance = length(surface.position - p.position);
-			occlusion += float2(ao_falloff(p, distance), ao_diffuse_falloff(p, surface, distance));
+			occlusion.y += ao_falloff(p, distance);
+			if (apart) {
+				occlusion.x += ao_diffuse_falloff(p, surface, distance);
+			}
 		}
 	}
-	float2 visibility = 1 - occlusion / samples;
-	ao_end(p, visibility.y, visibility.x);
+	if (!apart) {
+		occlusion.x = occlusion.y;
+	}
+	return 1 - occlusion / samples;
+}
+
+[numthreads(8, 8, 1)]
+void cs_main(uint3 id : SV_DispatchThreadID) {
+	Ao_Pixel p;
+	if (!ao_begin(id, p)) {
+		return;
+	}
+	float2 visibility;
+	[branch] if (p.full_reach) {
+		visibility = search(p, false);
+	} else {
+		visibility = search(p, true);
+	}
+	ao_end(p, visibility.x, visibility.y);
 }

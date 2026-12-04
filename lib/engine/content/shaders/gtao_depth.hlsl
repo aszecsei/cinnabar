@@ -83,39 +83,40 @@ Level_Texel filter(float4 z, float4 untraced) {
 	return t;
 }
 
-// store writes a texel of a level, and of its untraced level when the view has them.
-void store(uint index, uint untraced_index, uint level, uint2 texel, Level_Texel t) {
+// store writes a texel of a level, and with marked, of its untraced level.
+void store(uint index, uint untraced_index, uint level, uint2 texel, Level_Texel t, bool marked) {
 	uint2 size = (constants.size + (1u << level) - 1) >> level;
 	if (all(texel < size)) {
 		cn_rw_texture(index)[texel] = t.z;
-		if (constants.marks != 0) {
+		if (marked) {
 			cn_rw_texture(untraced_index)[texel] = t.untraced;
 		}
 	}
 }
 
-// Each group covers 16x16 pixels and each thread a 2x2 quad: the thread writes level 0's four texels and level 1's
-// one, and every second thread, then every fourth and every eighth, combines four of the level above from the group's
-// scratch.
-[numthreads(8, 8, 1)]
-void cs_main(uint3 id : SV_DispatchThreadID, uint3 group_thread : SV_GroupThreadID) {
+// build_levels writes a group's texels of each level, and with marked, of each untraced level. Each group covers 16x16
+// pixels and each thread a 2x2 quad: the thread writes level 0's four texels and level 1's one, and every second
+// thread, then every fourth and every eighth, combines four of the level above from the group's scratch.
+void build_levels(uint3 id, uint3 group_thread, bool marked) {
 	int2 base = int2(id.xy) * 2;
 	int2 corners[4] = {base, base + int2(1, 0), base + int2(0, 1), base + int2(1, 1)};
 	float4 z;
 	float4 untraced = 0;
 	[unroll] for (uint k = 0; k < 4; k++) {
 		z[k] = view_depth(corners[k]);
-		if (constants.marks != 0) {
+		if (marked) {
 			untraced[k] = untraced_at(corners[k]);
 		}
 		Level_Texel t = {z[k], untraced[k]};
-		store(constants.levels.x, constants.untraced.x, 0, uint2(corners[k]), t);
+		store(constants.levels.x, constants.untraced.x, 0, uint2(corners[k]), t, marked);
 	}
 
 	Level_Texel level1 = filter(z, untraced);
-	store(constants.levels.y, constants.untraced.y, 1, id.xy, level1);
+	store(constants.levels.y, constants.untraced.y, 1, id.xy, level1, marked);
 	level_scratch[group_thread.x][group_thread.y] = level1.z;
-	untraced_scratch[group_thread.x][group_thread.y] = level1.untraced;
+	if (marked) {
+		untraced_scratch[group_thread.x][group_thread.y] = level1.untraced;
+	}
 	GroupMemoryBarrierWithGroupSync();
 
 	uint4 indices = uint4(constants.levels.zw, constants.level4, 0);
@@ -128,15 +129,30 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group_thread : SV_GroupThread
 		if (active) {
 			uint2 t = group_thread.xy;
 			float4 above = float4(level_scratch[t.x][t.y], level_scratch[t.x + stride][t.y], level_scratch[t.x][t.y + stride], level_scratch[t.x + stride][t.y + stride]);
-			float4 above_untraced = float4(untraced_scratch[t.x][t.y], untraced_scratch[t.x + stride][t.y], untraced_scratch[t.x][t.y + stride], untraced_scratch[t.x + stride][t.y + stride]);
+			float4 above_untraced = 0;
+			if (marked) {
+				above_untraced = float4(untraced_scratch[t.x][t.y], untraced_scratch[t.x + stride][t.y], untraced_scratch[t.x][t.y + stride], untraced_scratch[t.x + stride][t.y + stride]);
+			}
 			result = filter(above, above_untraced);
-			store(indices[level - 2], untraced_indices[level - 2], level, id.xy / (stride * 2), result);
+			store(indices[level - 2], untraced_indices[level - 2], level, id.xy / (stride * 2), result, marked);
 		}
 		GroupMemoryBarrierWithGroupSync();
 		if (active) {
 			level_scratch[group_thread.x][group_thread.y] = result.z;
-			untraced_scratch[group_thread.x][group_thread.y] = result.untraced;
+			if (marked) {
+				untraced_scratch[group_thread.x][group_thread.y] = result.untraced;
+			}
 		}
 		GroupMemoryBarrierWithGroupSync();
+	}
+}
+
+[numthreads(8, 8, 1)]
+void cs_main(uint3 id : SV_DispatchThreadID, uint3 group_thread : SV_GroupThreadID) {
+	// The marks are the same for the whole dispatch, so every thread takes the same path to the barriers.
+	[branch] if (constants.marks != 0) {
+		build_levels(id, group_thread, true);
+	} else {
+		build_levels(id, group_thread, false);
 	}
 }

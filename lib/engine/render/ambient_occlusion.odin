@@ -497,7 +497,8 @@ run_ao_depth :: proc(ctx: ^Pass_Context) {
 			constants.level4 = index
 		}
 	}
-	if af.marks != 0 {
+	// A reach of the radius reads no untraced level, so a frame whose reach is the radius does not write them.
+	if af.marks != 0 && af.constants.reach.meters < af.constants.radius {
 		constants.marks = gpu.read_index(gpu_texture(g, af.marks)) + 1
 		for level, i in af.untraced {
 			index := gpu.write_index(gpu_texture(g, level))
