@@ -1,6 +1,6 @@
 fume 1
-# The campfire's frames, glowing as a blackbody at their temperature grid's values in place of a curve (see
-# docs/content/kinds/fumes.md#a-blackbody).
+# The campfire's frames, glowing as a blackbody at their temperature grid's values in place of a curve, within their
+# flame grid (see docs/content/kinds/fumes.md#a-blackbody).
 frames = campfire/campfire_####.vdb 1 60
 grid = density
 up = z
@@ -9,3 +9,5 @@ end = loop
 # 1,900 K there and 750 K at the flame's edges. The intensity brings the core to about the curve's light in campfire.fume.
 emission_grid = temperature
 emission = blackbody 700 50
+# Only the flame glows: the smoke above it is still warm, and stays smoke.
+emission_mask = flame
