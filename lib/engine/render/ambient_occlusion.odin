@@ -95,7 +95,7 @@ Ao_Reach :: struct {
 // surface, but their light is a cell's, and the cells grow with the distance as their levels do, so the occluders
 // count within the pixel's cell. Every other technique counts every occluder to the radius, and so does a frame
 // without global illumination. ReSTIR GI's rays trace each pixel's contacts from RESTIR_BIAS pixels off. Against
-// Cycles, a reach of those pixels was no nearer than the radius, so ReSTIR GI keeps the radius (see
+// Cycles, a reach of those pixels is no nearer than the radius, so ReSTIR GI keeps the radius (see
 // docs/rendering/reference-scenes.md#the-contacts).
 ao_reach :: proc(technique: Gi_Technique, level: Quality_Level, radius: f32) -> Ao_Reach {
 	#partial switch technique {

@@ -158,7 +158,7 @@ The same screenshots against the first reference, rendered with Filter Glossy on
   - 2 pixels, where the rays start;
   - none: the diffuse light without ambient occlusion.
 
-  Each reach gave the same errors in both runs, within 0.03 stops. With the radius, the errors are within 0.03 of those of the build before the change.
+  Each reach gave the same errors in both runs, within 0.03 stops. In the room, with the radius, the errors are within 0.03 of those of the build before the change.
 
 The error in stops, at High and then at Ultra. Each east corner's two bands of rows are averaged here; they differ by 0.07 at most.
 
