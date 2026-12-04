@@ -2,6 +2,7 @@ package cook
 
 import "core:fmt"
 import "core:hash"
+import "core:math"
 import "core:mem"
 import "core:os"
 import "core:slice"
@@ -380,6 +381,20 @@ mips = 1
 	)
 	testing.expectf(t, len(dark_problems) == 0, "problems: %v", dark_problems)
 	testing.expect_value(t, dark.emission.(Fume_Blackbody) or_else {}, Fume_Blackbody{1000, 0})
+	// A mask keeps the glow to where another grid is above a threshold, 0 unless the text gives one.
+	masked, masked_problems := fume_parse(
+		"fume 1\nframes = fire.vdb\nemission_grid = temperature\nemission = blackbody 0.3\nemission_mask = flames\n",
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(masked_problems) == 0, "problems: %v", masked_problems)
+	testing.expect_value(t, masked.emission_mask, "flames")
+	testing.expect_value(t, masked.emission_mask_threshold, 0)
+	testing.expect_value(t, masked.emission_mask_line, 5)
+	edged, _ := fume_parse(
+		"fume 1\nframes = fire.vdb\nemission_grid = temperature\nemission = blackbody 0.3\nemission_mask = flames 0.05\n",
+		context.temp_allocator,
+	)
+	testing.expect_value(t, edged.emission_mask_threshold, 0.05)
 	// A puff has no second grid, so each is a warning on it.
 	puff_fire, warnings := fume_parse(
 		"fume 1\nsource = puff 1 1\nemission = 0:1,1,1\n",
@@ -391,6 +406,15 @@ mips = 1
 		fmt.tprint(warnings),
 	)
 	testing.expect(t, !fume_emits(puff_fire))
+	_, mask_warnings := fume_parse(
+		"fume 1\nsource = puff 1 1\nemission_mask = flames\n",
+		context.temp_allocator,
+	)
+	testing.expect(
+		t,
+		len(mask_warnings) == 1 && mask_warnings[0].warning && mask_warnings[0].line == 3,
+		fmt.tprint(mask_warnings),
+	)
 }
 
 @(test)
@@ -574,6 +598,18 @@ the_emission_curve_bakes_over_its_grids_values :: proc(t: ^testing.T) {
 
 // A blackbody bakes Blender's Principled Volume's light at each sample's temperature, the value times its kelvins: 0 at
 // 0 K, and a luminance of its intensity times BLACKBODY_SIGMA × T⁴ where no channel is clamped.
+// A mask takes the glow out where it is not above its threshold, or is not a number, and leaves it elsewhere.
+@(test)
+a_mask_keeps_the_glow_where_it_is_above_its_threshold :: proc(t: ^testing.T) {
+	mask := []f32{0, 0.05, 0.1, 0.5, -1, math.nan_f32(), math.inf_f32(1)}
+	emission := []f32{1, 2, 3, 4, 5, 6, 7}
+	fume_mask_emission(emission, mask, 0.05)
+	testing.expect(t, slice.equal(emission, []f32{0, 0, 3, 4, 0, 0, 7}), fmt.tprint(emission))
+	at_zero := []f32{1, 2, 3, 4, 5, 6, 7}
+	fume_mask_emission(at_zero, mask, 0)
+	testing.expect(t, slice.equal(at_zero, []f32{0, 2, 3, 4, 0, 0, 7}), fmt.tprint(at_zero))
+}
+
 @(test)
 a_blackbody_bakes_by_the_fourth_power_of_its_temperature :: proc(t: ^testing.T) {
 	// 100 K a sample, to 6,300 K.
@@ -685,6 +721,28 @@ fume_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 		{FRAMES + "emission_grid = temperature\nemission = blackbody 1 -2\n", 4},
 		{FRAMES + "emission_grid = temperature\nemission = blackbody 1 nan\n", 4},
 		{FRAMES + "emission_grid = temperature\nemission = blackbody 1 2 3\n", 4},
+		{FRAMES + "emission_mask = flames\n", 3},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody 1\nemission_mask =\n", 5},
+		{
+			FRAMES +
+			"emission_grid = temperature\nemission = blackbody 1\nemission_mask = flames 1 2\n",
+			5,
+		},
+		{
+			FRAMES +
+			"emission_grid = temperature\nemission = blackbody 1\nemission_mask = flames -1\n",
+			5,
+		},
+		{
+			FRAMES +
+			"emission_grid = temperature\nemission = blackbody 1\nemission_mask = flames nan\n",
+			5,
+		},
+		{
+			FRAMES +
+			"emission_grid = temperature\nemission = blackbody 1\nemission_mask = flames hot\n",
+			5,
+		},
 	}
 	for c in cases {
 		_, problems := fume_parse(c.text, context.temp_allocator)

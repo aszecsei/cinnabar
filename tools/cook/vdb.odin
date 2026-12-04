@@ -19,6 +19,7 @@ Vdb_Missing :: enum {
 	None,
 	Grid,
 	Emission_Grid,
+	Emission_Mask,
 }
 
 // Vdb_Problem is what went wrong with a frame's file, and which grid the file lacks, if that is it.
@@ -215,7 +216,8 @@ when OPENVDB_VERSION != "" {
 
 	// vdb_frame_grid is a frame's grid in the fume's space at a voxel in meters: the file's own samples when its map lies
 	// on the lattice at that voxel (Vdb_Native), and OpenVDB's resample otherwise, as for the half-resolution copy. With
-	// an emission grid, its samples are over the same box of the same lattice (vdb_emission_samples).
+	// an emission grid, its samples are over the same box of the same lattice (vdb_emission_samples), and with a mask,
+	// they are 0 where the mask's are not above its threshold (fume_mask_emission).
 	vdb_frame_grid :: proc(
 		path: string,
 		text: Fume_Text,
@@ -278,6 +280,7 @@ when OPENVDB_VERSION != "" {
 				vdb,
 				path,
 				text.emission_grid,
+				.Emission_Grid,
 				grid,
 				low,
 				high,
@@ -285,26 +288,43 @@ when OPENVDB_VERSION != "" {
 			if emission_problem != nil {
 				return {voxel = voxel}, emission_problem
 			}
+			if text.emission_mask != "" {
+				mask, mask_problem := vdb_emission_samples(
+					vdb,
+					path,
+					text.emission_mask,
+					.Emission_Mask,
+					grid,
+					low,
+					high,
+				)
+				if mask_problem != nil {
+					return {voxel = voxel}, mask_problem
+				}
+				fume_mask_emission(emission, mask, text.emission_mask_threshold)
+			}
 			g.emission =
 				vdb_to_fume(emission, low + native.offset, size, voxel, text.up, allocator).samples
 		}
 		return g, nil
 	}
 
-	// vdb_emission_samples reads the file's emission grid over the box from low to high of the density grid's index
-	// space, x fastest: as it is where the two grids have the same map, and resampled onto the density's map otherwise
-	// (cn_vdb_resample_like), so each sample is at the density's lattice point.
+	// vdb_emission_samples reads one of the file's grids for the emission, its own or its mask, over the box from low
+	// to high of the density grid's index space, x fastest: as it is where the two grids have the same map, and
+	// resampled onto the density's map otherwise (cn_vdb_resample_like), so each sample is at the density's lattice
+	// point. A file without the grid is a problem that names it as missing.
 	@(private = "file")
 	vdb_emission_samples :: proc(
 		vdb: ^Cn_Vdb,
 		path, name: string,
+		missing: Vdb_Missing,
 		density: ^Cn_Vdb_Grid,
 		low, high: [3]i32,
 	) -> (
 		samples: []f32,
 		problem: Maybe(Vdb_Problem),
 	) {
-		grid := vdb_take(vdb, path, name, .Emission_Grid) or_return
+		grid := vdb_take(vdb, path, name, missing) or_return
 		dt, et: Cn_Vdb_Transform
 		cn_vdb_transform(density, &dt)
 		cn_vdb_transform(grid, &et)

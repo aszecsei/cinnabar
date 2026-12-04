@@ -35,9 +35,11 @@ up = y
 # A fire's glow: its second grid, such as flames, and the light at its values, as <value>:<r>,<g>,<b> ...
 # emission_grid = flames
 # emission = 0:0,0,0 0.2:2,0.5,0.1 1:20,8,2
-# Or a blackbody at a temperature grid's values: kelvins for each unit of the grid, and an intensity.
+# Or a blackbody at a temperature grid's values: kelvins for each unit of the grid, and an intensity. The mask keeps the
+# glow to the fire, where flames is above 0, so smoke that is still warm stays smoke.
 # emission_grid = temperature
 # emission = blackbody 0.3 50
+# emission_mask = flames
 `
 
 // A puff's voxel, when its fume sets none, is its radius over this.
@@ -99,31 +101,36 @@ Fume_Emission :: union {
 
 // Fume_Text is a fume's text, parsed.
 Fume_Text :: struct {
-	source:             Fume_Source,
+	source:                  Fume_Source,
 	// The line that gave the source, which a problem with it names.
-	source_line:        int,
+	source_line:             int,
 	// The name of the float grid that the frames' files hold, and the line that set it, or 0.
-	grid:               string,
-	grid_line:          int,
-	rate:               f32,
-	end:                format.Fume_End,
+	grid:                    string,
+	grid_line:               int,
+	rate:                    f32,
+	end:                     format.Fume_End,
 	// Meters for each unit of the files, and their up axis.
-	scale:              f32,
-	up:                 Fume_Up,
+	scale:                   f32,
+	up:                      Fume_Up,
 	// The voxel in meters, or 0 for the source's own.
-	voxel:              f32,
+	voxel:                   f32,
 	// The share of the sequence's largest density below which a sample is empty.
-	threshold:          f32,
-	mips:               int,
-	extinction:         f32,
-	albedo:             [3]f32,
-	anisotropy:         f32,
+	threshold:               f32,
+	mips:                    int,
+	extinction:              f32,
+	albedo:                  [3]f32,
+	anisotropy:              f32,
 	// The name of the frames' grid that the emission reads, the light at its values, and the lines that set each, or
 	// "", nil and 0. A fume with frames has both or neither.
-	emission_grid:      string,
-	emission_grid_line: int,
-	emission:           Fume_Emission,
-	emission_line:      int,
+	emission_grid:           string,
+	emission_grid_line:      int,
+	emission:                Fume_Emission,
+	emission_line:           int,
+	// The name of the frames' grid that masks the emission, the value that a sample's mask is above where it glows,
+	// and the line that sets them, or "", 0 and 0 for no mask.
+	emission_mask:           string,
+	emission_mask_threshold: f32,
+	emission_mask_line:      int,
 }
 
 // What a fume's emission curve spans: its grid's values, which are 0 or more.
@@ -420,6 +427,10 @@ fume_problem_line :: proc(text: Fume_Text, p: Vdb_Problem) -> int {
 		if text.emission_grid_line > 0 {
 			return text.emission_grid_line
 		}
+	case .Emission_Mask:
+		if text.emission_mask_line > 0 {
+			return text.emission_mask_line
+		}
 	case .None:
 	}
 	return text.source_line
@@ -531,6 +542,17 @@ fume_encode_job :: proc(data: rawptr, index: int) {
 		seed,
 		runtime.heap_allocator(),
 	)
+}
+
+// fume_mask_emission takes the light out of each emission sample whose mask is not above the threshold, or is not a
+// number: smoke that is still warm, outside a fire's flames, glows no more. The two are samples of one box.
+fume_mask_emission :: proc(emission, mask: []f32, threshold: f32) {
+	assert(len(emission) == len(mask))
+	for &e, i in emission {
+		if !(mask[i] > threshold) {
+			e = 0
+		}
+	}
 }
 
 // fume_frame_count is how many frames a fume's source has.
@@ -730,6 +752,9 @@ fume_parse :: proc(
 		if key == "grid" {
 			fume.grid_line = line
 		}
+		if key == "emission_mask" {
+			fume.emission_mask_line = line
+		}
 		if key == "frames" || key == "source" {
 			other := key == "frames" ? "source" : "frames"
 			if earlier, both := given[other]; both {
@@ -765,8 +790,15 @@ fume_parse :: proc(
 			)
 		}
 	}
+	if !is_puff && fume.emission_mask_line > 0 && fume.emission_grid_line == 0 {
+		problem(
+			&found,
+			fume.emission_mask_line,
+			"emission_mask needs emission_grid and emission, the glow that it masks",
+		)
+	}
 	if is_puff {
-		for key in ([]string{"grid", "scale", "up", "emission_grid", "emission"}) {
+		for key in ([]string{"grid", "scale", "up", "emission_grid", "emission", "emission_mask"}) {
 			if line, set := given[key]; set {
 				append(
 					&found,
@@ -951,6 +983,20 @@ fume_setting :: proc(fume: ^Fume_Text, key: string, values: []string) -> string 
 			}
 		}
 		fume.emission = keys[:]
+	case "emission_mask":
+		if len(values) != 1 && len(values) != 2 {
+			return "emission_mask is `<grid> [<threshold>]`: the medium glows above the threshold"
+		}
+		threshold: f32
+		if len(values) == 2 {
+			n, ok := fume_number(values[1:])
+			if !ok || n < 0 {
+				return "emission_mask: the threshold is 0 or more"
+			}
+			threshold = n
+		}
+		fume.emission_mask = values[0]
+		fume.emission_mask_threshold = threshold
 	case:
 		return fmt.tprintf("unknown setting %q", key)
 	}
