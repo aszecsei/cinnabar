@@ -3,7 +3,7 @@
 // channel and over a grid of regions, in stops of the capture against the reference, to a thousandth of a stop.
 //
 //   refdiff <reference.png> <capture.png>... [--reference-exposure <x>] [--capture-exposure <x>] [--out <prefix>]
-//           [--probe <x>,<y>]...
+//           [--probe <x>,<y>]... [--region <x0>,<y0>,<x1>,<y1>]...
 //
 // With several captures, it compares their mean. The reference is an 8- or 16-bit PNG of Blender's Standard view:
 // sRGB-encoded scene-linear light times its exposure (2 by default, one stop). A capture is an 8-bit PNG of the engine's
@@ -11,7 +11,9 @@
 // undoes it, over its exposure (2 by default).
 // --out writes <prefix>.ratio.png, each pixel's stops as heat from blue (darker than the reference) through black to
 // red (brighter), full at REPORT_STOPS, and <prefix>.side.png, the reference and the capture side by side at one
-// exposure and one curve. --probe prints a pixel's radiance in both.
+// exposure and one curve. --probe prints a pixel's radiance in both. --region prints the mean luma of a rectangle of
+// pixels, from x0 and y0 up to but not including x1 and y1, in both, and its stops: a band too thin for the grid, such
+// as where two surfaces meet.
 package refdiff
 
 import "core:fmt"
@@ -122,6 +124,41 @@ compare :: proc(reference, capture: Linear, allocator := context.allocator) -> (
 		}
 	}
 	return
+}
+
+// Rect is a rectangle of pixels, from min up to but not including max.
+Rect :: struct {
+	min, max: [2]int,
+}
+
+// region_mean is a rectangle's mean radiance in an image, or false if it is empty or not inside the image.
+region_mean :: proc(img: Linear, rect: Rect) -> (mean: [3]f32, ok: bool) {
+	if rect.min.x < 0 ||
+	   rect.min.y < 0 ||
+	   rect.max.x > img.size.x ||
+	   rect.max.y > img.size.y ||
+	   rect.min.x >= rect.max.x ||
+	   rect.min.y >= rect.max.y {
+		return
+	}
+	for y in rect.min.y ..< rect.max.y {
+		for x in rect.min.x ..< rect.max.x {
+			mean += img.pixels[y * img.size.x + x]
+		}
+	}
+	return mean / f32((rect.max.x - rect.min.x) * (rect.max.y - rect.min.y)), true
+}
+
+// parse_ints is a flag's value of count integers separated by commas.
+parse_ints :: proc(value: string, $count: int) -> (v: [count]int, ok: bool) {
+	parts := strings.split(value, ",", context.temp_allocator)
+	if len(parts) != count {
+		return
+	}
+	for part, i in parts {
+		v[i] = strconv.parse_int(part) or_return
+	}
+	return v, true
 }
 
 // Quantiles are of the pixels' absolute stops.
@@ -279,7 +316,7 @@ print_report :: proc(r: Report) {
 
 usage :: proc() {
 	fmt.eprintln(
-		"usage: refdiff <reference.png> <capture.png>... [--reference-exposure <x>] [--capture-exposure <x>] [--out <prefix>] [--probe <x>,<y>]...",
+		"usage: refdiff <reference.png> <capture.png>... [--reference-exposure <x>] [--capture-exposure <x>] [--out <prefix>] [--probe <x>,<y>]... [--region <x0>,<y0>,<x1>,<y1>]...",
 	)
 	os.exit(2)
 }
@@ -287,6 +324,7 @@ usage :: proc() {
 main :: proc() {
 	paths: [dynamic]string
 	probes: [dynamic][2]int
+	regions: [dynamic]Rect
 	out: string
 	reference_exposure, capture_exposure: f32 = 2, 2
 	args := os.args[1:]
@@ -302,13 +340,17 @@ main :: proc() {
 			case "--out":
 				out = value
 			case "--probe":
-				parts := strings.split(value, ",", context.temp_allocator)
-				x, x_ok := strconv.parse_int(parts[0])
-				y, y_ok := strconv.parse_int(parts[len(parts) - 1])
-				if len(parts) != 2 || !x_ok || !y_ok {
+				p, ok := parse_ints(value, 2)
+				if !ok {
 					usage()
 				}
-				append(&probes, [2]int{x, y})
+				append(&probes, [2]int{p[0], p[1]})
+			case "--region":
+				v, ok := parse_ints(value, 4)
+				if !ok {
+					usage()
+				}
+				append(&regions, Rect{{v[0], v[1]}, {v[2], v[3]}})
 			case "--reference-exposure", "--capture-exposure":
 				x, ok := strconv.parse_f32(value)
 				if !ok || x <= 0 {
@@ -380,6 +422,25 @@ main :: proc() {
 			b.r,
 			b.g,
 			b.b,
+		)
+	}
+	for rect in regions {
+		a, a_ok := region_mean(reference, rect)
+		b, _ := region_mean(capture_img, rect)
+		if !a_ok {
+			fmt.eprintfln("refdiff: the region %v is empty or outside the image", rect)
+			os.exit(1)
+		}
+		s, ok := stops(luma(b), luma(a))
+		fmt.printfln(
+			"region %d,%d,%d,%d: reference %.5f, capture %.5f, %s stops",
+			rect.min.x,
+			rect.min.y,
+			rect.max.x,
+			rect.max.y,
+			luma(a),
+			luma(b),
+			ok ? fmt.tprintf("%+.3f", s) : "no",
 		)
 	}
 	if out == "" {
