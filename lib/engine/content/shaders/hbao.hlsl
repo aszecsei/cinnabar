@@ -27,7 +27,7 @@ float2 search(Ao_Pixel p, bool apart) {
 			float distance_pixels = MIN_PIXELS + (step + p.noise.y) * stride;
 			int2 offset = int2(round(direction * distance_pixels));
 			Ao_Step sample;
-			if (!ao_sample(p, p.pixel + offset, level_at(length(float2(offset))), sample)) {
+			if (!ao_sample(p, p.pixel + offset, level_at(length(float2(offset))), apart, sample)) {
 				continue;
 			}
 			float3 delta = sample.position - p.position;

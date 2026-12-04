@@ -57,7 +57,7 @@ float2 search(Ao_Pixel p, bool apart) {
 			int2 offset = int2(round(omega * s));
 			uint level = level_at(length(float2(offset)));
 			Ao_Step sample;
-			if (ao_sample(p, p.pixel + offset, level, sample)) {
+			if (ao_sample(p, p.pixel + offset, level, apart, sample)) {
 				float3 delta = sample.position - p.position;
 				float distance = length(delta);
 				float rise = dot(delta / distance, p.view);
@@ -66,7 +66,7 @@ float2 search(Ao_Pixel p, bool apart) {
 					horizons.z = max(horizons.z, lerp(low0, rise, ao_diffuse_falloff(p, sample, distance)));
 				}
 			}
-			if (ao_sample(p, p.pixel - offset, level, sample)) {
+			if (ao_sample(p, p.pixel - offset, level, apart, sample)) {
 				float3 delta = sample.position - p.position;
 				float distance = length(delta);
 				float rise = dot(delta / distance, p.view);

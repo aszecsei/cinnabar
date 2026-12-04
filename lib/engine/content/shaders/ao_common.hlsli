@@ -62,6 +62,8 @@ static const float MAX_PIXELS = 256;
 // A step this many pixels out reads level log2(pixels) - LEVEL_OFFSET, so each level's texel is a few times smaller
 // than the gap between steps.
 static const float LEVEL_OFFSET = 3.3;
+// The shortest reach, in meters, for the occluders that the ray scene has.
+static const float MIN_REACH = 1e-4;
 
 float3 octahedral(float2 p) {
 	float3 n = float3(p, 1 - abs(p.x) - abs(p.y));
@@ -193,7 +195,8 @@ bool ao_begin(uint3 id, out Ao_Pixel p) {
 	// The view model's light is the light around the camera, which traces no contacts, so every occluder counts.
 	float reach = max(max(constants.reach_meters, constants.reach_growth * z), constants.reach_pixels * view_pixel_meters(projection, z, constants.size.y));
 	p.full_reach = constants.reach_meters >= constants.radius || p.view_model || reach >= p.radius;
-	p.reach = p.full_reach ? p.radius : reach;
+	// A reach of 0 would make falloff divide 0 by 0; MIN_REACH counts no traced occluder either.
+	p.reach = p.full_reach ? p.radius : max(reach, MIN_REACH);
 	p.noise = blue_noise(constants.noise, uint2(p.pixel), constants.noise_slice);
 	return true;
 }
@@ -221,10 +224,11 @@ float ao_diffuse_falloff(Ao_Pixel p, Ao_Step s, float distance) {
 	return lerp(falloff(p.reach, distance), falloff(p.radius, distance), s.untraced);
 }
 
-// ao_sample is the surface at a pixel that a step reads, at a level, in view space, with its untraced share where the
-// diffuse light needs it. It is false off the screen, and from the world onto the view model or back: the view model is
-// not where it seems to be, so it occludes only itself.
-bool ao_sample(Ao_Pixel p, int2 pixel, uint level, out Ao_Step s) {
+// ao_sample is the surface at a pixel that a step reads, at a level, in view space, with apart its untraced share for
+// the diffuse light's occlusion. apart is a literal in each copy of a search, so the copy without it reads no untraced
+// level. It is false off the screen, and from the world onto the view model or back: the view model is not where it
+// seems to be, so it occludes only itself.
+bool ao_sample(Ao_Pixel p, int2 pixel, uint level, bool apart, out Ao_Step s) {
 	s = (Ao_Step)0;
 	if (any(pixel < 0) || any(pixel > int2(constants.size) - 1)) {
 		return false;
@@ -234,7 +238,7 @@ bool ao_sample(Ao_Pixel p, int2 pixel, uint level, out Ao_Step s) {
 		return false;
 	}
 	s.position = view_position(float2(pixel) + 0.5, abs(z), p.view_model);
-	if (!p.full_reach) {
+	if (apart) {
 		s.untraced = cn_texture(NonUniformResourceIndex(untraced_index(level))).Load(int3(pixel >> level, 0)).r;
 	}
 	return true;

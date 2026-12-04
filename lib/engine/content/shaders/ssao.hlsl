@@ -41,7 +41,7 @@ float2 search(Ao_Pixel p, bool apart) {
 		float2 target_pixels = screen_pixels(target, p.view_model);
 		float pixels = length(target_pixels - (float2(p.pixel) + 0.5));
 		Ao_Step surface;
-		if (!ao_sample(p, int2(target_pixels), level_at(max(pixels, 1)), surface)) {
+		if (!ao_sample(p, int2(target_pixels), level_at(max(pixels, 1)), apart, surface)) {
 			continue;
 		}
 		if (surface.position.z < target.z * (1 - DEPTH_BIAS)) {

@@ -150,6 +150,8 @@ Ao_Depth_Constants :: struct {
 	untraced4:       u32,
 	untraced:        [4]u32,
 }
+// Matches Depth_Constants in gtao_depth.hlsl, whose uint4s start on 16 bytes.
+#assert(size_of(Ao_Depth_Constants) == 80 && offset_of(Ao_Depth_Constants, untraced) % 16 == 0)
 
 // Ao_Constants matches Constants in ao_common.hlsli.
 @(private = "file")
@@ -179,7 +181,7 @@ Ao_Constants :: struct {
 	padding1:    u32,
 }
 
-#assert(size_of(Ao_Constants) == 192)
+#assert(size_of(Ao_Constants) == 192 && offset_of(Ao_Constants, untraced) % 16 == 0)
 
 // Ao_Denoise_Push matches Push in gtao_denoise.hlsl.
 @(private = "file")
@@ -309,6 +311,10 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 
 	right, up, forward := view_axes(f.view)
 	radius := settings.radius > 0 ? settings.radius : DEFAULT_AO_RADIUS
+	// Only a reach short of the radius reads the marks, so the frame takes them, and makes the untraced levels, only for
+	// a technique with such a reach. A frame whose technique gives way to another still has them, and set_ao_reach
+	// gives it the radius, so its depth pass writes none.
+	wanted := frame_ao_reach(f, f.gi != nil ? f.gi.settings.technique : .Off, radius)
 	af := new(Ao_Frame, platform.frame_allocator)
 	af^ = {
 		frame         = f,
@@ -318,7 +324,7 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		size          = f.size,
 		depth         = f.depth,
 		normals       = f.normals,
-		marks         = f.roughness,
+		marks         = wanted.meters < radius ? f.roughness : 0,
 		denoise_count = temporal ? AO_DENOISE_PASSES_TEMPORAL : AO_DENOISE_PASSES,
 	}
 	af.depth_constants = {
@@ -361,8 +367,14 @@ set_ao_reach :: proc(f: ^Frame, technique: Gi_Technique) {
 	if f.ao == nil {
 		return
 	}
+	f.ao.constants.reach = frame_ao_reach(f, technique, f.ao.constants.radius)
+}
+
+// frame_ao_reach is a technique's reach at the frame's global illumination level.
+@(private)
+frame_ao_reach :: proc(f: ^Frame, technique: Gi_Technique, radius: f32) -> Ao_Reach {
 	level := f.gi != nil ? f.gi.settings.level : .Low
-	f.ao.constants.reach = ao_reach(technique, level, f.ao.constants.radius)
+	return ao_reach(technique, level, radius)
 }
 
 // ao_face adds a reflection probe capture's face's ambient occlusion, from the camera's (see
