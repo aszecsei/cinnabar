@@ -425,9 +425,9 @@ main :: proc() {
 		)
 	}
 	for rect in regions {
-		a, a_ok := region_mean(reference, rect)
+		a, inside := region_mean(reference, rect)
 		b, _ := region_mean(capture_img, rect)
-		if !a_ok {
+		if !inside {
 			fmt.eprintfln("refdiff: the region %v is empty or outside the image", rect)
 			os.exit(1)
 		}
