@@ -208,8 +208,32 @@ def playground_bushes():
     return "\n".join(lines) + "\n"
 
 
+# playground_grass is a field of grass on the playground hills' low ground, left of the path past the floor's far edge:
+# small bush cards on a jittered grid 0.25 m apart, each 0.25 to 0.4 m high, at the hills' height less 2 cm so no card
+# floats, in the space of the Hills entity. The ray scene has no instance sets, so the ambient occlusion is what darkens
+# the ground under them (see docs/rendering/ambient-occlusion.md#what-the-rays-trace).
+def playground_grass():
+    rng = random.Random(743)
+    lines = ["instances 1",
+             "# Each line is an instance: its position x y z in meters, its rotation as a quaternion x y z w, and its scale x y z,",
+             "# relative to the entity whose Instanced_Mesh_Renderer names the set."]
+    spacing = 0.25
+    for j in range(32):
+        for i in range(40):
+            x = -14 + (i + 0.5 + rng.uniform(-0.4, 0.4)) * spacing
+            z = -30 + (j + 0.5 + rng.uniform(-0.4, 0.4)) * spacing
+            u, v = x / 64 + 0.5, z / 64 + 0.5
+            hills = 0.5 + 0.5 * math.sin(u * 2 * math.pi * 2.5) * math.cos(v * 2 * math.pi * 1.5)
+            y = clamp01(smoothstep(0.0, 0.5, v) * (0.3 + 0.35 * hills)) * 8 - 0.02
+            yaw = rng.uniform(0, 2 * math.pi)
+            scale = rng.uniform(0.25, 0.4)
+            lines.append(f"i {x:.3f} {y:.3f} {z:.3f} 0 {math.sin(yaw / 2):.6f} 0 {math.cos(yaw / 2):.6f} {scale:.3f} {scale:.3f} {scale:.3f}")
+    return "\n".join(lines) + "\n"
+
+
 INSTANCES = {
     "samples/mygame/content/textures/playground_bushes.instances": playground_bushes,
+    "samples/mygame/content/textures/playground_grass.instances": playground_grass,
 }
 
 
