@@ -373,6 +373,13 @@ mips = 1
 		context.temp_allocator,
 	)
 	testing.expect_value(t, bright.emission.(Fume_Blackbody) or_else {}, Fume_Blackbody{1000, 2.5})
+	// An intensity of 0 is allowed, and gives no light.
+	dark, dark_problems := fume_parse(
+		"fume 1\nframes = fire.vdb\nemission_grid = temperature\nemission = blackbody 1000 0\n",
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(dark_problems) == 0, "problems: %v", dark_problems)
+	testing.expect_value(t, dark.emission.(Fume_Blackbody) or_else {}, Fume_Blackbody{1000, 0})
 	// A puff has no second grid, so each is a warning on it.
 	puff_fire, warnings := fume_parse(
 		"fume 1\nsource = puff 1 1\nemission = 0:1,1,1\n",
@@ -608,11 +615,16 @@ a_blackbody_bakes_by_the_fourth_power_of_its_temperature :: proc(t: ^testing.T) 
 		}
 	}
 	testing.expect(t, row[40].r > row[20].r && row[20].r > row[10].r)
-	// A sequence without emission bakes none.
+	// A sequence without emission bakes none, and nor does an intensity of 0.
 	testing.expect_value(
 		t,
 		fume_bake_emission(Fume_Blackbody{2, 1}, 0)[format.FUME_EMISSION_SAMPLES - 1],
 		[4]f32{},
+	)
+	testing.expect_value(
+		t,
+		fume_bake_emission(Fume_Blackbody{2, 0}, 3150),
+		format.Fume_Emission_Row{},
 	)
 	// A light too large for an f32 is not finite.
 	testing.expect(t, !fume_row_finite(fume_bake_emission(Fume_Blackbody{1e30, 1}, 1)))

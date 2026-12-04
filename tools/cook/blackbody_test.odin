@@ -48,10 +48,25 @@ the_blackbody_color_is_plancks :: proc(t: ^testing.T) {
 	held := blackbody_color(BLACKBODY_HELD_KELVIN)
 	testing.expect_value(t, blackbody_color(300), held)
 	testing.expect_value(t, blackbody_color(0), held)
-	// A very hot body's color is finite: e^x - 1 keeps its digits.
-	testing.expect(t, !math.is_nan(blackbody_color(1e12).b) && blackbody_color(1e12).b > 1)
-	// 0 K, below and not a number give no light.
+	testing.expect_value(t, blackbody_color(math.nan_f64()), held)
+	// A very hot body's color is finite: e^x - 1 keeps its digits. An infinite temperature's is the limit of a hot one's.
+	hot := blackbody_color(1e12)
+	testing.expect(t, !math.is_nan(hot.b) && hot.b > 1)
+	infinite := blackbody_color(math.inf_f64(1))
+	for c, i in infinite {
+		testing.expectf(
+			t,
+			abs(c - hot[i]) < 1e-6,
+			"an infinite temperature: %v against %v",
+			infinite,
+			hot,
+		)
+	}
+	// 0 K, below and not a number give no light, and so does an intensity of 0, even at an infinite temperature.
 	testing.expect_value(t, blackbody_light(0, 1), [3]f64{})
 	testing.expect_value(t, blackbody_light(-5, 1), [3]f64{})
 	testing.expect_value(t, blackbody_light(math.nan_f64(), 1), [3]f64{})
+	testing.expect_value(t, blackbody_light(1000, 0), [3]f64{})
+	testing.expect_value(t, blackbody_light(math.inf_f64(1), 0), [3]f64{})
+	testing.expect_value(t, blackbody_light(1000, math.nan_f64()), [3]f64{})
 }

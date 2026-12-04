@@ -27,10 +27,10 @@ XYZ_TO_REC709 := matrix[3, 3]f64{
 }
 
 // blackbody_light is the light of a blackbody at a temperature in kelvins, for each unit of a fume's opacity: intensity ×
-// BLACKBODY_SIGMA × T⁴ × its color, as Blender's Principled Volume gives it at a Blackbody Intensity of 1. A temperature of
-// 0 or less, or one that is not a number, gives none.
+// BLACKBODY_SIGMA × T⁴ × its color, as Blender's Principled Volume gives it at a Blackbody Intensity of 1. A temperature or
+// an intensity of 0 or less, or one that is not a number, gives none, with no sum of the color.
 blackbody_light :: proc(kelvin, intensity: f64) -> [3]f64 {
-	if !(kelvin > 0) {
+	if !(kelvin > 0) || !(intensity > 0) {
 		return 0
 	}
 	squared := kelvin * kelvin
@@ -38,23 +38,25 @@ blackbody_light :: proc(kelvin, intensity: f64) -> [3]f64 {
 }
 
 // blackbody_color is a blackbody's color in linear Rec. 709, at a luminance of 1, with each channel clamped to 0 or more:
-// a body below about 2,000 K is redder than Rec. 709's red, which needs a negative blue.
+// a body below 1,900 K is redder than Rec. 709's red, which needs a negative blue, and below 964 K a negative green.
 blackbody_color :: proc(kelvin: f64) -> [3]f64 {
 	rgb := XYZ_TO_REC709 * blackbody_xyz(kelvin)
 	return {max(rgb.r, 0), max(rgb.g, 0), max(rgb.b, 0)}
 }
 
-// blackbody_xyz is a blackbody's color in CIE XYZ, at Y = 1: Planck's law summed over CIE_1931_2DEG's wavelengths.
+// blackbody_xyz is a blackbody's color in CIE XYZ, at Y = 1: Planck's law summed over CIE_1931_2DEG's wavelengths. A
+// temperature below BLACKBODY_HELD_KELVIN, or one that is not a number, is held there.
 blackbody_xyz :: proc(kelvin: f64) -> [3]f64 {
-	t := max(kelvin, BLACKBODY_HELD_KELVIN)
+	t := kelvin > BLACKBODY_HELD_KELVIN ? kelvin : BLACKBODY_HELD_KELVIN
 	sum: [3]f64
 	for row, i in CIE_1931_2DEG {
 		meters := (CIE_1931_FIRST + f64(i) * CIE_1931_STEP) * 1e-9
-		// Planck's spectral radiance without its constant factors, which the division by Y takes out.
+		// Planck's spectral radiance times c₂ / T, a factor that every wavelength shares and the division by Y takes
+		// out: x / (e^x - 1) / λ⁴. It is 1 / λ⁴ at x = 0, so an infinite temperature has Rayleigh and Jeans' color.
 		x := PLANCK_C2 / (meters * t)
-		// e^x - 1, which loses every digit to the subtraction for the small x of a very hot body.
-		exp_minus_one := x < 1e-3 ? x * (1 + x * (0.5 + x / 6)) : math.exp(x) - 1
-		sum += row / (math.pow(meters, 5) * exp_minus_one)
+		// e^x - 1 loses every digit to the subtraction at the small x of a very hot body, where its series does not.
+		share := x < 1e-3 ? 1 / (1 + x * (0.5 + x / 6)) : x / (math.exp(x) - 1)
+		sum += row * share / (meters * meters * meters * meters)
 	}
 	return sum / sum.y
 }
