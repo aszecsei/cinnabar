@@ -103,7 +103,7 @@ Saving the scene saves every dirty map and foliage set that the scene names, aft
 
 ## The sample
 
-The playground (`samples/mygame/content/scenes/playground.scene`) has Hills, a 64 m terrain past the floor's far edge, with `height_range = [0, 8]`, a `Height_Field` collider, and `playground_terrain.material`, which displaces by the same map and blends grass, dirt, rock and snow by its layer map. Its child Bushes is a foliage layer of bush cards. The player walks off the floor and up the hills. `just sample-textures` writes the hills' starting maps, `playground_hills.png` and `playground_layers.png`, and the bushes, `playground_bushes.instances`; sculpt, paint and scatter them further with the Landscape tool and save.
+The playground (`samples/mygame/content/scenes/playground.scene`) has Hills, a 64 m terrain past the floor's far edge, with `height_range = [0, 8]`, a `Height_Field` collider, and `playground_terrain.material`, which displaces by the same map and blends grass, dirt, rock and snow by its layer map. Its child Bushes is a foliage layer of bush cards, and its child Grass a field of 1,280 small cards on the low ground left of the path, which casts no shadows, so the darkening under it is the [ambient occlusion](../rendering/ambient-occlusion.md#what-the-rays-trace)'s. The player walks off the floor and up the hills. `just sample-textures` writes the hills' starting maps, `playground_hills.png` and `playground_layers.png`, the bushes, `playground_bushes.instances`, and the grass, `playground_grass.instances`; sculpt, paint and scatter them further with the Landscape tool and save.
 
 ## Limits
 

@@ -50,7 +50,7 @@ float3 shade_indirect(Surface s, Shading_Point p, Indirect indirect);
   4. With the global illumination, on opaque surfaces, its specular light instead of the cubemap. The probes fade out over it on rough surfaces, so they keep its dynamic occlusion.
 
   A transparent surface never takes the global illumination's specular light or the screen-space reflections, which are the opaque surface's behind it. A reflection probe's capture takes the world probes' light, or the ambient light and the cubemap.
-- The template scales both the diffuse and the specular light by the [ambient occlusion](ambient-occlusion.md#ambient-occlusion) before it calls `shade_indirect`, except the screen-space reflections, which are occluded already. Its fit of the environment BRDF is the split sum's second term; the prefilter of the cubemap and of the probes is its first.
+- The template scales the diffuse light by the [ambient occlusion](ambient-occlusion.md#ambient-occlusion)'s r and the specular light by its g, the two occlusions (see [What the rays trace](ambient-occlusion.md#what-the-rays-trace)), before it calls `shade_indirect`, except the screen-space reflections, which are occluded already. Its fit of the environment BRDF is the split sum's second term; the prefilter of the cubemap and of the probes is its first.
 - The material graph's output node has one input for each surface input of its shading model. The cook link sends the shading models to the editor with the importers, so the editor shows the right inputs.
 - Fog, exposure, the ambient occlusion and the shadow mask are applied by the template, not by shading models.
 

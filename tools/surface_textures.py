@@ -1,4 +1,4 @@
-# Writes the sample's generated textures and the playground's bushes (see
+# Writes the sample's generated textures and the playground's bushes and grass (see
 # docs/rendering/materials.md#parallax-occlusion-mapping, docs/rendering/surfaces.md and
 # docs/content/kinds/textures.md#textures): grayscale or RGBA PNGs that a pattern makes,
 # so the repository holds no painted art. It uses the standard library only. `just sample-textures` runs it;

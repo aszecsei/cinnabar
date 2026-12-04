@@ -98,7 +98,7 @@ An `Instanced_Mesh_Renderer` draws its mesh at each instance of an instance set,
 - **Counters.** A word for each of each set's lists in each view: the counts, the cursors that the listing takes places with, the lists' starts, then the total. `update scene` zeroes them, and `Cull_Constants.instance_counters` names them for `cull draws`.
 - **Visibility bits** are at `(view × bits_cells + cell) × INSTANCE_BITS_SIZE` bytes. Each slot has a range of cells (`Gpu_Scene.slot_cells`), from a first-fit list of free ranges, and keeps it while its set's count of cells is the same. So the bits last from frame to frame. They are lost when their buffer grows. Occlusion culling keeps its own bits for each cell (see [Occlusion culling](#occlusion-culling)). There are at most `MAX_INSTANCE_CELLS` (2^18) cells, 67 million instances.
 - **Picking** gives the entity, as each instance's ID is its entity's.
-- **Limits.** Without mesh shaders, instanced items draw at level 0 until the impostor takes over. Instance sets are not in the acceleration structure, so with traced shadows they cast none. Only the camera culls by occlusion. An entity has a `Mesh_Renderer` or an `Instanced_Mesh_Renderer`, not both, since both would take its one slot.
+- **Limits.** Without mesh shaders, instanced items draw at level 0 until the impostor takes over. Instance sets are not in the acceleration structure, so with traced shadows they cast none, and the global illumination's rays pass through them; the prepass marks them, so the [ambient occlusion](ambient-occlusion.md#what-the-rays-trace) darkens what is under them. Only the camera culls by occlusion. An entity has a `Mesh_Renderer` or an `Instanced_Mesh_Renderer`, not both, since both would take its one slot.
 
 ## Skinned meshes
 
