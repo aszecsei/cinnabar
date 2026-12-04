@@ -1,6 +1,6 @@
 # Fumes
 
-Fumes are `.fume` text files in the content roots. A fume is a sequence of frames of density, such as smoke, steam or dust simulated in EmberGen or Houdini, with how it plays and how it looks. A fume with frames can also glow, as a fire does: a second grid, such as the fire's flames, gives the light that it emits through a curve (see [Emission](#emission)). The cooker packs each frame into sparse bricks of 4-bit density. A `Fume_Renderer` places a fume in the world and plays it, and a march draws it among the transparent surfaces (see [Rendering: Fumes](../../rendering/fumes.md#fumes)). The design follows IO Interactive's Smolder (SIGGRAPH 2026), with the differences in [Where it differs from Smolder](#where-it-differs-from-smolder).
+Fumes are `.fume` text files in the content roots. A fume is a sequence of frames of density, such as smoke, steam or dust simulated in EmberGen or Houdini, with how it plays and how it looks. A fume with frames can also glow, as a fire does: a second grid, such as the fire's flames, gives the light that it emits through a curve, or as a blackbody at the grid's temperature (see [Emission](#emission)). The cooker packs each frame into sparse bricks of 4-bit density. A `Fume_Renderer` places a fume in the world and plays it, and a march draws it among the transparent surfaces (see [Rendering: Fumes](../../rendering/fumes.md#fumes)). The design follows IO Interactive's Smolder (SIGGRAPH 2026), with the differences in [Where it differs from Smolder](#where-it-differs-from-smolder).
 
 `just fumes` runs `cook fumes --cache build/<target>/content --config dev|release --root game=<content root> --root engine=lib/engine/content`. The daemon cooks fumes like any other kind (`tools/cook/fumes.odin`).
 
@@ -29,7 +29,7 @@ anisotropy = 0.3
 | `source` | `puff <radius> <seed>`: a ball of noise that the cooker makes, in place of `frames` (see [The puff](#the-puff)). | none |
 | `grid` | The name of the frames' float grid: a float, half or double grid. | `density` |
 | `emission_grid` | The name of the frames' second float grid, whose values give the light that the medium emits, such as a fire's flames or its temperature. It can be `grid` itself. Set it with `emission` (see [Emission](#emission)). | none |
-| `emission` | The light that the medium emits at the values of `emission_grid`, as keys of `<value>:<r>,<g>,<b>` in rising order: `emission = 0:0,0,0 0.3:4,1.2,0.2 1:20,10,3`. Each value is 0 or more, and each light is 0 or more on each channel. | none |
+| `emission` | The light that the medium emits at the values of `emission_grid`. Either keys of `<value>:<r>,<g>,<b>` in rising order: `emission = 0:0,0,0 0.3:4,1.2,0.2 1:20,10,3`, where each value is 0 or more, and each light is 0 or more on each channel. Or `blackbody <kelvins> [<intensity>]`: a blackbody's light at a temperature of the grid's value times the kelvins, above 0, times the intensity, 0 or more and 1 when left out (see [A blackbody](#a-blackbody)). | none |
 | `rate` | Frames a second, above 0. | 30 |
 | `end` | What the sequence shows after its last frame: `loop` to the first; `hold` the last; or `clear`, nothing, for a burst such as an explosion. | `loop` |
 | `scale` | Meters for each unit of the frames' files, above 0. | 1 |
@@ -53,6 +53,7 @@ anisotropy = 0.3
   - a file with no float grid of the `grid` name, on the `grid` line, or on the `frames` line when the text does not set `grid`;
   - `emission_grid` without `emission`, or `emission` without `emission_grid`, on the line of the one that is set;
   - a file with no float grid of the `emission_grid` name, on the `emission_grid` line;
+  - a blackbody whose light at the sequence's largest value of the grid is past an f32, on the `emission` line;
   - a frame over 512 voxels across at the voxel, and, with `voxel` at 0, a first frame whose voxels are not cubes or whose map is not linear, on the `frames` line;
   - `frames` in a cooker built without OpenVDB, on its line.
 
@@ -62,7 +63,7 @@ anisotropy = 0.3
 
 ## Emission
 
-A fume with frames glows when it sets `emission_grid` and `emission`. The cooker packs the second grid beside the density, and the march adds the curve's light at each step (see [Rendering: The emission](../../rendering/fumes.md#the-emission)). The sample's campfire glows by its flame grid, and `scenes/campfire.scene` shows it on a dark floor at night:
+A fume with frames glows when it sets `emission_grid` and `emission`. The cooker packs the second grid beside the density, and bakes `emission`, a curve or a [blackbody](#a-blackbody), into a row of light at the grid's values. The march adds the row's light at each step (see [Rendering: The emission](../../rendering/fumes.md#the-emission)). The sample's campfire glows by its flame grid through a curve, and `scenes/campfire.scene` shows it on a dark floor at night:
 
 ```
 fume 1
@@ -74,10 +75,25 @@ emission = 0:0,0,0 0.05:0.3,0.05,0 0.3:4,1.2,0.2 0.7:12,5,1.2 1:20,10,3
 
 - **The grid** is any float grid of the frames, such as Blender's `flame` or `temperature`, or the flames of an EmberGen export. The cooker takes a grid by its name, so look up the name in the files.
 - **The curve** has the form of the effects' curves (see [Effects](effects.md#effects)), with the grid's own values in place of a particle's life. Its light is linear, before the exposure, for each unit of the medium's opacity, as a sprite's emission is. It is linear between keys and held beyond them.
-- **The bake.** The cooker samples the curve at 64 values, evenly from 0 to the sequence's largest value of the grid. So a key closer than a sample to another key is blended across that sample.
+- **The bake.** The cooker samples the curve at 64 values, evenly from 0 to the sequence's largest value of the grid. So a key closer than a sample to another key is blended across that sample. A blackbody bakes the same way.
 - **The glow counts by the opacity.** Each step's light, scattered and emitted, counts by the step's opacity. So a place that glows but has no density shows nothing, and thin smoke shows less of a glow than dense smoke of the same value. The `threshold` cuts the density, so a flame where the density is under it does not show either. A fire whose flames are outside its smoke needs a density there, such as the soot that a simulation adds where it burns.
 - **The renderer's settings.** `tint` colors the scattered light only, not the glow. `density` makes the medium more opaque, so the glow is brighter where the smoke is thin.
 - **The glow lights the volume alone.** It does not light a surface, the GI or another volume. A light in the fire gives its light to the world, as in the campfire scene.
+
+### A blackbody
+
+`emission = blackbody <kelvins> [<intensity>]` gives the medium a blackbody's light at its grid's temperature, in place of a curve: the temperature gives both the color and the brightness. The sample's `campfire_blackbody` uses the campfire's frames and glows by their temperature grid:
+
+```
+emission_grid = temperature
+emission = blackbody 700 50
+```
+
+- **The temperature** is the grid's value times the kelvins. A simulation's temperature grid is not in kelvins, so the kelvins are the kelvins for each unit of the grid, as Blender's Principled Volume multiplies its Temperature by the grid. Blender's grid in the campfire runs from 0 to 2.9, and 2.7 in the core of the flame: 700 makes the core about 1,900 K and the flame's edges about 750 K. EmberGen's grid in an explosion runs to about 18,700, and about 6,000 in a young fireball: 0.3 makes that 1,800 K, and the hottest pockets 5,600 K.
+- **The light** is Blender's Principled Volume's at a Blackbody Intensity of 1, times the intensity: `σ × 10⁻⁶ / π × T⁴` times its color, whose luminance is 1 before the clamp below, where σ is the Stefan-Boltzmann constant (`blackbody_light` in `tools/cook/blackbody.odin`). That is 0.09 at 1,500 K, 0.24 at 1,900 K and 1.5 at 3,000 K, in the units of a light's intensity. So half the temperature is a sixteenth of the light. The intensity sets how bright the fire is against the scene, as the curve's light does: 50 brings the campfire's core to about the light of its curve.
+- **The color** is Planck's spectrum through the CIE 1931 2° observer, every 5 nm from 360 to 830 nm, in linear Rec. 709 with D65's white. 6,500 K is about white and 3,000 K is yellow. Below 1,900 K a blackbody is redder than Rec. 709's red can show: its blue is below 0, and below 960 K its green is too, and each clamps to 0, which raises the luminance a little, by 15% at 800 K. Below 800 K the color is 800 K's, a pure red, as Cycles holds its own, and the light still falls by T⁴.
+- **The row.** The bake samples the light at 64 temperatures, from 0 to the kelvins times the sequence's largest value, as it samples a curve. T⁴ is smooth, so the row's linear steps are within about 2% of it from an eighth of the way up.
+- **Not Blender's picture.** The formula is Cycles', but Cycles does not weigh a blackbody's light by the density, and a fume's glow counts by its opacity (see [Emission](#emission)). So the same numbers do not give Blender's render of the same grid. The physical weight would be Kirchhoff's, the share of the light that the medium absorbs, 1 − albedo: the bake leaves it out, and the intensity covers it.
 
 ## OpenVDB
 
@@ -87,7 +103,7 @@ The cooker reads `frames` with OpenVDB 14's core library, through `tools/cook/vd
 fume 1
 frames = smoke/smoke_####.vdb 1 120
 grid = density
-up = z          # Blender's exports; Houdini's and EmberGen's are y
+up = z          # Blender's exports; Houdini's are y, and EmberGen's are as its export sets
 end = loop
 ```
 
@@ -119,7 +135,7 @@ The sample's frames are in Git LFS (`.gitattributes`), as its fumes' frames are 
 
 ### The sample's frames
 
-`samples/mygame/content/fumes` has frames made in Blender 5.3 with Mantaflow, which stand in for EmberGen's and Houdini's: `impact_dust` (48 frames, `end = clear`), `smoke_grenade` (150, `hold`), `chimney_plume` and `vent_steam` (120 each, `loop`, `vent_steam` resampled from 1.4 cm to 3 cm), `campfire` (60, with flame, temperature and velocity grids beside its density, glowing by its flame), and the stills `dust_shaft`, `ground_mist` and `corridor_smoke`. The exports are in meters, Z up and in the world's space, pruned at 0.001, with Blosc. `tools/cook/testdata/fumes/blender_raw.vdb` is a frame of Blender's own cache, with five grids, zip, and a map of the voxel size alone.
+`samples/mygame/content/fumes` has frames made in Blender 5.3 with Mantaflow, which stand in for EmberGen's and Houdini's: `impact_dust` (48 frames, `end = clear`), `smoke_grenade` (150, `hold`), `chimney_plume` and `vent_steam` (120 each, `loop`, `vent_steam` resampled from 1.4 cm to 3 cm), `campfire` (60, with flame, temperature and velocity grids beside its density, glowing by its flame, and as `campfire_blackbody` by its temperature from the same files), and the stills `dust_shaft`, `ground_mist` and `corridor_smoke`. The exports are in meters, Z up and in the world's space, pruned at 0.001, with Blosc. `tools/cook/testdata/fumes/blender_raw.vdb` is a frame of Blender's own cache, with five grids, zip, and a map of the voxel size alone.
 
 | Fume | Frames | Voxel | Files | Cooked, with its copy |
 |---|--:|--:|--:|--:|
@@ -140,7 +156,7 @@ A second `just fumes` finds them current in 0.25 s, without opening a file.
 
 - **The pattern.** The picked files are in the content browser's folder or under it, all in one folder, and differ only in their last run of digits, of one width, from the first number to the last with none missing. `smoke/smoke_0001.vdb` to `smoke/smoke_0120.vdb` give `frames = smoke/smoke_####.vdb 1 120`. One file is a still. Files of other names or in other folders, numbers of different widths, a missing frame, more than 10,000 frames and a number too large for an `int` are each an error that says which (`FumeFrames` in `Cinnabar.Editor.Content`). So is a path with a space or a # outside the number, which the `frames` line cannot name: the text splits the line at spaces, and its #s are the number's.
 - **The name** starts as the files' name without the number, such as `smoke`.
-- **The text** is the `Fume` template of `Create_Asset`, with the frames, `grid = density`, `rate = 30`, `end = loop` and `up = y`, a comment that Blender's exports need `up = z`, and the two settings of a fire's glow in comments.
+- **The text** is the `Fume` template of `Create_Asset`, with the frames, `grid = density`, `rate = 30`, `end = loop` and `up = y`, a comment that Blender's exports need `up = z` and that EmberGen's are as its export sets, and a fire's glow in comments: its two settings with a curve, or with a blackbody.
 
 ## The puff
 
@@ -161,7 +177,7 @@ A `Fume_Blob` (`lib/engine/asset/format/fume.odin`) holds:
   - its grid: the lattice point at its corner (`origin`), which is a whole number of groups, and its groups on each axis (`extent`);
   - its own tight box in meters, where its density can be above 0, which the march tests rays against;
   - the offsets of its parts in the decompressed block.
-- **The emission curve,** for a fume with emission: a `Fume_Emission_Row` of 64 samples of linear light, at shares from 0 to 1 of the sequence's largest emission value. `emission` is an empty slice for a fume without emission.
+- **The emission row,** for a fume with emission: a `Fume_Emission_Row` of 64 samples of linear light, a curve's or a blackbody's, at shares from 0 to 1 of the sequence's largest emission value. `emission` is an empty slice for a fume without emission.
 - **The source path.**
 - **`head_size` and `file_size`.** The head is everything before the frames' blocks: the header, the table, the emission curve and the source path. The asset runtime loads the head alone, and the renderer reads each frame's block from the file when a renderer asks for it (see [Rendering: The pool and the stream](../../rendering/fumes.md#the-pool-and-the-stream)). A bundle stores a fume as it is, so a frame is the same range of the bundle.
 - **The frames' blocks,** after the head. Each frame of each mip is one LZ4 block, so the runtime reads one frame without the others, as it reads a mesh page. A frame without density has no groups, no bricks and no block.
@@ -192,12 +208,12 @@ Decompressed, a frame's block is its groups, its bricks, their ranges and its oc
 
 1. **The text.** The cooker parses it and reports its problems.
 2. **The source.** A puff fills its ball with noise (see [The puff](#the-puff)). A frame is read from its file, on the engine's axes (see [OpenVDB](#openvdb)). The key of a fume with frames comes from the files' bytes first, so a current fume opens none of them.
-3. **The largest density.** One job for each frame finds its largest density, and its largest emission value. The sequence's are their largest.
+3. **The largest density.** One job for each frame finds its largest density, and its largest emission value. The sequence's are their largest. The emission's row bakes then (see [Emission](#emission)), so a blackbody whose light is past an f32 stops the cook before its frames encode.
 4. **The threshold.** Each sample below `threshold` of the largest is 0. The emission has no threshold.
 5. **Bricks.** The grid covers the groups of the bricks that hold a sample above 0. A sample on a brick's face is in both bricks that share it. Each brick with a sample above 0 is kept, with its range and codes. An empty brick beside a kept one has only samples of 0, so the kept brick's border is 0 as well, and the lookup is the same from both sides. With emission, each kept brick's emission samples are encoded the same way, against the sequence's largest emission value. The density alone decides which bricks are kept.
 6. **Occlusion.** For each block, 64 rays start at uniform random points in the block, go in uniform random directions, and step a voxel at a time to the edge of the frame's grid (Smolder, p. 60). The randomness comes from the frame and the mip, so a cook gives the same blob.
 7. **The half-resolution copy.** With `mips = 2`, each frame cooks again at twice the voxel size. A puff is made again at that size, and OpenVDB resamples a frame's file to it.
-8. **The blob.** Each frame of each mip is one LZ4 block. The emission curve is baked into its row (see [Emission](#emission)).
+8. **The blob.** Each frame of each mip is one LZ4 block, and the emission's row is in the head.
 
 - **Jobs.** Each frame of each mip cooks as a job on `parallel_for`, the full resolution first, as the loose textures do, with its cap on threads by memory. Each job counts itself done for the progress, and keeps its block on the heap until the fume's blob is written.
 - **The kind** is `fumes`, with the extension `.fume`, in `cook all` and as `just fumes`.
@@ -224,6 +240,6 @@ A fume with emission has a second brick and range for each brick, 66 bytes: 2.47
 - **No index for each brick.** The talk stores a 16-bit index for each brick, and its artists reached the limit of 65,535 bricks a frame. Here the groups' masks are also the index, so a frame has no such limit.
 - **The ranges.** The talk's slide says "2 byte min/max values for brick / 4 bits / voxel" (Smolder, p. 62), and no more. A byte each, on a square-root scale, in an array beside the bricks, is this design's reading of it. The talk tried 2 bits for each voxel and saw the shadows lose detail, so 4 bits stay.
 - **Frames are separate blocks** from the first version, so they can stream. The talk loads a whole animation at once.
-- **Emission.** The talk gives emission for each volume as its future work. Here a fume with frames can have a second channel of 4-bit emission in its bricks, with its own ranges, and a curve from its values to light (see [Emission](#emission)).
+- **Emission.** The talk gives emission for each volume as its future work. Here a fume with frames can have a second channel of 4-bit emission in its bricks, with its own ranges, and a curve from its values to light, or a blackbody's light at its temperature (see [Emission](#emission)).
 
 The references are in issue #731: the talk's [slides with speaker notes](https://advances.realtimerendering.com/s2026/content/AlexanderMueller_Smolder_Siggraph26.pdf), pages 55 to 64 for the format, and [OpenVDB](https://github.com/AcademySoftwareFoundation/openvdb).

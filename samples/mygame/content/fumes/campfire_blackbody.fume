@@ -1,0 +1,11 @@
+fume 1
+# The campfire's frames, glowing as a blackbody at their temperature grid's values in place of a curve (see
+# docs/content/kinds/fumes.md#a-blackbody).
+frames = campfire/campfire_####.vdb 1 60
+grid = density
+up = z
+end = loop
+# Blender's temperature runs from 0 to about 2.9, and about 2.7 in the flame's core: at 700 K for each unit, about
+# 1,900 K there and 750 K at the flame's edges. The intensity brings the core to about the curve's light in campfire.fume.
+emission_grid = temperature
+emission = blackbody 700 50
