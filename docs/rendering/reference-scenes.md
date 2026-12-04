@@ -33,14 +33,14 @@ On an RTX 5090, 8 screenshots after 25 s at each preset with its own GI, in stop
 
 | | Ultra (ReSTIR GI) | High (split cascades) | Low (screen cascades) |
 |---|---|---|---|
-| Mean luminance | +0.18 | +0.16 | -0.29 |
-| The east wall | +0.40 | +0.15 | -2.27 |
+| Mean luminance | +0.19 | +0.16 | -0.30 |
+| The east wall | +0.41 | +0.16 | -2.27 |
 | The sunlit corner | +0.36 | +0.32 | +0.23 |
-| The west wall | +0.36 | +0.76 | -2.83 |
-| The end wall | +0.82 | +0.73 | -3.18 |
+| The west wall | +0.38 | +0.77 | -2.83 |
+| The end wall | +0.83 | +0.73 | -3.18 |
 | The east wall with the reflections off | +0.11 | +0.08 | -1.63 |
 
-At High and Ultra, the probe makes the glossy walls 0.08 to 0.3 stops brighter. At Low, the screen cascades miss the bounced light, which is off the screen, so the walls in shade are 2.3 to 3.2 stops darker than Cycles. The faces take only the ambient light, which is black here, so the cube holds only the sunlit surfaces, and the probe's light over the GI's specular light leaves the east wall darker than without the reflections. At every preset, the GI's diffuse light on the glossy walls is more than the cube's irradiance, so the scale stays at its cap of 1, and every region is within 0.02 stops of the same room with the scale forced to 1. In this room, a cap of 2 or 4 raised the end wall, which takes no probe's light, by 0.31 or 0.91 stops at Ultra, through the GI's next frame, which is why the scale only dims.
+At High and Ultra, the probe makes the glossy walls 0.08 to 0.3 stops brighter. At Low, the screen cascades miss the bounced light, which is off the screen, so the walls in shade are 2.3 to 3.2 stops darker than Cycles. The faces take only the ambient light, which is black here, so the cube holds only the sunlit surfaces, and the probe's light over the GI's specular light leaves the east wall darker than without the reflections. At every preset, the GI's diffuse light on the glossy walls is more than the cube's irradiance, so the scale stays at its cap of 1, and every region is within 0.02 stops of the same room with the scale forced to 1. In this room, with the cube's irradiance in its linear form, a cap of 2 or 4 raised the end wall, which takes no probe's light, by 0.31 or 0.91 stops at Ultra, through the GI's next frame, which is why the scale only dims.
 
 ## The metal scene
 
