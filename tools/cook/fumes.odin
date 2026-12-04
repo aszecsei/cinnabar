@@ -20,7 +20,7 @@ import "cinnabar:engine/random"
 // makes, with how they play and look (see docs/content/kinds/fumes.md#fumes). The cooker cuts each frame into sparse
 // bricks of 4-bit density, and of a second grid's emission when the fume has one, bakes its occlusion, makes a copy at
 // half the resolution, and writes a Fume blob with an LZ4 block for each frame of each mip.
-FUME_COOK_VERSION :: "fumes 3"
+FUME_COOK_VERSION :: "fumes 4"
 
 // FUME_TEMPLATE is the text of a new fume, with %s for its frames, which New Fume finds from the files that the author
 // picks (see docs/content/kinds/fumes.md#new-fume).
@@ -30,11 +30,14 @@ frames = %s
 grid = density
 rate = 30
 end = loop
-# Houdini and EmberGen export Y up. Blender exports Z up: set up = z for its files.
+# Houdini exports Y up, and Blender Z up: set up = z for its files. EmberGen exports either, as its export sets.
 up = y
 # A fire's glow: its second grid, such as flames, and the light at its values, as <value>:<r>,<g>,<b> ...
 # emission_grid = flames
 # emission = 0:0,0,0 0.2:2,0.5,0.1 1:20,8,2
+# Or a blackbody at a temperature grid's values: kelvins for each unit of the grid, and an intensity.
+# emission_grid = temperature
+# emission = blackbody 0.3 50
 `
 
 // A puff's voxel, when its fume sets none, is its radius over this.
@@ -80,6 +83,20 @@ Fume_Source :: union {
 	Fume_Frames,
 }
 
+// Fume_Blackbody is `emission = blackbody <kelvin> [<intensity>]`: the light of a blackbody whose temperature is the
+// grid's value times kelvin, times intensity (see blackbody_light).
+Fume_Blackbody :: struct {
+	kelvin:    f32,
+	intensity: f32,
+}
+
+// Fume_Emission is the light at the values of a fume's emission grid: a curve's keys, in the effects' form, or a
+// blackbody.
+Fume_Emission :: union {
+	[]Curve_Key,
+	Fume_Blackbody,
+}
+
 // Fume_Text is a fume's text, parsed.
 Fume_Text :: struct {
 	source:             Fume_Source,
@@ -101,11 +118,11 @@ Fume_Text :: struct {
 	extinction:         f32,
 	albedo:             [3]f32,
 	anisotropy:         f32,
-	// The name of the frames' grid that the emission reads, the emission curve's keys over its values, and the lines
-	// that set each, or "", nil and 0. A fume with frames has both or neither.
+	// The name of the frames' grid that the emission reads, the light at its values, and the lines that set each, or
+	// "", nil and 0. A fume with frames has both or neither.
 	emission_grid:      string,
 	emission_grid_line: int,
-	emission:           []Curve_Key,
+	emission:           Fume_Emission,
 	emission_line:      int,
 }
 
@@ -255,6 +272,27 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 		cook.emission_max = max(cook.emission_max, job.largest_emission)
 		fume_job_failed(pass, cook, job)
 	}
+	// The emission bakes once its largest value is known, before the encodes, which skip a fume whose light is too
+	// large for its row.
+	for &cook in work.cooks {
+		if cook.failed || !fume_emits(cook.text) {
+			continue
+		}
+		row := fume_bake_emission(cook.text.emission, cook.emission_max)
+		if !fume_row_finite(row) {
+			report_error(
+				&pass.problems,
+				pass.assets[cook.asset].path,
+				cook.text.emission_line,
+				0,
+				"emission: the light at the grid's largest value, %g, is past an f32: lower the kelvins or the intensity",
+				cook.emission_max,
+			)
+			cook.failed = true
+			continue
+		}
+		cook.emission = row
+	}
 	work.jobs = encodes[:]
 	parallel_for(len(work.jobs), &work, fume_encode_job)
 	for job in encodes {
@@ -289,10 +327,6 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 		}
 		bounds_min, bounds_max := fume_sequence_bounds(entries)
 		t := cook.text
-		emission: Maybe(format.Fume_Emission_Row)
-		if fume_emits(t) {
-			emission = fume_bake_emission(t.emission, cook.emission_max)
-		}
 		blob := format.fume_write(
 			{
 				guid = a.meta.guid,
@@ -310,7 +344,7 @@ cook_fumes :: proc(options: Cook_Options, pass: ^Pass) -> bool {
 				bounds_max = bounds_max,
 				frames = entries,
 				source_path = a.name,
-				emission = emission,
+				emission = cook.emission,
 			},
 			context.temp_allocator,
 		)
@@ -325,8 +359,8 @@ fume_text_cook :: proc() -> Text_Cook {
 	return {.Fume, FUME_COOK_VERSION, format.fume_layout()}
 }
 
-// Fume_Cook is a fume that cooks in this pass: its asset's index, its text, its key and blob, its voxel at mip 0, and
-// the largest density and emission value of its sequence once the jobs have measured them.
+// Fume_Cook is a fume that cooks in this pass: its asset's index, its text, its key and blob, its voxel at mip 0, the
+// largest density and emission value of its sequence once the jobs have measured them, and its baked emission.
 @(private = "file")
 Fume_Cook :: struct {
 	asset:        int,
@@ -336,6 +370,7 @@ Fume_Cook :: struct {
 	voxel:        f32,
 	density_max:  f32,
 	emission_max: f32,
+	emission:     Maybe(format.Fume_Emission_Row),
 	// The path of each frame's file, for frames.
 	frame_paths:  []string,
 	// Whether a job found a problem with a frame's file, which the encodes then skip.
@@ -561,25 +596,47 @@ fume_source_grid :: proc(
 	return {voxel = voxel}, nil
 }
 
-// fume_bake_emission samples a fume's emission curve at FUME_EMISSION_SAMPLES evenly spaced values of its grid, from 0
-// to the sequence's largest, emission_max: the march finds a sample's light at its share of the largest.
+// fume_bake_emission samples a fume's emission at FUME_EMISSION_SAMPLES evenly spaced values of its grid, from 0 to the
+// sequence's largest, emission_max: the march finds a sample's light at its share of the largest. A curve is linear
+// between its keys and held beyond them. A blackbody's temperature is the value times its kelvins, and its light can be
+// too large for an f32, which fume_row_finite finds.
 fume_bake_emission :: proc(
-	keys: []Curve_Key,
+	emission: Fume_Emission,
 	emission_max: f32,
 ) -> (
 	row: format.Fume_Emission_Row,
 ) {
-	if len(keys) == 0 {
-		return
-	}
 	for &sample, i in row {
-		v := core_math.linear_value(
-			keys,
-			emission_max * f32(i) / (format.FUME_EMISSION_SAMPLES - 1),
-		)
-		sample = {v.x, v.y, v.z, 0}
+		switch e in emission {
+		case []Curve_Key:
+			if len(e) == 0 {
+				return
+			}
+			v := core_math.linear_value(
+				e,
+				emission_max * f32(i) / (format.FUME_EMISSION_SAMPLES - 1),
+			)
+			sample = {v.x, v.y, v.z, 0}
+		case Fume_Blackbody:
+			kelvin :=
+				f64(e.kelvin) * f64(emission_max) * f64(i) / (format.FUME_EMISSION_SAMPLES - 1)
+			light := blackbody_light(kelvin, f64(e.intensity))
+			sample = {f32(light.r), f32(light.g), f32(light.b), 0}
+		}
 	}
 	return
+}
+
+// fume_row_finite is whether each light of an emission row is finite.
+fume_row_finite :: proc(row: format.Fume_Emission_Row) -> bool {
+	for sample in row {
+		for c in sample {
+			if math.is_nan(c) || math.is_inf(c) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // fume_sequence_bounds is the box of every frame of every mip that has density, or a box of zero for none.
@@ -881,6 +938,9 @@ fume_setting :: proc(fume: ^Fume_Text, key: string, values: []string) -> string 
 		}
 		fume.emission_grid = values[0]
 	case "emission":
+		if len(values) > 0 && values[0] == "blackbody" {
+			return fume_blackbody(fume, values[1:])
+		}
 		keys := make([dynamic]Curve_Key)
 		if message := parse_curve(values, 3, EMISSION_VALUES, &keys); message != "" {
 			return fmt.tprintf("emission: %s", message)
@@ -894,6 +954,29 @@ fume_setting :: proc(fume: ^Fume_Text, key: string, values: []string) -> string 
 	case:
 		return fmt.tprintf("unknown setting %q", key)
 	}
+	return ""
+}
+
+// fume_blackbody parses the numbers of `emission = blackbody <kelvin> [<intensity>]`: kelvins for each unit of the
+// grid, above 0, and an intensity, 0 or more, which is 1 when the text leaves it out.
+@(private = "file")
+fume_blackbody :: proc(fume: ^Fume_Text, values: []string) -> string {
+	if len(values) < 1 || len(values) > 2 {
+		return "emission is `blackbody <kelvins for each unit of the grid> [<intensity>]`"
+	}
+	kelvin, kelvin_ok := fume_number(values[:1])
+	if !kelvin_ok || kelvin <= 0 {
+		return "emission: a blackbody's kelvins for each unit of the grid are above 0"
+	}
+	blackbody := Fume_Blackbody{kelvin, 1}
+	if len(values) == 2 {
+		ok: bool
+		blackbody.intensity, ok = fume_number(values[1:])
+		if !ok || blackbody.intensity < 0 {
+			return "emission: a blackbody's intensity is 0 or more"
+		}
+	}
+	fume.emission = blackbody
 	return ""
 }
 

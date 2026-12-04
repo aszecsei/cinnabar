@@ -146,6 +146,14 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 				"fume 1\nframes = blender_raw.vdb\nup = z\nthreshold = 0\nemission_grid = density\nemission = 0:1,1,1\n",
 			},
 			{
+				"content/fumes/blackbody.fume",
+				"fume 1\nframes = blender_raw.vdb\nup = z\nemission_grid = temperature\nemission = blackbody 1000\n",
+			},
+			{
+				"content/fumes/too_hot.fume",
+				"fume 1\nframes = blender_raw.vdb\nup = z\nemission_grid = temperature\nemission = blackbody 1e30\n",
+			},
+			{
 				"content/fumes/no_glow.fume",
 				"fume 1\nframes = tiny.vdb\nup = z\nemission_grid = flames\nemission = 0:1,1,1\n",
 			},
@@ -164,14 +172,15 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 		return
 	}
 
-	testing.expect_value(t, pass.cooked[.Fume], 7)
+	testing.expect_value(t, pass.cooked[.Fume], 8)
 	// The frame that is not there, the corrupt file, the LFS pointer and a voxel that would resample the file far past
 	// FUME_MAX_GRID, which is refused before the resample, are problems on the frames' line, and the grid that the file
-	// lacks on the grid's, or the frames' when the text does not set it. An emission grid that it lacks is on its own.
+	// lacks on the grid's, or the frames' when the text does not set it. An emission grid that it lacks is on its own, and
+	// a blackbody too hot for an f32 at the grid's largest value is on the emission's.
 	for c in ([]struct {
 			name: string,
 			line: int,
-		}{{"missing.fume", 2}, {"no_grid.fume", 4}, {"vector.fume", 2}, {"corrupt.fume", 2}, {"lfs.fume", 2}, {"fine.fume", 2}, {"no_glow.fume", 4}}) {
+		}{{"missing.fume", 2}, {"no_grid.fume", 4}, {"vector.fume", 2}, {"corrupt.fume", 2}, {"lfs.fume", 2}, {"fine.fume", 2}, {"no_glow.fume", 4}, {"too_hot.fume", 5}}) {
 		lines := fume_frames_problem_lines(pass, c.name)
 		testing.expectf(t, slice.equal(lines, []int{c.line}), "%s: %v", c.name, lines)
 	}
@@ -251,7 +260,7 @@ fumes_cook_from_openvdb_frames :: proc(t: ^testing.T) {
 
 	// A second cook finds them up to date, without opening a file.
 	pass = cook(options, {.Fume}, log_problems = false)
-	testing.expect_value(t, pass.current[.Fume], 7)
+	testing.expect_value(t, pass.current[.Fume], 8)
 	testing.expect_value(t, pass.cooked[.Fume], 0)
 
 	// A frame's new bytes cook its fume again.
@@ -292,6 +301,21 @@ fume_frames_check_emission :: proc(t: ^testing.T, tree: Tree) {
 	testing.expect(t, problem == nil && len(g.emission) == len(g.samples), fmt.tprint(problem))
 	emission_max := slice.max(g.emission)
 	testing.expect(t, emission_max > 0)
+	// blackbody.fume reads the same grid, and its row is a blackbody's at 1,000 K for each unit of it, over its values.
+	hot_data := tree_blob(t, tree, tree_guid(t, tree, "fumes/blackbody.fume"))
+	hot, hot_ok := format.fume_view(hot_data)
+	hot_row := hot_ok ? format.fume_emission(hot_data, hot) : nil
+	testing.expect(t, hot_row != nil)
+	if hot_row != nil {
+		want := fume_bake_emission(Fume_Blackbody{1000, 1}, emission_max)
+		testing.expectf(
+			t,
+			hot_row^ == want,
+			"the last sample is %v against %v",
+			hot_row[format.FUME_EMISSION_SAMPLES - 1],
+			want[format.FUME_EMISSION_SAMPLES - 1],
+		)
+	}
 	f := format.fume_frame(data, glow, 0, 0)
 	parts, parts_ok := fume_test_decompress(
 		t,

@@ -353,9 +353,26 @@ mips = 1
 	testing.expect_value(t, fire.emission_grid, "flames")
 	testing.expect_value(t, fire.emission_grid_line, 3)
 	testing.expect_value(t, fire.emission_line, 4)
-	testing.expect_value(t, len(fire.emission), 3)
-	testing.expect_value(t, fire.emission[2], Curve_Key{4, {20, 8, 2, 0}})
+	fire_keys, fire_curve := fire.emission.([]Curve_Key)
+	testing.expect(t, fire_curve && len(fire_keys) == 3)
+	if fire_curve && len(fire_keys) == 3 {
+		testing.expect_value(t, fire_keys[2], Curve_Key{4, {20, 8, 2, 0}})
+	}
 	testing.expect(t, !fume_emits(frames))
+	// Or a blackbody at the grid's values times its kelvins, at an intensity of 1 unless the text gives one.
+	hot, hot_problems := fume_parse(
+		"fume 1\nframes = fire.vdb\nemission_grid = temperature\nemission = blackbody 0.3 # EmberGen's\n",
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(hot_problems) == 0, "problems: %v", hot_problems)
+	testing.expect(t, fume_emits(hot))
+	testing.expect_value(t, hot.emission_line, 4)
+	testing.expect_value(t, hot.emission.(Fume_Blackbody) or_else {}, Fume_Blackbody{0.3, 1})
+	bright, _ := fume_parse(
+		"fume 1\nframes = fire.vdb\nemission_grid = temperature\nemission = blackbody 1000 2.5\n",
+		context.temp_allocator,
+	)
+	testing.expect_value(t, bright.emission.(Fume_Blackbody) or_else {}, Fume_Blackbody{1000, 2.5})
 	// A puff has no second grid, so each is a warning on it.
 	puff_fire, warnings := fume_parse(
 		"fume 1\nsource = puff 1 1\nemission = 0:1,1,1\n",
@@ -544,8 +561,61 @@ the_emission_curve_bakes_over_its_grids_values :: proc(t: ^testing.T) {
 	testing.expect_value(t, row[0], [4]f32{0, 0, 0, 0})
 	testing.expect_value(t, row[last], [4]f32{2, 4, 6, 0})
 	// A sequence without emission bakes the curve's value at 0 everywhere.
-	flat := fume_bake_emission({{0, {1, 2, 3, 0}}, {1, {9, 9, 9, 0}}}, 0)
+	flat := fume_bake_emission([]Curve_Key{{0, {1, 2, 3, 0}}, {1, {9, 9, 9, 0}}}, 0)
 	testing.expect_value(t, flat[last], [4]f32{1, 2, 3, 0})
+}
+
+// A blackbody bakes Blender's Principled Volume's light at each sample's temperature, the value times its kelvins: 0 at
+// 0 K, and a luminance of its intensity times BLACKBODY_SIGMA × T⁴ where no channel is clamped.
+@(test)
+a_blackbody_bakes_by_the_fourth_power_of_its_temperature :: proc(t: ^testing.T) {
+	// 100 K a sample, to 6,300 K.
+	row := fume_bake_emission(Fume_Blackbody{kelvin = 2, intensity = 1}, 3150)
+	bright := fume_bake_emission(Fume_Blackbody{kelvin = 2, intensity = 3}, 3150)
+	testing.expect_value(t, row[0], [4]f32{})
+	testing.expect(t, fume_row_finite(row))
+	for sample, i in row {
+		kelvin := 100 * f64(i)
+		testing.expectf(
+			t,
+			sample.r >= 0 && sample.g >= 0 && sample.b >= 0 && sample.w == 0,
+			"%v K: %v",
+			kelvin,
+			sample,
+		)
+		for c in 0 ..< 3 {
+			testing.expectf(
+				t,
+				abs(bright[i][c] - 3 * sample[c]) <= 1e-6 * bright[i][c],
+				"%v K: %v and %v",
+				kelvin,
+				sample,
+				bright[i],
+			)
+		}
+		// Blue is clamped up to about 2,000 K.
+		if kelvin >= 2500 {
+			luminance := 0.2126 * f64(sample.r) + 0.7152 * f64(sample.g) + 0.0722 * f64(sample.b)
+			want := BLACKBODY_SIGMA * kelvin * kelvin * kelvin * kelvin
+			testing.expectf(
+				t,
+				abs(luminance / want - 1) < 0.01,
+				"%v K: a luminance of %v against %v",
+				kelvin,
+				luminance,
+				want,
+			)
+		}
+	}
+	testing.expect(t, row[40].r > row[20].r && row[20].r > row[10].r)
+	// A sequence without emission bakes none.
+	testing.expect_value(
+		t,
+		fume_bake_emission(Fume_Blackbody{2, 1}, 0)[format.FUME_EMISSION_SAMPLES - 1],
+		[4]f32{},
+	)
+	// A light too large for an f32 is not finite.
+	testing.expect(t, !fume_row_finite(fume_bake_emission(Fume_Blackbody{1e30, 1}, 1)))
 }
 
 @(test)
@@ -595,6 +665,14 @@ fume_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 		{FRAMES + "emission_grid = flames\nemission = 0:1,-1,1\n", 4},
 		{FRAMES + "emission_grid = flames\nemission = 0:1,1\n", 4},
 		{FRAMES + "emission_grid = flames\nemission =\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody 0\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody -1\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody inf\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody hot\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody 1 -2\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody 1 nan\n", 4},
+		{FRAMES + "emission_grid = temperature\nemission = blackbody 1 2 3\n", 4},
 	}
 	for c in cases {
 		_, problems := fume_parse(c.text, context.temp_allocator)
