@@ -442,7 +442,24 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 				)
 			}
 		}
-		add_gi_passes(f)
+		f.ao = new(Ao_Frame, platform.frame_allocator)
+		f.ao.constants.radius = DEFAULT_AO_RADIUS
+		set_ao_reach(f, add_gi_passes(f))
+		// The ambient occlusion's reach follows the technique that ran: the split cascades' cells, or the radius in a
+		// frame that took the screen cascades, whose rays trace no contacts.
+		full := Ao_Reach {
+			meters = DEFAULT_AO_RADIUS,
+		}
+		if passes_split(&g) {
+			testing.expect_value(
+				t,
+				f.ao.constants.reach,
+				ao_reach(.Split_Cascades, settings.level, DEFAULT_AO_RADIUS),
+			)
+			testing.expect(t, f.ao.constants.reach != full)
+		} else {
+			testing.expect_value(t, f.ao.constants.reach, full)
+		}
 		// The forward pass reads the light on the graphics queue.
 		p := add_compute_pass(&g, "forward", proc(_: ^Pass_Context) {}, nil)
 		read(&g, p, f.gi_diffuse)

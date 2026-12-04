@@ -135,18 +135,20 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	// The global illumination's diffuse light, or without it the Environment's ambient light along the normal. The
 	// specular light along the reflection is the reflection probes', where they count, over the sky's cubemap's at the
 	// surface's roughness, or with the global illumination over its specular light, which keeps its dynamic occlusion on
-	// rough surfaces, where the probes fade out. The ambient occlusion takes away from both. The occlusion is the opaque
-	// surfaces', from the prepass, so a transparent surface has none, and the global illumination's specular light is
-	// theirs too, so a transparent surface reflects the probes and the sky along its own normal.
+	// rough surfaces, where the probes fade out. The ambient occlusion takes away from both: the diffuse light by its r,
+	// the occluders that the global illumination's rays miss, and the specular light by its g, every occluder (see
+	// docs/rendering/ambient-occlusion.md#what-the-rays-trace). The occlusion is the opaque surfaces', from the prepass,
+	// so a transparent surface has none, and the global illumination's specular light is theirs too, so a transparent
+	// surface reflects the probes and the sky along its own normal.
 	//
 	// The probes' light is dimmed by the irradiance at the surface over their own, where the frame knows it (see
 	// reflection_probe_scale): an opaque surface's is the global illumination's diffuse light at its pixel, and a
 	// transparent surface's, which the opaque surfaces' pixels are not, the world probes' at its own point, when they
 	// run. Without either, the probes' light is as their cubes hold it.
 #if MATERIAL_TRANSPARENT
-	float occlusion = 1;
+	float2 occlusion = 1;
 #else
-	float occlusion = saturate(load_screen(push.ambient_occlusion, i.position.xy).r);
+	float2 occlusion = saturate(load_screen(push.ambient_occlusion, i.position.xy).rg);
 #endif
 	float3 reflected = reflect(-p.view, p.normal);
 	float roughness = shading_roughness(s);
@@ -177,8 +179,8 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 			indirect.specular = probes + frame_sky_specular(reflected, roughness) * (1 - probe_weight);
 		}
 	}
-	indirect.diffuse *= occlusion;
-	indirect.specular *= occlusion;
+	indirect.diffuse *= occlusion.x;
+	indirect.specular *= occlusion.y;
 #if !MATERIAL_TRANSPARENT
 	// The screen-space or traced reflections in front of the rest, by their weight. They are pre-exposed and filtered for the
 	// roughness already, and a hit on the screen is occluded already, so the occlusion scales only what is below them.

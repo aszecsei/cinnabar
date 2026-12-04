@@ -215,6 +215,8 @@ bool impostor_surface(Impostor_Varyings i, float bias, out Impostor_Surface hit)
 	v.id = instance.id | (d.mesh & ~ID_ENTITY_MASK);
 	// Past the coarsest level: the Lod_Depth debug view shows it as the deepest.
 	v.cluster = 8u << MESHLET_DEPTH_SHIFT;
+	// An instance set's impostor is not in the ray scene, and a mesh's is, at its mesh's level 0.
+	v.untraced = draw_untraced(d);
 	hit.v = v;
 	hit.inputs = material_inputs(v, true);
 	hit.previous = transform_point(instance.previous_rows, local) - frame.previous_camera_offset.xyz;
@@ -246,7 +248,7 @@ Impostor_Targets ps_impostor_forward(Impostor_Varyings i) {
 struct Impostor_Prepass_Targets {
 	float2 normal : SV_Target0;
 	float2 velocity : SV_Target1;
-	float roughness : SV_Target2;
+	float2 roughness : SV_Target2;
 	float depth : SV_Depth;
 };
 
@@ -264,7 +266,7 @@ Impostor_Prepass_Targets ps_impostor_prepass(Impostor_Varyings i) {
 	float4 current = clip_position(hit.v.world);
 	float4 previous = mul(frame.previous_view_projection, float4(hit.previous, 1));
 	o.velocity = (current.xy / current.w - frame.jitter - previous.xy / previous.w) * float2(0.5, -0.5);
-	o.roughness = shading_roughness(s);
+	o.roughness = float2(shading_roughness(s), hit.v.untraced);
 	o.depth = hit.depth;
 	return o;
 }

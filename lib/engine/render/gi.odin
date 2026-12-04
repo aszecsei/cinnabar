@@ -363,12 +363,14 @@ add_gi_world_probes :: proc(f: ^Frame) {
 // add_gi_passes adds the cascades' trace, their merges and the gather after the prepass, on the compute queue, and
 // sets Frame.gi_diffuse and Frame.gi_specular, which the forward pass reads. With the world probes, each reads them,
 // and the split cascades or ReSTIR GI, whichever the technique is, take their place when they can. ReSTIR GI gives way
-// to the screen cascades, not to the split cascades, whose storage would stay until the view's size changes.
+// to the screen cascades, not to the split cascades, whose storage would stay until the view's size changes. It gives
+// the technique that runs this frame, which the ambient occlusion follows (see set_ao_reach): Off without the global
+// illumination, and Screen_Cascades where the frame's technique gave way to them.
 @(private)
-add_gi_passes :: proc(f: ^Frame) {
+add_gi_passes :: proc(f: ^Frame) -> Gi_Technique {
 	gf := f.gi
 	if gf == nil {
-		return
+		return .Off
 	}
 	g := f.graph
 	platform := f.renderer.platform
@@ -389,7 +391,7 @@ add_gi_passes :: proc(f: ^Frame) {
 		voxels := add_gi_voxel_passes(f)
 		note_voxel_fallback(f, voxels)
 		if voxels {
-			return
+			return .Voxel_Cones
 		}
 		// The frame takes the screen cascades, so a capture takes no voxel cones either.
 		gf.voxel = nil
@@ -398,13 +400,13 @@ add_gi_passes :: proc(f: ^Frame) {
 		note_split_fallback(f, split)
 		if split {
 			f.gi_diffuse, f.gi_specular = gf.diffuse.current, gf.specular.current
-			return
+			return .Split_Cascades
 		}
 	case .Restir:
 		restir := add_gi_restir_passes(f)
 		note_restir_fallback(f, restir)
 		if restir {
-			return
+			return .Restir
 		}
 	}
 	gf.cascades = create_texture(
@@ -445,6 +447,7 @@ add_gi_passes :: proc(f: ^Frame) {
 	declare_probe_reads(f, p)
 	declare_gather_specular(f, p)
 	f.gi_diffuse, f.gi_specular = gf.diffuse.current, gf.specular.current
+	return .Screen_Cascades
 }
 
 // declare_gather_specular declares what a gather's specular light reads past the probes: the roughness and the sky's

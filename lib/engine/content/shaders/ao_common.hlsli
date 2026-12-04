@@ -1,7 +1,9 @@
 // What the ambient occlusion's searches share (see docs/rendering/ambient-occlusion.md#ambient-occlusion): gtao.hlsl, hbao.hlsl
 // and ssao.hlsl each read gtao_depth.hlsl's depth levels and the prepass's normals, find a pixel's occlusion within
 // the radius, and write it with the edges between surfaces for gtao_denoise.hlsl. Only the search between ao_begin
-// and ao_end differs. After XeGTAO's XeGTAO_MainPass and XeGTAO_CalculateEdges (Copyright (C) 2016-2021, Intel
+// and ao_end differs. Each search finds two occlusions from the same steps: the specular light's, by every occluder
+// to the radius, and the diffuse light's, by the occluders that the global illumination's rays miss (see
+// docs/rendering/ambient-occlusion.md#what-the-rays-trace). After XeGTAO's XeGTAO_MainPass and XeGTAO_CalculateEdges (Copyright (C) 2016-2021, Intel
 // Corporation; SPDX-License-Identifier: MIT).
 #ifndef AO_COMMON_HLSLI
 #define AO_COMMON_HLSLI
@@ -16,7 +18,9 @@
 // the depth was drawn with. noise is the blue noise texture, and noise_slice its slice, which moves the noise from frame
 // to frame and is 0 without temporal AA, which would average it. samples and steps are the level's search (see
 // Ao_Params): GTAO's slices, HBAO's directions or SSAO's samples, and the steps of each slice or direction, which SSAO
-// does not use.
+// does not use. untraced and untraced4 are gtao_depth.hlsl's untraced levels, and reach_meters, reach_growth and
+// reach_pixels are how far the occluders that the ray scene has count in the diffuse light's occlusion (see Ao_Reach).
+// A reach_meters of the radius or more counts every occluder to the radius, and the untraced levels are not read.
 struct Constants {
 	float4 right;
 	float4 up;
@@ -36,7 +40,12 @@ struct Constants {
 	uint noise_slice;
 	uint samples;
 	uint steps;
+	uint untraced4;
 	uint padding0;
+	uint4 untraced;
+	float reach_meters;
+	float reach_growth;
+	float reach_pixels;
 	uint padding1;
 };
 CN_PASS_CONSTANTS(Constants, constants);
@@ -65,6 +74,10 @@ float3 octahedral(float2 p) {
 
 uint level_index(uint level) {
 	return level < 4 ? constants.levels[level] : constants.level4;
+}
+
+uint untraced_index(uint level) {
+	return level < 4 ? constants.untraced[level] : constants.untraced4;
 }
 
 // level_depth is a pixel's view depth from a depth level, negative for the view model. The level differs between the
@@ -136,6 +149,10 @@ struct Ao_Pixel {
 	// stop at a hard edge.
 	float pixels;
 	float radius;
+	// How far the occluders that the ray scene has count for the diffuse light, at most the radius (see Ao_Reach), and
+	// whether that is the radius, when every occluder counts alike and the search finds one occlusion.
+	float reach;
+	bool full_reach;
 	// The pixel's spatiotemporal blue noise, whose two dimensions are independent and spread evenly over the screen.
 	// With temporal AA, every frame takes the next slice, and temporal AA averages the slices.
 	float2 noise;
@@ -157,7 +174,7 @@ bool ao_begin(uint3 id, out Ao_Pixel p) {
 	// The background is at the depth of a cleared pixel, near / 1e-7 or an orthographic view's far plane, and nothing
 	// occludes it.
 	if (is_orthographic(projection) ? z >= projection.w * 0.9999 : z >= projection.z * 1e7 * 0.5) {
-		cn_rw_texture(constants.output)[p.pixel] = 1;
+		cn_rw_texture(constants.output)[p.pixel] = float4(1, 1, 0, 0);
 		return false;
 	}
 	p.position = view_position(float2(p.pixel) + 0.5, z, p.view_model);
@@ -169,24 +186,46 @@ bool ao_begin(uint3 id, out Ao_Pixel p) {
 	float full_pixels = constants.radius / view_pixel_meters(projection, z, constants.size.y);
 	p.pixels = min(full_pixels, MAX_PIXELS);
 	if (p.pixels < MIN_PIXELS) {
-		cn_rw_texture(constants.output)[p.pixel] = 1;
+		cn_rw_texture(constants.output)[p.pixel] = float4(1, 1, 0, 0);
 		return false;
 	}
 	p.radius = constants.radius * p.pixels / full_pixels;
+	// The view model's light is the light around the camera, which traces no contacts, so every occluder counts.
+	float reach = max(max(constants.reach_meters, constants.reach_growth * z), constants.reach_pixels * view_pixel_meters(projection, z, constants.size.y));
+	p.full_reach = constants.reach_meters >= constants.radius || p.view_model || reach >= p.radius;
+	p.reach = p.full_reach ? p.radius : reach;
 	p.noise = blue_noise(constants.noise, uint2(p.pixel), constants.noise_slice);
 	return true;
 }
 
-// ao_falloff is how much an occluder at a distance counts: whole within the radius's first share, falling to none at
-// its end.
-float ao_falloff(Ao_Pixel p, float distance) {
-	return saturate((p.radius - distance) / (FALLOFF_SHARE * p.radius));
+// Ao_Step is a step's surface in view space, and the share of it that the ray scene does not have.
+struct Ao_Step {
+	float3 position;
+	float untraced;
+};
+
+// falloff is how much an occluder at a distance counts within a radius: whole within the radius's first share,
+// falling to none at its end.
+float falloff(float radius, float distance) {
+	return saturate((radius - distance) / (FALLOFF_SHARE * radius));
 }
 
-// ao_sample is the surface at a pixel that a step reads, at a level, in view space. It is false off the screen, and
-// from the world onto the view model or back: the view model is not where it seems to be, so it occludes only itself.
-bool ao_sample(Ao_Pixel p, int2 pixel, uint level, out float3 position) {
-	position = 0;
+// ao_falloff is how much an occluder at a distance counts for the specular light: every occluder, to the radius.
+float ao_falloff(Ao_Pixel p, float distance) {
+	return falloff(p.radius, distance);
+}
+
+// ao_diffuse_falloff is how much an occluder at a distance counts for the diffuse light: within the reach for the part
+// of it that the ray scene has, whose occlusion the rays already trace beyond it, and within the radius for the rest.
+float ao_diffuse_falloff(Ao_Pixel p, Ao_Step s, float distance) {
+	return lerp(falloff(p.reach, distance), falloff(p.radius, distance), s.untraced);
+}
+
+// ao_sample is the surface at a pixel that a step reads, at a level, in view space, with its untraced share where the
+// diffuse light needs it. It is false off the screen, and from the world onto the view model or back: the view model is
+// not where it seems to be, so it occludes only itself.
+bool ao_sample(Ao_Pixel p, int2 pixel, uint level, out Ao_Step s) {
+	s = (Ao_Step)0;
 	if (any(pixel < 0) || any(pixel > int2(constants.size) - 1)) {
 		return false;
 	}
@@ -194,15 +233,19 @@ bool ao_sample(Ao_Pixel p, int2 pixel, uint level, out float3 position) {
 	if ((z < 0) != p.view_model) {
 		return false;
 	}
-	position = view_position(float2(pixel) + 0.5, abs(z), p.view_model);
+	s.position = view_position(float2(pixel) + 0.5, abs(z), p.view_model);
+	if (!p.full_reach) {
+		s.untraced = cn_texture(NonUniformResourceIndex(untraced_index(level))).Load(int3(pixel >> level, 0)).r;
+	}
 	return true;
 }
 
-// ao_end writes a pixel's visibility, raised to the power. A pixel's estimate is noisy around the true value, above 1
-// too, so it is not clamped until the forward pass reads the denoised result; clamping each one first would darken
-// every open surface.
-void ao_end(Ao_Pixel p, float visibility) {
-	cn_rw_texture(constants.output)[p.pixel] = max(pow(max(visibility, 0), constants.power), 0.03);
+// ao_end writes a pixel's two visibilities, the diffuse light's and the specular light's, raised to the power. A
+// pixel's estimate is noisy around the true value, above 1 too, so it is not clamped until the forward pass reads the
+// denoised result; clamping each one first would darken every open surface.
+void ao_end(Ao_Pixel p, float diffuse, float specular) {
+	float2 visibility = max(pow(max(float2(diffuse, specular), 0), constants.power), 0.03);
+	cn_rw_texture(constants.output)[p.pixel] = float4(visibility, 0, 0);
 }
 
 #endif

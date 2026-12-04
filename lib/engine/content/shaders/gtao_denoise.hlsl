@@ -1,5 +1,5 @@
-// Ambient occlusion's denoiser (see docs/rendering/ambient-occlusion.md#ambient-occlusion): it averages gtao.hlsl's noisy result over
-// each pixel's 3x3 neighbors, weighted by how much each is on the pixel's surface, from gtao.hlsl's edges. One pass
+// Ambient occlusion's denoiser (see docs/rendering/ambient-occlusion.md#ambient-occlusion): it averages gtao.hlsl's noisy results,
+// the diffuse light's and the specular light's, over each pixel's 3x3 neighbors, weighted by how much each is on the pixel's surface, from gtao.hlsl's edges. One pass
 // runs with temporal AA, which averages the rest over time, and two without it. There is no history. After XeGTAO's
 // XeGTAO_Denoise (Copyright (C) 2016-2021, Intel Corporation; SPDX-License-Identifier: MIT).
 #include "cinnabar.hlsli"
@@ -32,8 +32,8 @@ float4 load_edges(int2 pixel) {
 	return unpack_edges(cn_texture(push.edges).Load(int3(clamp(pixel, 0, int2(push.size) - 1), 0)).r);
 }
 
-float load_value(int2 pixel) {
-	return cn_texture(push.source).Load(int3(clamp(pixel, 0, int2(push.size) - 1), 0)).r;
+float2 load_value(int2 pixel) {
+	return cn_texture(push.source).Load(int3(clamp(pixel, 0, int2(push.size) - 1), 0)).rg;
 }
 
 [numthreads(8, 8, 1)]
@@ -59,11 +59,10 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	float bottom_right = DIAGONAL_WEIGHT * (edges.y * right.w + edges.w * bottom.y);
 
 	float weight = push.blur;
-	float sum = load_value(pixel) * weight;
-	float4 sides = float4(load_value(pixel + int2(-1, 0)), load_value(pixel + int2(1, 0)), load_value(pixel + int2(0, -1)), load_value(pixel + int2(0, 1)));
-	float4 diagonals = float4(load_value(pixel + int2(-1, -1)), load_value(pixel + int2(1, -1)), load_value(pixel + int2(-1, 1)), load_value(pixel + int2(1, 1)));
+	float2 sum = load_value(pixel) * weight;
 	float4 diagonal_weights = float4(top_left, top_right, bottom_left, bottom_right);
-	sum += dot(sides, edges) + dot(diagonals, diagonal_weights);
+	sum += load_value(pixel + int2(-1, 0)) * edges.x + load_value(pixel + int2(1, 0)) * edges.y + load_value(pixel + int2(0, -1)) * edges.z + load_value(pixel + int2(0, 1)) * edges.w;
+	sum += load_value(pixel + int2(-1, -1)) * diagonal_weights.x + load_value(pixel + int2(1, -1)) * diagonal_weights.y + load_value(pixel + int2(-1, 1)) * diagonal_weights.z + load_value(pixel + int2(1, 1)) * diagonal_weights.w;
 	weight += dot(edges, float4(1, 1, 1, 1)) + dot(diagonal_weights, float4(1, 1, 1, 1));
-	cn_rw_texture(push.output)[pixel] = sum / weight;
+	cn_rw_texture(push.output)[pixel] = float4(sum / weight, 0, 0);
 }

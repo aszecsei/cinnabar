@@ -1,5 +1,7 @@
 package render
 
+import "core:math"
+
 import "cinnabar:core"
 import "cinnabar:core/gpu"
 
@@ -7,7 +9,8 @@ import "cinnabar:core/gpu"
 // quality chooses, from the prepass's depth and normals on the compute queue. A pass turns the depth into view depth
 // and four smaller levels, the technique's search finds the occlusion and the edges between surfaces, and the denoiser
 // blurs it within each surface. It keeps no history: with temporal AA, its noise changes from frame to frame and
-// temporal AA averages it. The forward pass scales the indirect light by it.
+// temporal AA averages it. The forward pass scales the indirect light by it: the specular light by every occluder's
+// occlusion, and the diffuse light by the occluders that the global illumination's rays miss (see Ao_Reach).
 
 // The engine's ambient occlusion shaders, by their .meta files: the depth levels and the denoiser that every technique
 // shares, and each technique's search.
@@ -23,8 +26,12 @@ AO_SEARCH_SHADERS :: [Ao_Technique]string {
 // The view depth's levels, each half the size of the one before. Matches LEVELS in gtao.hlsl.
 AO_DEPTH_LEVELS :: 5
 AO_DEPTH_FORMAT :: gpu.Format.R32_Float
-// The occlusion, noisy and denoised. It is not clamped to 1 until the forward pass reads it.
-AO_FORMAT :: gpu.Format.R16_Float
+// The share of each depth level's texel whose surface the ray scene does not have, from the prepass's mark (see
+// ROUGHNESS_FORMAT).
+AO_UNTRACED_FORMAT :: gpu.Format.R8_Unorm
+// The occlusion, noisy and denoised: r for the diffuse light, by the occluders within Ao_Reach, and g for the specular
+// light, by every occluder. It is not clamped to 1 until the forward pass reads it.
+AO_FORMAT :: gpu.Format.RG16_Float
 // How much each pixel's four neighbors are on its surface, two bits each.
 AO_EDGES_FORMAT :: gpu.Format.R8_Unorm
 // The depth pass's group covers this many pixels on each side: 8x8 threads of 2x2 pixels.
@@ -72,6 +79,37 @@ AO_PARAMS := [Ao_Technique][Quality_Level]Ao_Params {
 	},
 }
 
+// Ao_Reach is how far the occluders that the ray scene has count in the diffuse light's occlusion: at least meters, or
+// growth meters for each meter of the pixel's view depth, or pixels at its depth, whichever is farthest, and never past
+// the radius. The occluders that the ray scene does not have, instance sets, patch surfaces and particles, count to
+// the radius. A reach of the radius or more counts every occluder to the radius, as the specular light's occlusion
+// does.
+Ao_Reach :: struct {
+	meters: f32,
+	growth: f32,
+	pixels: f32,
+}
+
+// ao_reach is the reach for the global illumination's technique that ran, at its level (see
+// docs/rendering/ambient-occlusion.md#what-the-rays-trace). The split cascades' rays start SPLIT_BIAS pixels off the
+// surface, but their light is a cell's, and the cells grow with the distance as their levels do, so the occluders
+// count within the pixel's cell. Every other technique counts every occluder to the radius, and so does a frame
+// without global illumination. ReSTIR GI's rays trace each pixel's contacts from RESTIR_BIAS pixels off. Against
+// Cycles, a reach of those pixels was no nearer than the radius, so ReSTIR GI keeps the radius (see
+// docs/rendering/reference-scenes.md#the-contacts).
+ao_reach :: proc(technique: Gi_Technique, level: Quality_Level, radius: f32) -> Ao_Reach {
+	#partial switch technique {
+	case .Split_Cascades:
+		params := GI_SPLIT_PARAMS[level]
+		return {
+			meters = math.ldexp(f32(1), int(params.voxel)),
+			growth = 1 / f32(params.distance),
+			pixels = SPLIT_BIAS,
+		}
+	}
+	return {meters = radius}
+}
+
 // Ao_Settings are a frame's ambient occlusion, in Frame_Settings, from the Ambient_Occlusion settings. Zero gives the defaults.
 Ao_Settings :: struct {
 	off:       bool,
@@ -106,6 +144,11 @@ Ao_Depth_Constants :: struct {
 	view_model_near: f32,
 	far:             f32,
 	view_model_far:  f32,
+	// The prepass's roughness target, whose g marks the surfaces that the ray scene does not have, plus 1, or 0 for a
+	// view without the untraced levels.
+	marks:           u32,
+	untraced4:       u32,
+	untraced:        [4]u32,
 }
 
 // Ao_Constants matches Constants in ao_common.hlsli.
@@ -129,8 +172,14 @@ Ao_Constants :: struct {
 	noise_slice: u32,
 	samples:     u32,
 	steps:       u32,
-	padding:     [2]u32,
+	untraced4:   u32,
+	padding0:    u32,
+	untraced:    [4]u32,
+	reach:       Ao_Reach,
+	padding1:    u32,
 }
+
+#assert(size_of(Ao_Constants) == 192)
 
 // Ao_Denoise_Push matches Push in gtao_denoise.hlsl.
 @(private = "file")
@@ -143,9 +192,9 @@ Ao_Denoise_Push :: struct {
 }
 
 // Ao_Frame is what one view's ambient occlusion passes need, in frame memory: the camera's, in Frame.ao, or a
-// reflection probe capture's face's (see ao_face). depth and normals are the view's prepass's, output is the
+// reflection probe capture's face's (see ao_face). depth, normals and marks are the view's prepass's, output is the
 // denoiser's result, which the view's forward pass reads, and queue and names are the passes' queue and names: the
-// depth's, the search's and the denoiser's.
+// depth's, the search's and the denoiser's. A view without marks has no untraced levels, and its reach is the radius.
 @(private)
 Ao_Frame :: struct {
 	frame:           ^Frame,
@@ -157,7 +206,9 @@ Ao_Frame :: struct {
 	size:            [2]u32,
 	depth:           Texture,
 	normals:         Texture,
+	marks:           Texture,
 	levels:          [AO_DEPTH_LEVELS]Texture,
+	untraced:        [AO_DEPTH_LEVELS]Texture,
 	raw:             Texture,
 	edges:           Texture,
 	denoise:         [AO_DENOISE_PASSES]Ao_Denoise_Pass,
@@ -267,6 +318,7 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		size          = f.size,
 		depth         = f.depth,
 		normals       = f.normals,
+		marks         = f.roughness,
 		denoise_count = temporal ? AO_DENOISE_PASSES_TEMPORAL : AO_DENOISE_PASSES,
 	}
 	af.depth_constants = {
@@ -278,20 +330,22 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		view_model_far  = f.view_model_projection.w,
 	}
 	af.constants = {
-		right       = {right.x, right.y, right.z, 0},
-		up          = {up.x, up.y, up.z, 0},
-		forward     = {forward.x, forward.y, forward.z, 0},
-		projection  = f.projection,
-		view_model  = f.view_model_projection,
-		size        = f.size,
-		jitter      = f.jitter,
-		radius      = radius,
-		power       = settings.power > 0 ? settings.power : DEFAULT_AO_POWER,
-		noise       = gpu.read_index(noise),
+		right = {right.x, right.y, right.z, 0},
+		up = {up.x, up.y, up.z, 0},
+		forward = {forward.x, forward.y, forward.z, 0},
+		projection = f.projection,
+		view_model = f.view_model_projection,
+		size = f.size,
+		jitter = f.jitter,
+		radius = radius,
+		power = settings.power > 0 ? settings.power : DEFAULT_AO_POWER,
+		noise = gpu.read_index(noise),
 		// Without temporal AA nothing averages the noise over time, so it stays where it is.
 		noise_slice = temporal ? f.state.ao_frame % BLUE_NOISE_SLICES : 0,
-		samples     = AO_PARAMS[settings.technique][settings.level].samples,
-		steps       = AO_PARAMS[settings.technique][settings.level].steps,
+		samples = AO_PARAMS[settings.technique][settings.level].samples,
+		steps = AO_PARAMS[settings.technique][settings.level].steps,
+		// Until the global illumination's passes are added, which set_ao_reach follows.
+		reach = {meters = radius},
 	}
 	create_ao_textures(f.graph, af)
 	add_ao_view_passes(f.graph, af)
@@ -299,12 +353,25 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 	f.ambient_occlusion = af.output
 }
 
+// set_ao_reach sets the camera's reach for the global illumination's technique that ran this frame, once its passes
+// are added, as add_gi_passes gives it: a frame that falls back to the screen cascades counts every occluder. The
+// search's constants are uploaded when it runs, after this.
+@(private)
+set_ao_reach :: proc(f: ^Frame, technique: Gi_Technique) {
+	if f.ao == nil {
+		return
+	}
+	level := f.gi != nil ? f.gi.settings.level : .Low
+	f.ao.constants.reach = ao_reach(technique, level, f.ao.constants.radius)
+}
+
 // ao_face adds a reflection probe capture's face's ambient occlusion, from the camera's (see
 // docs/rendering/lighting-and-shadows.md#reflection-probes): the same search, radius and power, from the face's own
 // depth and normals, a 90° view of size pixels along axes (right, up and forward) from REFLECTION_PROBE_NEAR, with no
 // jitter and a noise that stays, since nothing averages a capture over time, so the denoiser takes all of its passes.
-// It runs on the graphics queue, between the face's prepass and its forward pass, in passes named for the probes. It is
-// nil without the camera's ambient occlusion.
+// It runs on the graphics queue, between the face's prepass and its forward pass, in passes named for the probes. A
+// face's indirect light is the world probes' or the ambient light, which trace no contacts, so every occluder counts to
+// the radius, and it has no untraced levels. It is nil without the camera's ambient occlusion.
 @(private)
 ao_face :: proc(f: ^Frame, axes: [3][3]f32, size: u32, depth, normals: Texture) -> ^Ao_Frame {
 	if f.ao == nil {
@@ -315,7 +382,8 @@ ao_face :: proc(f: ^Frame, axes: [3][3]f32, size: u32, depth, normals: Texture) 
 	af.queue = .Graphics
 	af.names = {"reflection probe ao depth", "reflection probe ao", "reflection probe ao denoise"}
 	af.size = {size, size}
-	af.depth, af.normals = depth, normals
+	af.depth, af.normals, af.marks = depth, normals, 0
+	af.untraced = {}
 	af.denoise_count = AO_DENOISE_PASSES
 	af.depth_constants.size = af.size
 	af.depth_constants.near, af.depth_constants.view_model_near =
@@ -329,12 +397,16 @@ ao_face :: proc(f: ^Frame, axes: [3][3]f32, size: u32, depth, normals: Texture) 
 	af.constants.size = af.size
 	af.constants.jitter = {}
 	af.constants.noise_slice = 0
+	af.constants.reach = {
+		meters = af.constants.radius,
+	}
 	create_ao_textures(f.graph, af)
 	add_ao_view_passes(f.graph, af)
 	return af
 }
 
-// create_ao_textures makes a view's depth levels, its search's results and its denoiser's outputs.
+// create_ao_textures makes a view's depth levels, with its marks their untraced levels, its search's results and its
+// denoiser's outputs.
 @(private = "file")
 create_ao_textures :: proc(g: ^Graph, af: ^Ao_Frame) {
 	for &level, i in af.levels {
@@ -344,6 +416,12 @@ create_ao_textures :: proc(g: ^Graph, af: ^Ao_Frame) {
 			g,
 			{size = size, format = AO_DEPTH_FORMAT, label = "ambient occlusion depth"},
 		)
+		if af.marks != 0 {
+			af.untraced[i] = create_texture(
+				g,
+				{size = size, format = AO_UNTRACED_FORMAT, label = "ambient occlusion untraced"},
+			)
+		}
 	}
 	af.raw = create_texture(
 		g,
@@ -369,9 +447,20 @@ add_ao_view_passes :: proc(g: ^Graph, af: ^Ao_Frame) {
 	for level in af.levels {
 		write(g, p, level)
 	}
+	if af.marks != 0 {
+		read(g, p, af.marks)
+		for level in af.untraced {
+			write(g, p, level)
+		}
+	}
 	p = add_compute_pass(g, af.names[1], run_ao_search, af, queue = af.queue)
 	for level in af.levels {
 		read(g, p, level)
+	}
+	if af.marks != 0 {
+		for level in af.untraced {
+			read(g, p, level)
+		}
 	}
 	read(g, p, af.normals)
 	write(g, p, af.raw)
@@ -408,6 +497,17 @@ run_ao_depth :: proc(ctx: ^Pass_Context) {
 			constants.level4 = index
 		}
 	}
+	if af.marks != 0 {
+		constants.marks = gpu.read_index(gpu_texture(g, af.marks)) + 1
+		for level, i in af.untraced {
+			index := gpu.write_index(gpu_texture(g, level))
+			if i < 4 {
+				constants.untraced[i] = index
+			} else {
+				constants.untraced4 = index
+			}
+		}
+	}
 	upload, ok := r.platform.gpu_upload(size_of(Ao_Depth_Constants), gpu.PASS_CONSTANTS_ALIGN)
 	if !ok {
 		return
@@ -429,6 +529,21 @@ run_ao_search :: proc(ctx: ^Pass_Context) {
 			constants.levels[i] = index
 		} else {
 			constants.level4 = index
+		}
+	}
+	if af.marks != 0 {
+		for level, i in af.untraced {
+			index := gpu.read_index(gpu_texture(g, level))
+			if i < 4 {
+				constants.untraced[i] = index
+			} else {
+				constants.untraced4 = index
+			}
+		}
+	} else {
+		// Without the untraced levels, every occluder counts to the radius.
+		constants.reach = {
+			meters = constants.radius,
 		}
 	}
 	constants.normals = gpu.read_index(gpu_texture(g, af.normals))

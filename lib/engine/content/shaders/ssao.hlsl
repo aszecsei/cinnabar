@@ -23,7 +23,8 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	float3 bitangent = cross(p.normal, tangent);
 
 	uint samples = constants.samples;
-	float occlusion = 0;
+	// x for the specular light and y for the diffuse.
+	float2 occlusion = 0;
 	[loop] for (uint i = 0; i < samples; i++) {
 		// A cosine-weighted point of a Fibonacci spiral over the hemisphere, turned by the noise, so the points count
 		// as the ambient light weighs them.
@@ -40,13 +41,15 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		}
 		float2 target_pixels = screen_pixels(target, p.view_model);
 		float pixels = length(target_pixels - (float2(p.pixel) + 0.5));
-		float3 surface;
+		Ao_Step surface;
 		if (!ao_sample(p, int2(target_pixels), level_at(max(pixels, 1)), surface)) {
 			continue;
 		}
-		if (surface.z < target.z * (1 - DEPTH_BIAS)) {
-			occlusion += ao_falloff(p, length(surface - p.position));
+		if (surface.position.z < target.z * (1 - DEPTH_BIAS)) {
+			float distance = length(surface.position - p.position);
+			occlusion += float2(ao_falloff(p, distance), ao_diffuse_falloff(p, surface, distance));
 		}
 	}
-	ao_end(p, 1 - occlusion / samples);
+	float2 visibility = 1 - occlusion / samples;
+	ao_end(p, visibility.y, visibility.x);
 }
