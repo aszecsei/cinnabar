@@ -112,7 +112,7 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 		float weight;
 		int strongest;
 		float3 reflected = reflect(-inputs.view, inputs.normal);
-		reflection_probe_specular(i.world, i.position, reflected, 0, weight, strongest);
+		reflection_probe_specular(i.world, i.position, inputs.normal, reflected, 0, false, 0, weight, strongest);
 		return (strongest < 0 ? float3(1, 0.1, 0.1) : hash_color(uint(strongest) + 1)) * lambert;
 	}
 #if SHADING_HAS_BASE_COLOR
@@ -138,6 +138,11 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	// rough surfaces, where the probes fade out. The ambient occlusion takes away from both. The occlusion is the opaque
 	// surfaces', from the prepass, so a transparent surface has none, and the global illumination's specular light is
 	// theirs too, so a transparent surface reflects the probes and the sky along its own normal.
+	//
+	// The probes' light is dimmed by the irradiance at the surface over their own, where the frame knows it (see
+	// reflection_probe_scale): an opaque surface's is the global illumination's diffuse light at its pixel, and a
+	// transparent surface's, which the opaque surfaces' pixels are not, the world probes' at its own point, when they
+	// run. Without either, the probes' light is as their cubes hold it.
 #if MATERIAL_TRANSPARENT
 	float occlusion = 1;
 #else
@@ -149,15 +154,22 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	if (frame.capture != 0 && frame.gi == 0) {
 		indirect = capture_indirect(p.position, p.normal, reflected, roughness);
 	} else {
-		float probe_weight;
-		int strongest;
-		float3 probes = reflection_probe_specular(p.position, i.position, reflected, roughness, probe_weight, strongest);
+		indirect.diffuse = frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(i.position.xy, 0)).rgb : ambient_light(frame.ambient, p.normal);
 #if MATERIAL_TRANSPARENT
 		bool gi_specular = false;
+		float3 irradiance = 0;
+		bool by_irradiance = false;
+		if (frame.world_probes != 0 && frame.reflection_probe_count != 0) {
+			by_irradiance = sample_probes(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p.position, p.normal, p.normal, false, irradiance);
+		}
 #else
 		bool gi_specular = frame.gi != 0;
+		float3 irradiance = indirect.diffuse;
+		bool by_irradiance = frame.gi != 0;
 #endif
-		indirect.diffuse = frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(i.position.xy, 0)).rgb : ambient_light(frame.ambient, p.normal);
+		float probe_weight;
+		int strongest;
+		float3 probes = reflection_probe_specular(p.position, i.position, p.normal, reflected, roughness, by_irradiance, irradiance, probe_weight, strongest);
 		if (gi_specular) {
 			float fade = 1 - smoothstep(frame.reflection_probe_rough_start, frame.reflection_probe_rough_end, roughness);
 			indirect.specular = probes * fade + cn_texture(push.gi_specular).Load(int3(i.position.xy, 0)).rgb * (1 - probe_weight * fade);

@@ -145,6 +145,7 @@ add_transparency_passes :: proc(f: ^Frame) {
 		declare_scene_draws(f, p)
 		declare_texture_feedback(g, p, f.texture_pool)
 		declare_lighting(f, p, opaque = false)
+		declare_probe_reads(f, p)
 		read(g, p, f.moments_zeroth)
 		read(g, p, f.moments)
 		if sprites {
@@ -169,6 +170,7 @@ add_transparency_passes :: proc(f: ^Frame) {
 		declare_scene_draws(f, p)
 		declare_texture_feedback(g, p, f.texture_pool)
 		declare_lighting(f, p, opaque = false)
+		declare_probe_reads(f, p)
 	}
 }
 

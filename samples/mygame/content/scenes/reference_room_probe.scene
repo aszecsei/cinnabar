@@ -1,0 +1,75 @@
+# The reference room with a reflection probe (see docs/rendering/reference-scenes.md#the-room-with-a-probe): the scene
+# of reference_room.scene, with one probe that fills the room and whose projection box is its walls. The walls are
+# glossy, at roughness 0.2, so they take the probe's light, and Cycles' render of the room,
+# samples/mygame/reference/room/reference.png, has their true reflections. The probe is Realtime, so its cube follows
+# the GI as it settles. Compare with just reference room, with the Game view's reflections at Probes. Blender's +z is
+# this scene's +y, and its +y this scene's -z, as the glTF exporter and the cooker's mirror of x leave it. Positions are
+# raw World_Position values in units of 2^-24 m. The editor writes this file; see
+# docs/editor/document-and-scenes.md#scenes.
+scene 4
+
+entity 7ef0000000000001
+name = "Camera"
+component 1 Transform
+	position = [0, 0, 335544320]
+	rotation = [0, 1, 0, 0]
+	scale = [1, 1, 1]
+component 32 Camera
+	vertical_fov = 0.2495028
+	near = 0.1
+
+entity 7ef0000000000002
+name = "Global Volume"
+component 1 Transform
+	position = [0, 0, 0]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 42 Volume
+	shape = Global
+component 49 Environment
+	background = [0, 0, 0]
+	sky = [0, 0, 0]
+	ground = [0, 0, 0]
+	ambient_intensity = 0
+component 44 Exposure
+	mode = Manual
+	exposure = 2
+component 45 Tone_Mapping
+	tone_mapper = AgX
+
+entity 7ef0000000000003
+name = "Sun"
+component 1 Transform
+	position = [73589056, 0, 189135440]
+	rotation = [0, -0.8297303, 0, 0.5581645]
+	scale = [1, 1, 1]
+component 34 Directional_Light
+	color = [1, 1, 1]
+	intensity = 1
+	cast_shadows = true
+	angular_diameter = 0.526
+
+entity 7ef0000000000004
+name = "Room"
+component 1 Transform
+	position = [0, 0, 0]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 33 Mesh_Renderer
+	mesh = $89c604aed22aa8ac285313810c6d4365
+	materials.0 = $fe81c4a52592438caefcdf5191027570
+	materials.1 = $1876322a887e443397a4082667378a91
+	cast_shadows = true
+
+entity 7ef0000000000005
+name = "Reflection Probe"
+component 1 Transform
+	position = [0, 0, 323995360]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+component 54 Reflection_Probe
+	extent = [2.2, 2.2, 10.9]
+	blend_distance = 0.25
+	box_projection = true
+	projection_extent = [1.942, 1.942, 10.63]
+	update = Realtime

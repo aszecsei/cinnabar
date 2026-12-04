@@ -94,7 +94,7 @@ What they show:
 
 ### Reflection probes
 
-`Reflection_Technique.Probes`, the Low preset's reflections, which also run under the [screen-space](#screen-space-reflections) and [traced](#ray-traced-reflections) reflections and fill in where their rays find nothing (`reflection_probes.odin`, `material_reflections.hlsli`, `reflection_probe_face.hlsl`, `cube_downsample.hlsl`): cubemaps captured at placed points, prefiltered by roughness, and looked up for each pixel in the forward pass with a box projection. Where no probe counts, the sky's [cubemap](sky.md#specular-light) fills in.
+`Reflection_Technique.Probes`, the Low preset's reflections, which also run under the [screen-space](#screen-space-reflections) and [traced](#ray-traced-reflections) reflections and fill in where their rays find nothing (`reflection_probes.odin`, `material_reflections.hlsli`, `reflection_probe_face.hlsl`, `cube_downsample.hlsl`, `reflection_probe_irradiance.hlsl`): cubemaps captured at placed points, prefiltered by roughness, and looked up for each pixel in the forward pass with a box projection. Where the frame knows the irradiance at a pixel, a probe's light is dimmed by that irradiance over the probe's own, so a probe in sun does not light a surface in shade. Where no probe counts, the sky's [cubemap](sky.md#specular-light) fills in.
 
 - **The component:** `Reflection_Probe` (54) has these fields:
   - `extent` is the influence box's half size along its entity's x, y and z (0 means `DEFAULT_PROBE_EXTENT`, 5 m), scaled by its `Transform`.
@@ -138,8 +138,11 @@ What they show:
   - **The copy** (`reflection probe copy`) writes the face into mip 0 of the source cube. Where the face drew nothing, it writes the sky's cubemap's light along the texel.
 - **After the last face:**
   - The source's mip chain is made one pass per mip, each mip the mean of the one before it (`reflection probe downsample`).
+  - **The probe's irradiance** (`reflection probe irradiance`): one group of 256 threads sums the source's first mip that is at most `REFLECTION_PROBE_IRRADIANCE_FACE` (16) texels wide, each texel by its solid angle. It keeps the [ambient light](sky.md#ambient-light)'s form, a constant and a gradient, which is the irradiance over π, in the units of the GI's diffuse light. It writes the four float4s at the spare cube's index of a buffer of `REFLECTION_PROBE_IRRADIANCE_STRIDE` (64) bytes a cube, with 1 in the first one's w. The buffer starts zeroed, so a cube whose capture has not summed it reads as unwritten.
+    - The irradiance is the cube's own, not the [world probes](global-illumination.md#world-probes)' at the probe's position. It is the light that the lookup samples, and every GI technique can use it, but the world probes run only with the split cascades or ReSTIR and `Ray_Query`.
+    - It is kept by the cube's index, beside the cube, not in the probe's record. The GPU sums it, so a record would have to wait a frame or more for a readback, and a `Realtime` probe would pair a new cube with an older cube's irradiance. By the cube's index, the irradiance changes in the same frame as the cube.
   - The sky's [prefilter](sky.md#specular-light) convolves the source into the spare cube, from a mirror at mip 0 to roughness 1 at the last.
-  - The probe uses that cube from that frame's view on: the frame's records give the probe the spare cube, which the view's lookups read after the prefilter, and a face looks no probe up. Its old cube, or a cube that no slot holds, becomes the spare once the frame executes. So a probe's cube never changes while a frame reads it.
+  - The probe uses that cube from that frame's view on: the frame's records give the probe the spare cube, which the view's lookups read after the prefilter, and a face looks no probe up. Its old cube, or a cube that no slot holds, becomes the spare once the frame executes. So a probe's cube and its irradiance never change while a frame reads them.
   - The cube records the frame and the host's time (`platform.time_seconds`) when it finished, which the editor shows as when the probe was captured (`reflection_probe_state`).
 - **Binning:** the records of the probes with a cube are in the upload ring, in this order: highest priority first, then the smallest box, so a room's probe wins over the hall around it, then by slot.
   - The cluster pass tests each probe's turned influence box against the cluster's box, using the box around it in view space. `probe_reaches_box` is the matching Odin test.
@@ -147,23 +150,42 @@ What they show:
 - **The lookup** (`reflection_probe_specular`): the forward pass finds its cluster from its point, as it does for the lights, so the view model and the transparent surfaces get their probes too.
   - Each probe's weight is its box's fade at the point, times what the probes before it left, until the weights reach 1.
   - A probe samples its cube along the reflection, at the mip for the surface's roughness, times its intensity. With a projection box, the reflection is box-projected first.
+  - **The scale** (`reflection_probe_scale`): where the irradiance at the point is known, each probe's light is scaled by the luminance of that irradiance over the luminance of the cube's own along the same normal, from 0 to `REFLECTION_PROBE_MAX_SCALE` (1). A cube whose irradiance is unwritten is not scaled.
+  - **The cube's irradiance along the normal** (`reflection_probe_cube_luminance`) is Hazel's non-linear reconstruction (Geomerics, 2015) from the luminance of the constant `c` and the gradient `G`: `c · (a + (1 − a)(p + 1)q^p)`, with `r = |G| / 2c`, `a = (1 − r) / (1 + r)`, `p = 1 + 2r` and `q = (1 + n·Ĝ) / 2`.
   - The rest of the light comes from the sky's cubemap.
-- **With the GI**, on opaque surfaces, the probes blend over the GI's specular light below a roughness fade, from `rough_start` to `rough_end`, so rough surfaces keep the GI's dynamic occlusion. The ambient occlusion scales the probes' light, which has no local occlusion of its own. Transparent surfaces take the probes and then the sky's cubemap, never the GI's specular light.
-- **The capture's brightness**, measured in Intel's Sponza with the probe that fills its courtyard, `Realtime`. A mirror, 4 m by 3 m, stood in the courtyard and reflected the arcade behind the camera, through the probe. The reference is the arcade itself, seen from the camera's image across the mirror's plane with the mirror taken away, flipped. Both views had a manual exposure, no tone mapping, bloom or clouds, and the reflections at `Probes`. The table gives the mirror's mean linear luminance over the reference's, for the arcade above the floor and for the floor. The mirror's reflectance is about 0.95.
+- **The irradiance at the point** is the GI's:
+  - An opaque surface takes the GI's diffuse light at its pixel.
+  - A transparent surface takes the world probes' irradiance at its own point along its normal, where the world probes run for the frame. The pixel's diffuse light is the opaque surface's behind it.
+  - Without the GI, or for a transparent surface without the world probes or outside their levels, the probes' light is not scaled.
+- **Why the scale is taken this way:**
+  - **Along the normal:** the GI's diffuse light is the irradiance around the pixel's normal, so the cube's irradiance is taken around the same normal.
+  - **Non-linear:** a cube that one light outshines has a gradient up to twice its constant. The linear form `c + G·n`, clamped at 0, then falls to 0 for the normals more than 120° from that light, whatever else the cube holds, and the scale there goes to its cap: the probe's light is not dimmed at all. The reconstruction keeps `c` as its mean over the normals and, for a small gradient, `G / 3` as its first moment, as the linear form does, and stays above 0. Where the linear form is exact, it is off by up to c/3: for an even hemisphere of light, it gives 2.33c facing the light against 2c, 0.83c sideways against c, and c/3 facing away against 0.
+  - **Luminance:** one ratio for all three channels keeps the cube's color. A ratio for each channel divides by a channel near 0 on a colored surface, such as the reference room's blue wall at (0.054, 0.025, 0.8). With the cube's irradiance in its linear form, in the room at Ultra, the per-channel ratio was 0.03 stops nearer Cycles on the glossy walls, but the end wall, which takes no probe's light, moved by as much, through the feedback below. In the courtyard, the two ratios were within 1%.
+  - **At most 1:** the scale only dims. The GI reads the lit screen, so a probe's light scaled up raises the GI's diffuse light that scales it the next frame. In the [room with a probe](reference-scenes.md#the-room-with-a-probe) at Ultra, with the cube's irradiance in its linear form, a cap of 2 took the glossy east wall from 0.41 to 1.05 stops brighter than Cycles, and a cap of 4 to 1.87. The end wall, at roughness 0.5, which takes no probe's light, rose by 0.31 and 0.91 stops.
+  - **No floor:** a pixel with no indirect light has nothing lit to reflect.
+- **With the GI**, on opaque surfaces, the probes blend over the GI's specular light below a roughness fade, from `rough_start` to `rough_end`, so rough surfaces keep the GI's dynamic occlusion. The ambient occlusion scales the probes' light after the scale, since the probes have no local occlusion of their own. Transparent surfaces take the probes and then the sky's cubemap, never the GI's specular light.
+- **The scale in Sponza's courtyard** ([#740](https://github.com/aszecsei/cinnabar/issues/740)), with the probe that fills the courtyard, `Realtime`. The courtyard's floor is in sun and its arcades in shade. A mirror, 4 m by 3 m, metallic at roughness 0, stands 1.5 m in front of the camera at (-2.3, 1.5, -0.5) and reflects the arcade behind the camera through the probe. The reference is the arcade itself, seen from the camera's image across the mirror's plane with the mirror taken away, flipped. Both views have a manual exposure, no tone mapping, bloom or clouds, and the reflections at `Probes`. The table gives the mirror's mean linear luminance over the reference's, for the arcade above the floor and for the sunlit floor, from 4 screenshots at 1280 × 720 on an RTX 5090. The mirror's reflectance is about 0.95, so a mirror that is right reads about 0.95.
 
-  | Quality | Arcade, without the GI in captures | Arcade, with it | Floor, without | Floor, with |
+  | Quality and GI | Arcade, without the scale | Arcade, with it | Floor, without | Floor, with |
   |---|---|---|---|---|
-  | Ultra, voxel cones | 10.5 | 1.92 | 2.53 | 1.31 |
-  | Low, voxel cones | 8.9 | 1.79 | 2.46 | 1.27 |
-  | Ultra, screen cascades | 2.28 | 1.80 | 1.56 | 1.52 |
-  | Low, screen cascades | 2.21 | 1.93 | 1.56 | 1.54 |
+  | Ultra, ReSTIR | 2.75 | 1.62 | 1.06 | 0.57 |
+  | High, split cascades | 2.79 | 1.85 | 1.01 | 0.63 |
+  | Low, split cascades | 2.49 | 1.30 | 0.99 | 0.46 |
+  | Ultra, screen cascades | 2.03 | 2.03 | 1.46 | 1.46 |
+  | Low, screen cascades | 2.13 | 2.13 | 1.43 | 1.43 |
+  | Ultra, voxel cones | 2.49 | 0.53 | 1.01 | 0.24 |
+  | Low, voxel cones | 2.35 | 0.33 | 0.99 | 0.13 |
 
-  - With the shadows off in both views, the voxel cones' ratios were 1.59 for the arcade and 1.08 for the floor. So part of what is left is the capture's own shadow view, which lights the floor under the arcade where the camera's shadows do not.
-  - The faces' own ambient occlusion on top of the voxel cones took the arcade's ratio only from 1.92 to 1.81, for 14 to 34 µs a face, so the faces take it only where their light is the ambient light.
-- **The fade's range** is 0.2 to 0.45 at every level. It comes from the same courtyard, from the frame's mean linear luminance with the probes over the frame without them, at three views: the courtyard from its end, the arcade, and the nave.
-  - Before captures had GI, with the fade at 0.5 to 0.8, Sponza's stone, at roughness 0.5 to 0.75, took the captures' unoccluded light: at Ultra with the voxel cones, the frame's mean brightness rose from 52 to 70, and the columns and arches turned milky.
-  - With GI in the captures, the fade at 0.5 to 0.8 still made the frame brighter with the voxel cones, at every level: by 5 to 10% in the view of the courtyard, 2 to 7% in the nave, and 0.4 to 1% at the arcade. With the screen cascades it changed the frame by -2 to +1%, and with the split cascades by +1 to +2%.
-  - From 0.2 to 0.45, the stone and the curtains keep the GI's specular light, and the probes change the frame by at most 0.1%, or 2% with the split cascades. Only glossy surfaces take the probe.
+  - **Without the scale**, the cube's shade is 2.0 to 2.8 times as bright as the scene's, and its sunlit floor is right with every technique but the screen cascades. With the shadows off in both views, the excess is smaller, so part of it is the capture's own shadow view, which lights the floor under the arcade where the camera's shadows do not. The faces' own ambient occlusion on top of the voxel cones takes little of it away, for 14 to 34 µs a face, so the faces take it only where their light is the ambient light.
+  - **With the split cascades and ReSTIR**, the scale at the mirror is 0.47 to 0.67. It takes the arcade's reflection from 2.5 to 2.8 times the arcade to 1.3 to 1.9, and the sunlit floor's from 1.0 to 0.46 to 0.63. One scale dims the cube's sun and shade alike, so the floor goes about as far too dark as the arcade comes nearer.
+  - **With the screen cascades**, the faces take only the ambient light and the sky's cubemap, so the cube's irradiance is less than the GI's at the mirror, and the scale stays at 1. With the cube's irradiance in its linear form, a cap of 0.25 dimmed the mirror by exactly 4, so the scale runs there.
+  - **With the voxel cones**, the cones' diffuse light at the mirror is 0.13 to 0.23 of the cube's irradiance, so the scale takes the arcade to 0.33 to 0.53 and the floor to 0.13 to 0.24.
+  - **The mirror turned around**, at the same place and seen from its other side, reflects the courtyard's other arcade, whose floor is in shade too, 7 to 55 times darker than the first view. There the probe in sun lit the reflection 1.7 to 3.5 times as bright as the scene without the scale, and the scale of 0.13 to 0.26 takes it to 0.31 to 0.64, at Ultra with ReSTIR and at High with the split cascades.
+- **The room with a probe** ([Reference scenes](reference-scenes.md#the-room-with-a-probe)), against Cycles, at Ultra with ReSTIR, at High with the split cascades and at Low with the screen cascades: the scale is at least 1 on the room's glossy walls, so it stays at 1, and every region is within 0.02 stops of the room without the scale.
+- **A pane in a dark room** under a bright probe: in the reference room, a `Realtime` probe without a projection box stands by the sunlit patch, and a pane of the glass scene's glass, 1.2 m by 1.4 m and turned 45°, stands in shade 2.7 m from it, inside its box. At High with the split cascades, the pane's mean was 0.20 stops brighter than with the reflections off without the scale, and 0.09 with it. With the cube's irradiance in its linear form, the opaque surfaces' scale alone, behind the pane, left it 0.14 stops brighter, and the pane's own scale took it to 0.10.
+- **The fade's range** is 0.2 to 0.45 at every level, so only glossy surfaces take the probes, and the stone and the curtains keep the GI's specular light and its dynamic occlusion. It comes from the same courtyard, with the scale, from the frame's mean linear luminance with the probes over the frame with the reflections off, at three views: the courtyard from its west end, the arcade, and the nave. Each preset ran with its own GI, and Low and Ultra with the voxel cones and with the screen cascades too.
+  - From 0.2 to 0.45, the probes change the frame by at most 0.1%.
+  - From 0.5 to 0.8, Sponza's stone, at roughness 0.5 to 0.75, takes the probes' light in place of the GI's, and the frame changes by -3.0% to +0.9%: by -0.9 to -3.0% in the view of the courtyard, -0.4 to -0.7% at the arcade, and -1.6 to +0.9% in the nave.
 - **Parameters:** `REFLECTION_PARAMS[.Probes]` at the reflections' level (see [Quality](quality.md#quality)), with the sky cubemap's samples per texel.
 
 | Level | Faces | Mips | Slots | Faces a frame | Fade | Memory |
@@ -173,11 +195,12 @@ What they show:
 | High | 128 | 6 | 64 | 3 | 0.2 to 0.45 | 33.0 MiB |
 | Ultra | 256 | 7 | 64 | 6 | 0.2 to 0.45 | 132.0 MiB |
 
-- **Memory** is the array's cubes, with the spare, and the source cube, with their mips (`reflection_probe_memory`).
+- **Memory** is the array's cubes, with the spare, and the source cube, with their mips, and 64 bytes of irradiance for each of the array's cubes (`reflection_probe_memory`).
 - **Cost** was measured on an RTX 5090, in the editor's viewport at 911x481, in the glass scene with its `Realtime` probe. Each level ran at its own preset, and each figure is the mean of three captures of 16 frames.
   - A face is its prepass, its forward pass and its copy. A capture's end is its mips and its prefilter, after every sixth face.
   - A frame with faces also bins the faces' lights, which takes 4 to 5 µs.
   - At Ultra, the probes add about 0.4 ms to the frame: 1.99 ms with them, against 1.57 ms with the reflections off.
+  - **The scale**, in Sponza at Ultra with ReSTIR, its courtyard's probe `Realtime`, from the nave's end at 1280 × 720, the medians of 100 frames: the irradiance's pass takes 6 µs at each capture's end. The forward pass took 172 µs with the scale against 166 µs without it, which is within the spread of its frames, and the transparent pass, whose surfaces sample the world probes, 22 µs against 12 µs.
 
 | Level | A face | A capture's end |
 |---|---|---|
@@ -203,9 +226,11 @@ What they show:
   - Both show at every quality but `Off`. At Medium, the screen-space reflections are in front of them, and from High up the traced reflections where the device has `Ray_Query`.
 - **Limits:**
   - A capture sees no patch surfaces, particles or transparent surfaces.
-  - A probe's light is the light at its position. The box projection corrects the parallax only for its box.
-  - A probe has no occlusion of its own beyond the ambient occlusion, so the reflections in a dark corner are as bright as in the middle of the probe.
-  - A capture is still brighter than the scene that it reflects: 1.8 to 1.9 times in Sponza's arcade (see [The capture's brightness](#reflection-probes)). Its own shadow view is a part of that, and so are the faces' sun without the clouds' shadow, and the box projection, which spreads each part of the cube over another share of a surface than the scene's own view does.
+  - A probe's light is the light at its position. The box projection corrects the parallax only for its box. The scale corrects the light's brightness at the point by one ratio along the normal, so it dims the reflection's sunlit and shaded parts alike, and a surface reflects nothing that the probe did not see.
+  - Without the GI, a probe has no occlusion of its own beyond the ambient occlusion, so the reflections in a dark corner are as bright as in the middle of the probe. With it, the scale dims them by the corner's light.
+  - A capture's shade is brighter than the scene's: 2.0 to 2.8 times in Sponza's arcade without the scale (see [The scale in Sponza's courtyard](#reflection-probes)). Its own shadow view is a part of that, and so are the faces' sun without the clouds' shadow, and the box projection, which spreads each part of the cube over another share of a surface than the scene's own view does. The scale takes out only what the cube's irradiance holds of that, and dims the cube's sun as much as its shade.
+  - The scale is only as right as the GI's diffuse light. Where that light is too dark, the reflections are too dark: the voxel cones' in Sponza's courtyard, the screen cascades' wherever the light comes from off the screen, and any technique's while it converges after it starts or its history resets. Where it is brighter than the cube's, as in the reference room and under the screen cascades in the courtyard, the scale stays at 1, and the reflections are as bright as the cube.
+  - A transparent surface is scaled only where the world probes run, with the split cascades or ReSTIR and `Ray_Query`.
   - The voxel cones' gather costs 56 to 144 µs a face, so at Ultra a `Realtime` probe adds about 0.9 ms to each frame for its six faces.
 
 ### Screen-space reflections

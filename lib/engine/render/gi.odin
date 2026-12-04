@@ -332,7 +332,9 @@ gi_traces_world :: proc(technique: Gi_Technique) -> bool {
 	return technique == .Split_Cascades || technique == .Restir
 }
 
-// add_gi_world_probes updates the world probes after the prepass, before the cascades, which read them.
+// add_gi_world_probes updates the world probes after the prepass, before the cascades, which read them. The camera's
+// views take them too, whose constants are written by then: their transparent surfaces' reflection probes take the
+// probes' irradiance at each surface (see reflection_probe_specular).
 @(private)
 add_gi_world_probes :: proc(f: ^Frame) {
 	gf := f.gi
@@ -340,10 +342,21 @@ add_gi_world_probes :: proc(f: ^Frame) {
 		return
 	}
 	gf.probes = add_gi_probe_passes(f, gf.settings, gf.lit)
-	if gf.probes != nil {
-		gf.constants.probes = 1
-		gf.constants.probe_grid = gpu.read_index(gf.probes.upload.buffer)
-		gf.constants.probe_grid_offset = gf.probes.upload.offset
+	if gf.probes == nil {
+		return
+	}
+	gf.constants.probes = 1
+	gf.constants.probe_grid = gpu.read_index(gf.probes.upload.buffer)
+	gf.constants.probe_grid_offset = gf.probes.upload.offset
+	if sf := f.scene_frame; sf != nil {
+		for view in ([]int{VIEW_CAMERA, VIEW_VIEW_MODEL}) {
+			if view < len(sf.view_constants) && sf.view_constants[view].data != nil {
+				set_world_probe_constants(
+					(^Frame_Constants)(raw_data(sf.view_constants[view].data)),
+					gf.probes,
+				)
+			}
+		}
 	}
 }
 

@@ -930,14 +930,24 @@ run_probe_pass :: proc(ctx: ^Pass_Context) {
 	gpu.cmd_dispatch(ctx.cb, groups)
 }
 
-// declare_probe_reads declares that a pass of the cascades reads the frame's probes.
+// declare_probe_reads declares that a pass reads the frame's probes, when they ran: a pass of the cascades, or a pass of
+// the transparent surfaces, whose reflection probes take their irradiance.
 @(private)
 declare_probe_reads :: proc(f: ^Frame, pass: Pass) {
-	pf := f.gi.probes
-	if pf == nil {
+	if f.gi == nil || f.gi.probes == nil {
 		return
 	}
+	pf := f.gi.probes
 	read(f.graph, pass, pf.radiance)
 	read(f.graph, pass, pf.irradiance)
 	read(f.graph, pass, pf.states)
+}
+
+// set_world_probe_constants gives a view's constants the world probes that this frame updated (see
+// Frame_Constants.world_probes).
+@(private)
+set_world_probe_constants :: proc(c: ^Frame_Constants, pf: ^Gi_Probe_Frame) {
+	c.world_probes = 1
+	c.world_probe_grid, c.world_probe_grid_offset =
+		gpu.read_index(pf.upload.buffer), pf.upload.offset
 }

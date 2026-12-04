@@ -169,6 +169,7 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 			{size = 1024, usage = {.Storage, .Indirect}, label = "mesh arguments"},
 			nil,
 		),
+		platform.gpu_create_buffer({size = 64, usage = {.Storage}, label = "probe states"}, nil),
 	}
 	defer for b in buffers {
 		platform.gpu_destroy_buffer(b)
@@ -228,10 +229,59 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 		color(&g, p, f.velocity, .Clear)
 		depth(&g, p, f.depth, .Clear)
 
+		// The world probes, which their update writes on the compute queue: the transparent surfaces' reflection probes
+		// take their irradiance at each surface.
+		probes := new(Gi_Probe_Frame, platform.frame_allocator)
+		probes.radiance = create_texture(
+			&g,
+			{size = {8, 8}, format = .RGBA16_Float, label = "probe radiance"},
+		)
+		probes.irradiance = create_texture(
+			&g,
+			{size = {8, 8}, format = .RGBA16_Float, label = "probe irradiance"},
+		)
+		probes.states = import_buffer(&g, buffers[6])
+		p = add_compute_pass(
+			&g,
+			"gi probe update",
+			proc(_: ^Pass_Context) {},
+			nil,
+			queue = .Compute,
+		)
+		write(&g, p, probes.radiance)
+		write(&g, p, probes.irradiance)
+		write(&g, p, probes.states)
+		f.gi = new(Gi_Frame, platform.frame_allocator)
+		f.gi.probes = probes
+
 		// Sprites draw among the moment-based surfaces.
 		begin_sprites(f, {{size = 1, color = {1, 1, 1, 0.5}}}, &r.sprites.main)
 		testing.expect(t, f.sprites != nil)
 		add_transparency_passes(f)
+		// Both transparent passes read the world probes in the lit view, whose surfaces take light.
+		lit_passes: [dynamic]int
+		lit_passes.allocator = platform.frame_allocator
+		for node, i in g.passes {
+			if node.name != "transparent" && node.name != "sorted transparent" {
+				continue
+			}
+			reads := false
+			for use in node.uses {
+				reads ||= !use.buffer && use.reads && use.index == u32(probes.irradiance - 1)
+			}
+			testing.expectf(
+				t,
+				reads == (view == .Lit),
+				"%v: %v reads the world probes: %v",
+				view,
+				node.name,
+				reads,
+			)
+			if reads {
+				append(&lit_passes, i)
+			}
+		}
+		testing.expect_value(t, len(lit_passes), view == .Lit ? 2 : 0)
 		add_transparent_id_pass(f, keep_ids = true)
 		testing.expect_value(t, f.moments_zeroth != 0, true)
 		// The upscale reads the moments' coverage as its masks, except in the overdraw view, whose moments count layers.
@@ -252,6 +302,16 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 		color(&g, p, import_texture(&g, null.frame_target(), .Color), .Discard)
 		// The null backend checks that each pipeline's targets are its pass's, and every barrier.
 		testing.expectf(t, execute(&g), "the %v frame did not execute", view)
+		// The first of them waits for the update on the compute queue, and the graphics queue's order holds the second.
+		if len(lit_passes) > 0 {
+			first := &g.passes[lit_passes[0]]
+			testing.expectf(
+				t,
+				.Compute in first.wait_for,
+				"%v does not wait for the compute queue",
+				first.name,
+			)
+		}
 		null.begin_frame({64, 32})
 	}
 }

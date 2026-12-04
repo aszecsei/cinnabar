@@ -164,8 +164,10 @@ struct Frame_Constants {
 	float reflection_probe_mips;
 	float reflection_probe_rough_start;
 	float reflection_probe_rough_end;
-	// Whether this view is a face of a reflection probe's capture, whose indirect light is the world probes', when the
-	// world probes run, at their grid in the upload ring, or the Environment's.
+	// Whether this view is a face of a reflection probe's capture, whose indirect light is the world probes', when they
+	// run, or the Environment's. world_probes is whether the world probes run this frame, at their grid in the upload
+	// ring: a capture's faces take their light, and the camera's views their irradiance at each transparent surface, which
+	// the reflection probes' lookup takes (see material_reflections.hlsli).
 	uint capture;
 	uint world_probes;
 	uint world_probe_grid;
@@ -223,7 +225,9 @@ struct Frame_Constants {
 	uint fume_shadow_sampler;
 	uint fume_shadow_views;
 	uint fume_shadow_views_offset;
-	uint fume_shadow_padding;
+	// The reflection probes' cubes' irradiance (see material_reflections.hlsli): the buffer's read index plus 1, and 0
+	// without the probes.
+	uint reflection_probe_irradiance;
 };
 CN_PASS_CONSTANTS(Frame_Constants, frame);
 

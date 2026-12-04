@@ -187,7 +187,9 @@ Frame_Constants :: struct {
 	reflection_probe_rough_start: f32,
 	reflection_probe_rough_end:   f32,
 	// Whether this view is a face of a reflection probe's capture (see reflection_probes.odin), whose indirect light is
-	// the world probes', when they run, at their grid in the upload ring, or the Environment's.
+	// the world probes', when they run, or the Environment's. world_probes is whether the world probes run this frame, at
+	// their grid in the upload ring: a capture's faces take their light, and the camera's views their irradiance at each
+	// transparent surface, which the reflection probes' lookup takes (see reflection_probe_specular).
 	capture:                      u32,
 	world_probes:                 u32,
 	world_probe_grid:             u32,
@@ -250,7 +252,9 @@ Frame_Constants :: struct {
 	fume_shadow_sampler:          u32,
 	fume_shadow_views:            u32,
 	fume_shadow_views_offset:     u32,
-	fume_shadow_padding:          u32,
+	// The reflection probes' cubes' irradiance (see reflection_probe_constants): the buffer's read index plus 1, and 0
+	// without the probes.
+	reflection_probe_irradiance:  u32,
 }
 
 // Material_Push matches Material_Push in material_common.hlsli: the forward pass's textures that exist only once the

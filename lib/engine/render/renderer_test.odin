@@ -684,7 +684,7 @@ a_frame_runs_every_hook_and_passes_validation :: proc(t: ^testing.T) {
 		)
 		ecs.add(w, probe, Reflection_Probe{extent = {2, 1, 2}, box_projection = true})
 		rp := &r.reflection_probes
-		for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &r.lights.pipeline}) {
+		for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &rp.irradiance, &r.lights.pipeline}) {
 			p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
 		}
 		q := r.quality
@@ -1351,7 +1351,7 @@ enable_frame_pipelines :: proc(r: ^Renderer) {
 		)
 	}
 	rp := &r.reflection_probes
-	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &r.lights.pipeline, &r.shadows.virtual.mark_pipeline, &r.shadows.virtual.allocate_pipeline}) {
+	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &rp.irradiance, &r.lights.pipeline, &r.shadows.virtual.mark_pipeline, &r.shadows.virtual.allocate_pipeline}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
 	}
 }
