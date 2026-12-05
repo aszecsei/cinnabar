@@ -69,6 +69,11 @@ Indirect capture_indirect(float3 p, float3 normal, float3 reflected, float rough
 // The colors of the directional lights' cascades, and beyond the last.
 static const float3 CASCADE_COLORS[5] = {float3(1, 0.3, 0.3), float3(0.3, 1, 0.3), float3(0.3, 0.5, 1), float3(1, 1, 0.3), float3(0.4, 0.4, 0.4)};
 
+// pixel_diffuse is the diffuse light at a pixel with a normal n: the global illumination's there, or the ambient light.
+float3 pixel_diffuse(float2 pixel, float3 n) {
+	return frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(pixel, 0)).rgb : ambient_light(frame.ambient, n);
+}
+
 // forward_color is a surface's shaded color: its emission, its lights' light and its indirect light, behind the air and
 // the fog and pre-exposed, or a debug view's color as it is, without the exposure, the air or the fog. The air and the
 // fog dim the color, and add the light that they scatter toward the camera times scatter: an additive surface adds
@@ -159,18 +164,21 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	if (frame.capture != 0 && frame.gi == 0) {
 		indirect = capture_indirect(p.position, p.normal, reflected, roughness);
 	} else {
-		indirect.diffuse = frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(i.position.xy, 0)).rgb : ambient_light(frame.ambient, p.normal);
 #if MATERIAL_TRANSPARENT
 		bool gi_specular = false;
 		float3 irradiance = 0;
 		bool by_irradiance = false;
 		if (frame.world_probes != 0) {
 			by_irradiance = sample_probes(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p.position, p.normal, p.normal, false, irradiance);
-			if (by_irradiance) {
-				indirect.diffuse = irradiance;
-			}
+		}
+		// The pixel's light only where no probe answers, so a surface that the probes light does not load it.
+		if (by_irradiance) {
+			indirect.diffuse = irradiance;
+		} else {
+			indirect.diffuse = pixel_diffuse(i.position.xy, p.normal);
 		}
 #else
+		indirect.diffuse = pixel_diffuse(i.position.xy, p.normal);
 		bool gi_specular = frame.gi != 0;
 		float3 irradiance = indirect.diffuse;
 		bool by_irradiance = frame.gi != 0;

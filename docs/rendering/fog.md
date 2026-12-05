@@ -67,7 +67,7 @@ B is kept, in its own pipeline: it costs about what C and D cost in all, with ea
 | Fog, the floor | 0, 0, 0 | 56, 9, 5 | 0, 0, 0 | 56, 8, 5 |
 | Lit, the left wall | 8, 0, 0 | 23, 1, 1 | 6, 0, 0 | 20, 1, 1 |
 
-With the ambient light, the fog in the corridor takes the sky's light, which the corridor's walls hide, so the Fog view shows nothing there. With the probes, it takes the red light that the window lets in. In Sponza's upper gallery, the ambient light gives the fog under the gallery's vault the sky's light, as bright as the fog over the court, so it hides the gallery. With the probes, it takes the little light that reaches it, and only the court beyond the arches stays hazy:
+The corridor's scene has no ambient light, as a closed room should have none, so with the ambient light its fog takes only the lamp's direct light, and the Fog view shows nothing at the walls and the floor. With the probes, it takes the red light that the window lets in and the walls bounce. In Sponza's upper gallery, the ambient light gives the fog under the gallery's vault the sky's light, as bright as the fog over the court, so it hides the gallery. With the probes, it takes the little light that reaches it, and only the court beyond the arches stays hazy:
 
 | View, region | High, ambient | High, probes | Ultra, ambient | Ultra, probes |
 |---|---|---|---|---|

@@ -229,8 +229,8 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 		color(&g, p, f.velocity, .Clear)
 		depth(&g, p, f.depth, .Clear)
 
-		// The world probes, which their update writes on the compute queue: the transparent surfaces' reflection probes
-		// take their irradiance at each surface.
+		// The world probes, which their update writes on the compute queue: the transparent surfaces take their
+		// irradiance at each surface, and the sprites' light at each sprite's points.
 		probes := new(Gi_Probe_Frame, platform.frame_allocator)
 		probes.radiance = create_texture(
 			&g,

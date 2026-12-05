@@ -74,7 +74,7 @@ void cs_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	light *= SPRITE_COSINE / PI;
 	float4 fit[4];
 	if (frame.world_probes != 0 && probe_ambient(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p, frame.ambient, fit)) {
-		light += fit[0].rgb;
+		light += ambient_average(fit);
 	} else if (frame.gi != 0) {
 		float2 pixel = (clip.xy / max(clip.w, 1e-7) * float2(0.5, -0.5) + 0.5) * frame.screen_size;
 		light += load_screen(push.gi_diffuse, clamp(pixel, 0, frame.screen_size - 1)).rgb;

@@ -333,8 +333,9 @@ gi_traces_world :: proc(technique: Gi_Technique) -> bool {
 }
 
 // add_gi_world_probes updates the world probes after the prepass, before the cascades, which read them. The camera's
-// views take them too, whose constants are written by then: their transparent surfaces' reflection probes take the
-// probes' irradiance at each surface (see reflection_probe_specular).
+// views take them too, whose constants are written by then: their transparent surfaces take the probes' irradiance at
+// each surface, for their diffuse light and their reflection probes' scale (see reflection_probe_specular), and the
+// fog's injection and the sprites' light take it at their own points (see probe_ambient).
 @(private)
 add_gi_world_probes :: proc(f: ^Frame) {
 	gf := f.gi
