@@ -2652,7 +2652,8 @@ run_fume_ambient :: proc(ctx: ^Pass_Context) {
 }
 
 // fume_ambient_fit is the linear form, as ambient_at takes it, of the light around six axes, +x, -x, +y, -y, +z and -z:
-// the least squares fit of it to the six, which fume_ambient.hlsl finds.
+// the least squares fit of it to the six, which ambient_fit in ambient.hlsli finds for the fumes' ambient pass, the fog
+// and the sprites.
 fume_ambient_fit :: proc(axes: [6][3]f32) -> (fit: [4][3]f32) {
 	for k in 0 ..< 3 {
 		fit[0] += (axes[2 * k] + axes[2 * k + 1]) / 6

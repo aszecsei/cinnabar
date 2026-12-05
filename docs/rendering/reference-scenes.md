@@ -2,7 +2,7 @@
 
 A reference scene is a scene of the sample with a path traced image of the same view: Blender's Cycles, with the same geometry, materials, sun and camera. `tools/refdiff` compares the engine's image with it in linear light, so the global illumination can be tuned toward a known answer instead of toward what looks right (`samples/mygame/reference/`, `tools/refdiff`).
 
-**In this document:** [The reference room](#the-reference-room) · [The room with a probe](#the-room-with-a-probe) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows) · [The contacts](#the-contacts)
+**In this document:** [The reference room](#the-reference-room) · [The room with a probe](#the-room-with-a-probe) · [The room with a pane](#the-room-with-a-pane) · [The metal scene](#the-metal-scene) · [The fumes scene](#the-fumes-scene) · [Comparing](#comparing) · [Measuring a change](#measuring-a-change) · [Making a reference](#making-a-reference) · [What the room shows](#what-the-room-shows) · [The contacts](#the-contacts)
 
 ## The reference room
 
@@ -41,6 +41,21 @@ On an RTX 5090, 8 screenshots after 25 s at each preset with its own GI, in stop
 | The east wall with the reflections off | +0.11 | +0.08 | -1.63 |
 
 At High and Ultra, the probe makes the glossy walls 0.08 to 0.3 stops brighter. At Low, the screen cascades miss the bounced light, which is off the screen, so the walls in shade are 2.3 to 3.2 stops darker than Cycles. The faces take only the ambient light, which is black here, so the cube holds only the sunlit surfaces, and the probe's light over the GI's specular light leaves the east wall darker than without the reflections. At every preset, the GI's diffuse light on the glossy walls is more than the cube's irradiance, so the scale stays at its cap of 1, and every region is within 0.02 stops of the same room with the scale forced to 1. In this room, with the cube's irradiance in its linear form, a cap of 2 or 4 raised the end wall, which takes no probe's light, by 0.31 or 0.91 stops at Ultra, through the GI's next frame, which is why the scale only dims.
+
+## The room with a pane
+
+`scenes/reference_room_pane.scene` is the reference room with a pane of the glass scene's clear glass, 1.2 m wide and 1.4 m high, at (0, −0.5, 11), 2.3 m from the blue end wall, facing it. It checks that a transparent surface takes the diffuse light at its own point where the [world probes](global-illumination.md#world-probes) run, not the light of what is behind it ([#741](https://github.com/aszecsei/cinnabar/issues/741)). It has no reference of its own.
+
+- **The shots.** The editor's viewport at 1280 × 720, with the Game view's GI and exposure 2 stops over the scene's, 4 screenshots after 25 s at each preset. From the end wall, at (0, −0.3, 9.0) facing the room, the pane is between the camera and the room, and its face looks at the sunlit end wall. From the room's camera, at (0, 0, 20) facing the end wall, its other face looks at the room.
+- **From the end wall**, the pane takes the light of the sunlit end wall that it faces. The GI's light at its pixels, which a transparent surface takes without the probes, is the light of the room behind it, and with that the pane barely shows. The step across its left edge, in 8-bit codes (the pane's columns 460 to 500 against the wall's 405 to 445, rows 230 to 620):
+
+  | Preset | The GI's light at its pixels | The probes' light at its point |
+  |---|---|---|
+  | High (split cascades) | +4, +5, +6 | +26, +28, +26 |
+  | Ultra (ReSTIR GI) | +4, +5, +7 | +36, +38, +38 |
+
+- **From the room**, its face takes the room's light, which is about the light of the end wall behind it, so it looks the same either way, within 1 code.
+- **The cost.** The `transparent` pass at the end wall's pose, where the pane covers about a third of the view, takes 30 µs at High and at Ultra, against 15 µs without the probes' lookup at each of its pixels.
 
 ## The metal scene
 

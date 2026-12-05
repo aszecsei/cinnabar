@@ -229,8 +229,8 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 		color(&g, p, f.velocity, .Clear)
 		depth(&g, p, f.depth, .Clear)
 
-		// The world probes, which their update writes on the compute queue: the transparent surfaces' reflection probes
-		// take their irradiance at each surface.
+		// The world probes, which their update writes on the compute queue: the transparent surfaces take their
+		// irradiance at each surface, and the sprites' light at each sprite's points.
 		probes := new(Gi_Probe_Frame, platform.frame_allocator)
 		probes.radiance = create_texture(
 			&g,
@@ -258,12 +258,18 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 		begin_sprites(f, {{size = 1, color = {1, 1, 1, 0.5}}}, &r.sprites.main)
 		testing.expect(t, f.sprites != nil)
 		add_transparency_passes(f)
-		// Both transparent passes read the world probes in the lit view, whose surfaces take light.
+		// Both transparent passes and the sprites' light read the world probes in the lit view, whose surfaces take light.
+		// The overdraw view does not light the sprites.
 		lit_passes: [dynamic]int
 		lit_passes.allocator = platform.frame_allocator
+		sprite_light := 0
 		for node, i in g.passes {
-			if node.name != "transparent" && node.name != "sorted transparent" {
+			sprites := node.name == "sprite light"
+			if node.name != "transparent" && node.name != "sorted transparent" && !sprites {
 				continue
+			}
+			if sprites {
+				sprite_light += 1
 			}
 			reads := false
 			for use in node.uses {
@@ -277,11 +283,12 @@ the_transparent_passes_match_their_pipelines :: proc(t: ^testing.T) {
 				node.name,
 				reads,
 			)
-			if reads {
+			if reads && !sprites {
 				append(&lit_passes, i)
 			}
 		}
 		testing.expect_value(t, len(lit_passes), view == .Lit ? 2 : 0)
+		testing.expect_value(t, sprite_light, view == .Lit ? 1 : 0)
 		add_transparent_id_pass(f, keep_ids = true)
 		testing.expect_value(t, f.moments_zeroth != 0, true)
 		// The upscale reads the moments' coverage as its masks, except in the overdraw view, whose moments count layers.

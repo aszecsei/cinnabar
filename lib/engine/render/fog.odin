@@ -10,9 +10,11 @@ import "cinnabar:engine/ecs"
 // adds its light. A last pass fogs the background, where the forward pass drew nothing.
 
 // The engine's fog shaders, by their .meta files. The traced injection traces the lights that have a channel of the
-// shadow mask, and needs Ray_Query.
+// shadow mask, and needs Ray_Query. The probes' injection is the traced one that also takes the world probes' light, in
+// a frame where they ran.
 FOG_INJECT_SHADER :: #load("../content/shaders/fog_inject.hlsl.meta", string)
 FOG_INJECT_TRACED_SHADER :: #load("../content/shaders/fog_inject_traced.hlsl.meta", string)
+FOG_INJECT_PROBES_SHADER :: #load("../content/shaders/fog_inject_probes.hlsl.meta", string)
 FOG_INTEGRATE_SHADER :: #load("../content/shaders/fog_integrate.hlsl.meta", string)
 FOG_BACKGROUND_SHADER :: #load("../content/shaders/fog_background.hlsl.meta", string)
 
@@ -43,6 +45,7 @@ FOG_BLEND :: 0.1
 Volumetric_Fog :: struct {
 	inject:        Shader_Pipeline,
 	inject_traced: Shader_Pipeline,
+	inject_probes: Shader_Pipeline,
 	integrate:     Shader_Pipeline,
 	background:    Shader_Pipeline,
 }
@@ -102,32 +105,43 @@ Background_Push :: struct {
 
 #assert(size_of(Fog_Push) <= 128)
 
+// Fog_Injection is the injection's shader in a frame: the plain one, the traced one, which traces the lights that have a
+// channel of the shadow mask, or the traced one that also takes the world probes' light.
+@(private)
+Fog_Injection :: enum u8 {
+	Plain,
+	Traced,
+	Probes,
+}
+
 // Fog_Frame is what one frame's fog passes need, in frame memory.
 @(private)
 Fog_Frame :: struct {
-	push:    Fog_Push,
-	traced:  bool,
-	grid:    [3]u32,
+	push:      Fog_Push,
+	// begin_fog chooses Plain or Traced, and add_fog_passes Probes once the probes are added.
+	injection: Fog_Injection,
+	grid:      [3]u32,
 	// The share of the volume's width and height that the screen covers.
-	scale:   [2]f32,
-	history: History,
+	scale:     [2]f32,
+	history:   History,
 	// The integrated volume, which the forward pass reads, and the scene that the background pass fogs: later passes
 	// replace Frame.scene before the passes record.
-	volume:  Texture,
-	scene:   Texture,
-	accel:   Accel,
+	volume:    Texture,
+	scene:     Texture,
+	accel:     Accel,
 }
 
 fog_init :: proc(v: ^Volumetric_Fog) {
 	v.inject = shader_pipeline(FOG_INJECT_SHADER)
 	v.inject_traced = shader_pipeline(FOG_INJECT_TRACED_SHADER)
+	v.inject_probes = shader_pipeline(FOG_INJECT_PROBES_SHADER)
 	v.integrate = shader_pipeline(FOG_INTEGRATE_SHADER)
 	v.background = shader_pipeline(FOG_BACKGROUND_SHADER)
 }
 
 
 fog_destroy :: proc(v: ^Volumetric_Fog, platform: ^core.Platform_API) {
-	for p in ([]^Shader_Pipeline{&v.inject, &v.inject_traced, &v.integrate, &v.background}) {
+	for p in ([]^Shader_Pipeline{&v.inject, &v.inject_traced, &v.inject_probes, &v.integrate, &v.background}) {
 		destroy_shader_pipeline(p, platform)
 	}
 }
@@ -136,14 +150,21 @@ fog_destroy :: proc(v: ^Volumetric_Fog, platform: ^core.Platform_API) {
 sync_fog_pipelines :: proc(r: ^Renderer, force: bool) {
 	v := &r.fog
 	assets := r.residency.assets
-	// A device without Ray_Query cannot create the traced pipeline, and has no shadow mask to trace for. With it, both
-	// are kept, since the quality turns tracing on and off.
+	// A device without Ray_Query cannot create the traced pipelines, and has no shadow mask to trace for and no world
+	// probes. With it, all are kept, since the quality turns tracing and the probes on and off.
 	if r.caps.ray_query {
 		sync_compute_pipeline(
 			&v.inject_traced,
 			r.platform,
 			assets,
 			{label = "fog inject (traced)"},
+			force,
+		)
+		sync_compute_pipeline(
+			&v.inject_probes,
+			r.platform,
+			assets,
+			{label = "fog inject (probes)"},
 			force,
 		)
 	}
@@ -168,7 +189,8 @@ begin_fog :: proc(f: ^Frame, fog: Fog_Settings) {
 	r := f.renderer
 	v := &r.fog
 	platform := r.platform
-	// Until the traced pipeline is ready, the lights in the mask light the fog unshadowed.
+	// Until the traced pipeline is ready, the lights in the mask light the fog unshadowed, unless the probes' injection,
+	// which traces too, takes its place (see add_fog_passes).
 	traced := f.shadows.mask_count > 0 && pipeline_ready(platform, &v.inject_traced)
 	if !pipeline_ready(platform, traced ? &v.inject_traced : &v.inject) ||
 	   !pipeline_ready(platform, &v.integrate) {
@@ -191,7 +213,7 @@ begin_fog :: proc(f: ^Frame, fog: Fog_Settings) {
 	scale := f.projection.xy
 	ff := new(Fog_Frame, platform.frame_allocator)
 	ff^ = {
-		traced = traced,
+		injection = traced ? .Traced : .Plain,
 		grid = grid,
 		scale = {f32(f.size.x) / f32(grid.x * tile), f32(f.size.y) / f32(grid.y * tile)},
 		history = history,
@@ -215,8 +237,8 @@ begin_fog :: proc(f: ^Frame, fog: Fog_Settings) {
 	f.fog = ff
 }
 
-// add_fog_passes adds the injection and the integration, after the clusters, the shadows and the cloud shadow map,
-// whose results they read. The integrated volume becomes Frame.fog_volume.
+// add_fog_passes adds the injection and the integration, after the clusters, the shadows, the cloud shadow map and the
+// world probes, whose results they read. The integrated volume becomes Frame.fog_volume.
 @(private)
 add_fog_passes :: proc(f: ^Frame) {
 	ff := f.fog
@@ -226,6 +248,13 @@ add_fog_passes :: proc(f: ^Frame) {
 		return
 	}
 	g := f.graph
+	// The probes' injection takes their light at each froxel, in a frame where they ran. Until its pipeline is ready, the
+	// fog takes the ambient light.
+	if f.gi != nil &&
+	   f.gi.probes != nil &&
+	   pipeline_ready(f.renderer.platform, &f.renderer.fog.inject_probes) {
+		ff.injection = .Probes
+	}
 	p := add_compute_pass(g, "fog inject", run_fog_inject, f)
 	if f.lights.clustered {
 		read(g, p, f.lights.clusters)
@@ -237,7 +266,12 @@ add_fog_passes :: proc(f: ^Frame) {
 	declare_virtual_shadows(f, p)
 	declare_cloud_shadow(f, p)
 	declare_fume_shadow(f, p)
-	if ff.traced && f.shadows.mask_count > 0 {
+	// The camera's constants carry the probes (see fog_ambient in fog_inject.hlsli).
+	if ff.injection == .Probes {
+		declare_probe_reads(f, p)
+	}
+	// The probes' injection traces as the traced one does.
+	if ff.injection != .Plain && f.shadows.mask_count > 0 {
 		ff.accel = ray_scene_accel(f)
 		read_accel(g, p, ff.accel)
 	}
@@ -287,7 +321,16 @@ run_fog_inject :: proc(ctx: ^Pass_Context) {
 	}
 	push.history = gpu.read_index(gpu_texture(g, ff.history.previous))
 	push.output = gpu.write_index(gpu_texture(g, ff.history.current))
-	gpu.cmd_set_pipeline(ctx.cb, ff.traced ? r.fog.inject_traced.pipeline : r.fog.inject.pipeline)
+	pipeline: gpu.Pipeline
+	switch ff.injection {
+	case .Plain:
+		pipeline = r.fog.inject.pipeline
+	case .Traced:
+		pipeline = r.fog.inject_traced.pipeline
+	case .Probes:
+		pipeline = r.fog.inject_probes.pipeline
+	}
+	gpu.cmd_set_pipeline(ctx.cb, pipeline)
 	gpu.cmd_set_pass_constants(ctx.cb, f.scene_frame.view_constants[VIEW_CAMERA])
 	gpu.cmd_push_constants(ctx.cb, &push)
 	gpu.cmd_dispatch(ctx.cb, (ff.grid + FOG_GROUP_SIZE - 1) / FOG_GROUP_SIZE)

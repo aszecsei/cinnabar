@@ -42,14 +42,11 @@ void cs_main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
 	if (index != 0) {
 		return;
 	}
-	// The least squares fit of constant + x * d.x + y * d.y + z * d.z to the six, as fume_ambient_fit in
-	// lib/engine/render/fumes.odin has it.
-	Fume_Ambient fit;
-	float3 sum = 0;
-	[unroll] for (uint k = 0; k < 3; k++) {
-		sum += axis_light[2 * k] + axis_light[2 * k + 1];
-		fit.light[k + 1] = float4((axis_light[2 * k] - axis_light[2 * k + 1]) * 0.5, 0);
+	float3 axes[6];
+	[unroll] for (uint k = 0; k < 6; k++) {
+		axes[k] = axis_light[k];
 	}
-	fit.light[0] = float4(sum / 6, 0);
+	Fume_Ambient fit;
+	ambient_fit(axes, fit.light);
 	cn_rw_buffer(push.output).Store<Fume_Ambient>(group.x * sizeof(Fume_Ambient), fit);
 }

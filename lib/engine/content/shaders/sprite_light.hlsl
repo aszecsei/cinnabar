@@ -1,9 +1,10 @@
 // The sprites' light (see docs/rendering/transparency.md#sprites): a group for each sprite, whose threads light an 8x8
 // grid of points on it, as the paper's particle lightmap does. Each point takes every directional light and its
-// cluster's punctual lights with their shadow maps, as a surface lit from every side would, the global illumination at
-// the opaque surface behind it or the ambient light, and the air and the fog between it and the camera. light holds the
-// light, dimmed by the air and the fog, in rgb and the share of light that they let through in a; fog_light holds their
-// own light.
+// cluster's punctual lights with their shadow maps, as a surface lit from every side would, the indirect light, and the
+// air and the fog between it and the camera. The indirect light is the world probes' at the point, where they run, the
+// mean of their fit over every direction; otherwise the global illumination at the opaque surface behind it, or the
+// ambient light. light holds the light, dimmed by the air and the fog, in rgb and the share of light that they let
+// through in a; fog_light holds their own light.
 #define MATERIAL_PUSH Light_Push
 // Matches Light_Push in lib/engine/render/sprites.odin. It starts with Material_Push's shadow textures, which the light
 // loop reads, and has the fog volume in fog and the aerial perspective volume in aerial, as air_and_fog_at reads them.
@@ -22,6 +23,7 @@ struct Light_Push {
 #define SHADING_NO_LIGHTING 1
 #include "material_lighting.hlsli"
 #include "fog_at.hlsli"
+#include "gi_probes.hlsli"
 #include "sprites.hlsli"
 
 // A sprite's point scatters a light toward the camera as a Lambert surface does at this cosine: the mean over the two
@@ -70,7 +72,10 @@ void cs_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 		}
 	}
 	light *= SPRITE_COSINE / PI;
-	if (frame.gi != 0) {
+	float4 fit[4];
+	if (frame.world_probes != 0 && probe_ambient(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p, frame.ambient, fit)) {
+		light += ambient_average(fit);
+	} else if (frame.gi != 0) {
 		float2 pixel = (clip.xy / max(clip.w, 1e-7) * float2(0.5, -0.5) + 0.5) * frame.screen_size;
 		light += load_screen(push.gi_diffuse, clamp(pixel, 0, frame.screen_size - 1)).rgb;
 	} else {

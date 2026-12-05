@@ -189,7 +189,8 @@ Frame_Constants :: struct {
 	// Whether this view is a face of a reflection probe's capture (see reflection_probes.odin), whose indirect light is
 	// the world probes', when they run, or the Environment's. world_probes is whether the world probes run this frame, at
 	// their grid in the upload ring: a capture's faces take their light, and the camera's views their irradiance at each
-	// transparent surface, which the reflection probes' lookup takes (see reflection_probe_specular).
+	// transparent surface, for its diffuse light and the reflection probes' lookup (see reflection_probe_specular), at
+	// each froxel of the fog and at each sprite's points (see probe_ambient).
 	capture:                      u32,
 	world_probes:                 u32,
 	world_probe_grid:             u32,
