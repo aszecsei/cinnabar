@@ -532,6 +532,8 @@ add_sprite_shade_passes :: proc(f: ^Frame, accumulated: Texture) {
 	read(g, p, sf.records)
 	read(g, p, sf.count)
 	declare_lighting(f, p, opaque = false)
+	// The world probes' light at each sprite, when they ran: the camera's constants carry them.
+	declare_probe_reads(f, p)
 	write(g, p, sf.light)
 	write(g, p, sf.fog_light)
 	sh := new(Shade_Frame, f.renderer.platform.frame_allocator)

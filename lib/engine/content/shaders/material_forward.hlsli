@@ -139,12 +139,15 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	// the occluders that the global illumination's rays miss, and the specular light by its g, every occluder (see
 	// docs/rendering/ambient-occlusion.md#what-the-rays-trace). The occlusion is the opaque surfaces', from the prepass,
 	// so a transparent surface has none, and the global illumination's specular light is theirs too, so a transparent
-	// surface reflects the probes and the sky along its own normal.
+	// surface reflects the probes and the sky along its own normal. The global illumination's diffuse light at a
+	// transparent surface's pixel is the opaque surface's behind it, so where the world probes run, a transparent surface
+	// takes theirs at its own point and normal instead (see docs/rendering/global-illumination.md#world-probes), and the
+	// pixel's only where no probe answers.
 	//
 	// The probes' light is dimmed by the irradiance at the surface over their own, where the frame knows it (see
 	// reflection_probe_scale): an opaque surface's is the global illumination's diffuse light at its pixel, and a
-	// transparent surface's, which the opaque surfaces' pixels are not, the world probes' at its own point, when they
-	// run. Without either, the probes' light is as their cubes hold it.
+	// transparent surface's the world probes' at its own point, when they run. Without either, the probes' light is as
+	// their cubes hold it.
 #if MATERIAL_TRANSPARENT
 	float2 occlusion = 1;
 #else
@@ -161,8 +164,11 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 		bool gi_specular = false;
 		float3 irradiance = 0;
 		bool by_irradiance = false;
-		if (frame.world_probes != 0 && frame.reflection_probe_count != 0) {
+		if (frame.world_probes != 0) {
 			by_irradiance = sample_probes(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p.position, p.normal, p.normal, false, irradiance);
+			if (by_irradiance) {
+				indirect.diffuse = irradiance;
+			}
 		}
 #else
 		bool gi_specular = frame.gi != 0;
