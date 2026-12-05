@@ -11,9 +11,9 @@ import null "cinnabar:core/gpu/null"
 import "cinnabar:core/jobs"
 
 // The injection takes the world probes' light in a frame where they ran, by the probes' pipeline, and reads them after
-// their update on the compute queue. Without them, or until that pipeline is ready, it takes the plain one and reads
-// none. The probes' pipeline traces the lights in the shadow mask, so it reads the ray scene in a frame with a mask, even
-// one whose traced pipeline is not ready.
+// their update on the compute queue. Otherwise it takes the traced pipeline in a frame with a light in the shadow
+// mask, or the plain one, each once it is ready. The traced and the probes' pipelines trace the lights in the mask, so
+// they read the ray scene in a frame with a mask: the probes' one even while the traced one is not ready.
 @(test)
 the_fog_injection_reads_the_world_probes_when_they_ran :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
@@ -50,7 +50,7 @@ the_fog_injection_reads_the_world_probes_when_they_ran :: proc(t: ^testing.T) {
 	)
 	defer platform.gpu_destroy_texture(r.materials.defaults[.White])
 	v := &r.fog
-	for p in ([]^Shader_Pipeline{&v.inject, &v.inject_probes, &v.integrate}) {
+	for p in ([]^Shader_Pipeline{&v.inject, &v.integrate}) {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = {1}, label = "test"})
 	}
 	defer fog_destroy(v, &platform)
@@ -63,14 +63,28 @@ the_fog_injection_reads_the_world_probes_when_they_ran :: proc(t: ^testing.T) {
 	defer platform.gpu_destroy_accel(accel)
 
 	Case :: struct {
-		probes, ready, mask: bool,
+		probes, probes_ready, traced_ready, mask: bool,
+		want:                                     Fog_Injection,
+	}
+	cases := []Case {
+		{probes = true, probes_ready = true, want = .Probes},
+		{probes = true, probes_ready = true, mask = true, want = .Probes},
+		{probes = true, probes_ready = true, traced_ready = true, mask = true, want = .Probes},
+		{probes_ready = true, want = .Plain},
+		{probes = true, want = .Plain},
+		{probes_ready = true, traced_ready = true, mask = true, want = .Traced},
+		{probes = true, traced_ready = true, mask = true, want = .Traced},
+		{probes_ready = true, mask = true, want = .Plain},
 	}
 	cache: Texture_Cache
 	defer cache_destroy(&cache, &platform)
-	for c in ([]Case{{true, true, false}, {true, true, true}, {false, true, false}, {true, false, false}}) {
-		if !c.ready {
-			destroy_shader_pipeline(&v.inject_probes, &platform)
+	for c in cases {
+		defer {
+			free_all(platform.frame_allocator)
+			null.begin_frame({64, 32})
 		}
+		set_test_pipeline(&v.inject_probes, c.probes_ready, &platform)
+		set_test_pipeline(&v.inject_traced, c.traced_ready, &platform)
 		g := begin(&platform, &cache)
 		f := new(Frame, platform.frame_allocator)
 		f^ = {
@@ -127,27 +141,33 @@ the_fog_injection_reads_the_world_probes_when_they_ran :: proc(t: ^testing.T) {
 			continue
 		}
 		add_fog_passes(f)
-		want := c.probes && c.ready ? Fog_Injection.Probes : Fog_Injection.Plain
-		testing.expectf(t, f.fog.injection == want, "%v: the injection is %v", c, f.fog.injection)
 		testing.expectf(
 			t,
-			(f.fog.accel != 0) == (want == .Probes && c.mask),
+			f.fog.injection == c.want,
+			"%v: the injection is %v",
+			c,
+			f.fog.injection,
+		)
+		testing.expectf(
+			t,
+			(f.fog.accel != 0) == (c.want != .Plain && c.mask),
 			"%v: the injection reads the ray scene: %v",
 			c,
 			f.fog.accel,
 		)
-		inject: ^Pass_Node
-		for &node in g.passes {
+		// By its index: the passes added below may move the graph's passes.
+		inject := -1
+		for node, i in g.passes {
 			if node.name == "fog inject" {
-				inject = &node
+				inject = i
 			}
 		}
-		testing.expectf(t, inject != nil, "%v: no injection", c)
-		if inject == nil {
+		testing.expectf(t, inject >= 0, "%v: no injection", c)
+		if inject < 0 {
 			continue
 		}
 		reads := false
-		for use in inject.uses {
+		for use in g.passes[inject].uses {
 			reads ||=
 				probes != nil &&
 				!use.buffer &&
@@ -156,7 +176,7 @@ the_fog_injection_reads_the_world_probes_when_they_ran :: proc(t: ^testing.T) {
 		}
 		testing.expectf(
 			t,
-			reads == (want == .Probes),
+			reads == (c.want == .Probes),
 			"%v: the injection reads the probes: %v",
 			c,
 			reads,
@@ -166,14 +186,23 @@ the_fog_injection_reads_the_world_probes_when_they_ran :: proc(t: ^testing.T) {
 		keep_pass(&g, p)
 		testing.expectf(t, execute(&g), "%v: the frame did not execute", c)
 		// It waits for the probes' update on the compute queue.
+		wait_for := g.passes[inject].wait_for
 		testing.expectf(
 			t,
-			(.Compute in inject.wait_for) == (want == .Probes),
+			(.Compute in wait_for) == (c.want == .Probes),
 			"%v: the injection waits for the compute queue: %v",
 			c,
-			inject.wait_for,
+			wait_for,
 		)
-		free_all(platform.frame_allocator)
-		null.begin_frame({64, 32})
+	}
+}
+
+// set_test_pipeline gives a fog test's pipeline a null one, or none, so that it is ready or not.
+@(private = "file")
+set_test_pipeline :: proc(p: ^Shader_Pipeline, ready: bool, platform: ^core.Platform_API) {
+	if ready && p.pipeline == {} {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = {1}, label = "test"})
+	} else if !ready {
+		destroy_shader_pipeline(p, platform)
 	}
 }
