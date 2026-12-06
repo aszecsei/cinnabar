@@ -60,12 +60,12 @@ Frame_Memory :: struct {
 }
 
 when MEMORY_STATS {
-	// Frame_Sites is a slot for each frame arena and three tables. One is each slot's, and peak holds the sites of the
+	// Frame_Sites is a slot and a table for each frame arena, and one more table, peak, which holds the sites of the
 	// frame that used the most since memory_stats last read them.
 	@(private)
 	Frame_Sites :: struct {
-		slots:  [2]Frame_Memory,
-		tables: [3]Site_Table,
+		slots:  [FRAME_ARENAS]Frame_Memory,
+		tables: [FRAME_ARENAS + 1]Site_Table,
 		peak:   ^Site_Table,
 	}
 } else {
@@ -74,7 +74,7 @@ when MEMORY_STATS {
 }
 
 @(private)
-frame_sites_init :: proc(fs: ^Frame_Sites, arenas: ^[2]virtual.Arena) {
+frame_sites_init :: proc(fs: ^Frame_Sites, arenas: ^[FRAME_ARENAS]virtual.Arena) {
 	when MEMORY_STATS {
 		for &t in fs.tables {
 			site_table_init(&t)
@@ -82,7 +82,7 @@ frame_sites_init :: proc(fs: ^Frame_Sites, arenas: ^[2]virtual.Arena) {
 		for &slot, i in fs.slots {
 			slot = {&arenas[i], &fs.tables[i]}
 		}
-		fs.peak = &fs.tables[2]
+		fs.peak = &fs.tables[FRAME_ARENAS]
 	}
 }
 
@@ -100,7 +100,7 @@ frame_sites_destroy :: proc(fs: ^Frame_Sites) {
 @(private)
 frame_sites_allocator :: proc(
 	fs: ^Frame_Sites,
-	arenas: ^[2]virtual.Arena,
+	arenas: ^[FRAME_ARENAS]virtual.Arena,
 	index: int,
 ) -> runtime.Allocator {
 	when MEMORY_STATS {

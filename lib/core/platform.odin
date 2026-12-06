@@ -81,10 +81,12 @@ LEVEL_RESERVE :: 1 * mem.Gigabyte
 @(private)
 Platform :: struct {
 	permanent:          virtual.Arena,
-	frame:              [2]virtual.Arena,
+	frame:              [FRAME_ARENAS]virtual.Arena,
 	level:              virtual.Arena,
 	// How many times level_unload freed the level arena.
 	level_generation:   u64,
+	// With RETIRED_MEMORY_FAULTS, the Level arenas that level_unload retired.
+	retired_levels:     Retired_Levels,
 	// The memory of each loaded scene, which level_unload closes too.
 	scenes:             Scene_Memories,
 	frame_index:        u64,
@@ -188,6 +190,12 @@ init :: proc(
 	if err := virtual.arena_init_static(&platform.level, LEVEL_RESERVE); err != nil {
 		log.errorf("core: level arena: %v", err)
 		return false
+	}
+	when RETIRED_MEMORY_FAULTS {
+		_retired_faults_watch()
+		log.info(
+			"core: retired frame and level memory faults (see docs/core/jobs-and-memory.md#retired-memory)",
+		)
 	}
 	if !profile.init() {
 		log.error("core: failed to start the profiler")
@@ -456,12 +464,16 @@ shutdown :: proc() {
 	delete(platform.api.user_settings_path, runtime.heap_allocator())
 	delete(platform.api.save_dir, runtime.heap_allocator())
 	delete(platform.input_queue)
+	when RETIRED_MEMORY_FAULTS {
+		_retired_faults_unwatch()
+	}
 	frame_sites_destroy(&platform.frame_sites)
 	for &arena in platform.frame {
 		virtual.arena_destroy(&arena)
 	}
 	scene_memories_close_all(&platform.scenes)
 	virtual.arena_destroy(&platform.level)
+	retired_levels_release(&platform.retired_levels)
 	virtual.arena_destroy(&platform.permanent)
 }
 
@@ -496,7 +508,7 @@ begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
 	peak := frame.total_used > platform.frame_peak
 	platform.frame_peak = max(platform.frame_peak, frame.total_used)
 	frame_sites_reset(&platform.frame_sites, index, peak)
-	virtual.arena_free_all(frame)
+	frame_arena_reuse(&platform.frame, index)
 	platform.api.frame_allocator = frame_sites_allocator(
 		&platform.frame_sites,
 		&platform.frame,
@@ -532,13 +544,17 @@ alloc_game_state :: proc(size: int) -> rawptr {
 }
 
 // level_unload is Platform_API.level_unload: it closes every scene's memory, frees the level arena and destroys the
-// GPU resources in the Level scope.
+// GPU resources in the Level scope. With RETIRED_MEMORY_FAULTS, it retires the level arena and continues in a new one.
 @(private = "file")
 level_unload :: proc() {
 	if count := scene_memories_close_all(&platform.scenes, destroy_scene_scope); count > 0 {
 		log.debugf("core: closed the memory of %d scenes", count)
 	}
-	virtual.arena_free_all(&platform.level)
+	when RETIRED_MEMORY_FAULTS {
+		level_retire(&platform.retired_levels, &platform.level, platform.level_generation)
+	} else {
+		virtual.arena_free_all(&platform.level)
+	}
 	if count := backend.destroy_scope(.Level); count > 0 {
 		log.debugf("core: destroyed %d GPU resources in the Level scope", count)
 	}
@@ -815,12 +831,13 @@ memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
 	}
 	counted :=
 		arena_committed(&platform.permanent) +
-		arena_committed(&platform.frame[0]) +
-		arena_committed(&platform.frame[1]) +
 		arena_committed(&platform.level) +
 		scenes_committed +
 		s.scratch_total +
 		s.reserved_committed
+	for &arena in platform.frame {
+		counted += arena_committed(&arena)
+	}
 	s.uncounted = s.private - min(counted, s.private)
 	return
 }
