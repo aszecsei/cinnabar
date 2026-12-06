@@ -2,6 +2,7 @@
 // load unit, which a release build reads in place of the loose cache. See docs/content/blobs-and-loading.md#bundles.
 package cook
 
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:mem"
@@ -85,16 +86,13 @@ package_content :: proc(options: Package_Options) -> bool {
 		log.errorf("cook: %s: %v", options.out, err)
 		return false
 	}
-	stored := encode_blobs(blobs)
-	units := make([][dynamic]format.Bundle_Blob, len(load_units) + 1, context.temp_allocator)
-	sizes := make([]int, len(load_units) + 1, context.temp_allocator)
-	for &b, i in blobs {
+	units := make([][dynamic]Package_Blob, len(load_units) + 1, context.temp_allocator)
+	for b in blobs {
 		unit := b.unit + 1
 		if units[unit] == nil {
-			units[unit] = make([dynamic]format.Bundle_Blob, context.temp_allocator)
+			units[unit] = make([dynamic]Package_Blob, context.temp_allocator)
 		}
-		append(&units[unit], stored[i])
-		sizes[unit] += len(b.data)
+		append(&units[unit], b)
 	}
 	for unit, i in units {
 		name := format.GLOBAL_BUNDLE
@@ -113,20 +111,48 @@ package_content :: proc(options: Package_Options) -> bool {
 				)
 			}
 		}
-		bundle := format.bundle_write(unit[:], dependencies, context.temp_allocator)
-		path := fmt.tprintf("%s/%s%s", options.out, name, format.BUNDLE_EXTENSION)
-		if !write_blob(path, bundle) {
+		if !package_bundle(options.out, name, unit[:], dependencies) {
 			return false
 		}
-		log.infof(
-			"cook: %s%s: %d blobs, %d KiB from %d KiB",
-			name,
-			format.BUNDLE_EXTENSION,
-			len(unit),
-			len(bundle) / 1024,
-			sizes[i] / 1024,
-		)
 	}
+	return true
+}
+
+// package_bundle compresses one load unit's blobs and writes its bundle, <name>.cbb in out, and logs its size. allocator
+// holds the compressed blobs and the bundle. What the bundle takes from the temp allocator is freed when it returns, so
+// the step holds one bundle at a time beside the cache's blobs.
+package_bundle :: proc(
+	out, name: string,
+	blobs: []Package_Blob,
+	dependencies: []string,
+	allocator := context.temp_allocator,
+) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	path := fmt.tprintf("%s/%s%s", out, name, format.BUNDLE_EXTENSION)
+	stored, err := encode_blobs(blobs, allocator)
+	bundle: []byte
+	if err == nil {
+		bundle, err = format.bundle_write(stored, dependencies, allocator)
+	}
+	if err != nil {
+		log.errorf("cook: %s: %v", path, err)
+		return false
+	}
+	if !write_blob(path, bundle) {
+		return false
+	}
+	size := 0
+	for b in blobs {
+		size += len(b.data)
+	}
+	log.infof(
+		"cook: %s%s: %d blobs, %d KiB from %d KiB",
+		name,
+		format.BUNDLE_EXTENSION,
+		len(blobs),
+		len(bundle) / 1024,
+		size / 1024,
+	)
 	return true
 }
 
@@ -167,18 +193,11 @@ read_cache_blobs :: proc(cache: string) -> (blobs: []Package_Blob, ok: bool) {
 		if !parsed {
 			continue
 		}
-		text, read_err := os.read_entire_file(entry.fullpath, context.temp_allocator)
+		data, read_err := read_aligned(entry.fullpath)
 		if read_err != nil {
 			log.errorf("cook: %s: %v", entry.fullpath, read_err)
 			return
 		}
-		data :=
-			mem.alloc_bytes_non_zeroed(
-				len(text),
-				format.BLOB_ALIGN,
-				context.temp_allocator,
-			) or_else nil
-		copy(data, text)
 		header, valid := format.blob_header(data)
 		references, references_ok := format.blob_references(data, context.temp_allocator)
 		if !valid || header.guid != guid || !references_ok {
@@ -203,6 +222,21 @@ read_cache_blobs :: proc(cache: string) -> (blobs: []Package_Blob, ok: bool) {
 		return format.guid_less(a.guid, b.guid)
 	})
 	return list[:], true
+}
+
+// read_aligned reads a file into the temp allocator at format.BLOB_ALIGN.
+@(private = "file")
+read_aligned :: proc(path: string) -> (data: []byte, err: os.Error) {
+	f := os.open(path) or_return
+	defer os.close(f)
+	size := os.file_size(f) or_return
+	data = mem.alloc_bytes_non_zeroed(
+		int(size),
+		format.BLOB_ALIGN,
+		context.temp_allocator,
+	) or_return
+	os.read_full(f, data) or_return
+	return
 }
 
 // Package_Unit is a load unit other than the global one: a level, or a streaming chunk. scene is the scene that names
@@ -396,13 +430,21 @@ reach_from :: proc(
 
 // encode_blobs stores each blob as its bundle holds it, on a thread for each of the CPU's. A blob that something reads a
 // range of stays as it is: a sound that streams, and a paged mesh, whose pages are LZ4 blocks already. So does one that
-// LZ4 does not make smaller. Every other blob is one LZ4 block.
-encode_blobs :: proc(blobs: []Package_Blob) -> []format.Bundle_Blob {
+// LZ4 does not make smaller. Every other blob is one LZ4 block. It takes the blocks' room from allocator on the calling
+// thread, before the threads start, and returns the allocator's error if it cannot.
+encode_blobs :: proc(
+	blobs: []Package_Blob,
+	allocator: mem.Allocator,
+) -> (
+	stored: []format.Bundle_Blob,
+	err: mem.Allocator_Error,
+) {
 	Work :: struct {
 		blobs:  []Package_Blob,
 		stored: []format.Bundle_Blob,
 	}
-	work := Work{blobs, make([]format.Bundle_Blob, len(blobs), context.temp_allocator)}
+	stored = make([]format.Bundle_Blob, len(blobs), allocator) or_return
+	work := Work{blobs, stored}
 	for b, i in blobs {
 		work.stored[i] = {
 			guid   = b.guid,
@@ -413,7 +455,7 @@ encode_blobs :: proc(blobs: []Package_Blob) -> []format.Bundle_Blob {
 		}
 		if !blob_is_ranged(b) {
 			// The block's room, which the thread fills.
-			work.stored[i].stored = make([]byte, lz4.bound(len(b.data)), context.temp_allocator)
+			work.stored[i].stored = make([]byte, lz4.bound(len(b.data)), allocator) or_return
 		}
 	}
 	parallel_for(len(blobs), &work, proc(data: rawptr, i: int) {
@@ -429,7 +471,7 @@ encode_blobs :: proc(blobs: []Package_Blob) -> []format.Bundle_Blob {
 			s.stored = b.data
 		}
 	})
-	return work.stored
+	return stored, nil
 }
 
 // blob_is_ranged is whether something reads ranges of a blob from its file: a sound that streams, a paged mesh's pages,
