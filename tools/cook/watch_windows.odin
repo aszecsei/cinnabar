@@ -1,5 +1,6 @@
 package cook
 
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:strings"
@@ -314,6 +315,9 @@ watcher_wait :: proc(w: ^Watcher, timeout: u32) -> Wait_Result {
 @(private = "file")
 open_dir :: proc(d: ^Watched_Dir) -> win.DWORD {
 	assert(d.state == .Broken)
+	// The wait retries this every REOPEN_MS while the directory is missing, and frees no temporary memory until it
+	// returns.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	handle := win.CreateFileW(
 		win.utf8_to_wstring(d.path),
 		win.FILE_LIST_DIRECTORY,
