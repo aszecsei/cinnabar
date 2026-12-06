@@ -56,18 +56,26 @@ free :: proc "c" (ptr: rawptr) {
 	mem.free(ptr, runtime.heap_allocator())
 }
 
+// The backend's log levels as log's.
+@(private = "file", rodata)
+LEVELS := [audio.Log_Level]log.Level {
+	.Debug   = .Debug,
+	.Info    = .Info,
+	.Warning = .Warning,
+	.Error   = .Error,
+}
+
+// log_message gives the line to the logger as it is. log.log would copy it into the temporary allocator, which this
+// thread does not have (see host_context).
 @(private)
 log_message :: proc "c" (level: audio.Log_Level, message: cstring) {
 	context = host_context()
-	context.temp_allocator = runtime.heap_allocator()
-	switch level {
-	case .Debug:
-		log.debug(string(message))
-	case .Info:
-		log.info(string(message))
-	case .Warning:
-		log.warn(string(message))
-	case .Error:
-		log.error(string(message))
+	// A line with a level out of range is dropped.
+	if level < .Debug || level > .Error {
+		return
+	}
+	logger := context.logger
+	if logger.procedure != nil && LEVELS[level] >= logger.lowest_level {
+		logger.procedure(logger.data, LEVELS[level], string(message), logger.options)
 	}
 }

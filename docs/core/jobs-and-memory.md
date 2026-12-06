@@ -13,7 +13,7 @@ The job system in `lib/core/jobs` has one worker thread per core and a pool of f
 - **Main thread:** the frame runs on the main thread's own fiber. While that fiber waits, the main thread runs jobs. The main fiber resumes only on the main thread, so window calls from the frame code stay on the window's thread.
 - **Jobs are frame-scoped.** A job must not stay suspended across a frame boundary. A suspended fiber's stack holds return addresses into the DLL, so the [reload sequence](../overview/hot-reload.md#reload-sequence) requires a drained job system. `core` waits for all frame jobs at the end of each frame, and logs an error if any were still running. Logic that spans frames belongs in [scripts](../scripting/README.md).
 - **Background jobs:** `jobs.run_background` starts jobs that may run across frames. They must run only host code, so the host can never unload code that they run. The GPU backend compiles pipelines this way, and the host reads file ranges for the game this way ([Platform](platform.md#file-reads)). Background jobs are not part of `Platform_API`.
-- **No thread-local state in jobs.** A fiber can resume on a different thread. Jobs must not use `@thread_local` variables or the runtime's default `context.temp_allocator`. Each job's fiber has its own scratch arena as `context.temp_allocator`. It is freed when the next job starts on the fiber.
+- **No thread-local state in jobs.** A fiber can resume on a different thread. Jobs must not use `@thread_local` variables or the runtime's default `context.temp_allocator`. Each job's fiber has its own scratch arena as `context.temp_allocator`. It is freed when the next job starts on the fiber (see [Temporary memory](#temporary-memory)).
 - **No OS locks across a yield.** An OS lock blocks its thread, so a fiber that waits while it holds one can deadlock the workers. Use the fiber-aware `jobs.Mutex` (`jobs_lock` and `jobs_unlock`) for any section that waits. A fiber that finds the mutex locked suspends, and its thread runs other jobs. The unlocking fiber hands the mutex to the oldest waiter. An OS lock is still fine for a short section that never waits.
 
 ### How the engine uses it
@@ -38,6 +38,22 @@ All arenas belong to the host. Game-side code allocates from them through alloca
 Game-side stores that must not move, such as world storage, reserve virtual memory directly with `memory_reserve` and `memory_commit` in `Platform_API`. They hold no allocator, so they survive code reload. `core` releases every reservation that the game still holds at a soft restart.
 
 Frame memory is where almost everything transient goes: command buffers, the render graph, extraction records, the editor's messages for the game, and each job's scratch. It is double-buffered because the GPU backend's translation jobs of frame N can still be reading command buffers when frame N+1 starts recording.
+
+### Temporary memory
+
+`context.temp_allocator` holds scratch for the code that runs now. It is freed when that code's next unit of work starts, and which arena it is depends on where the code runs:
+
+| Where the code runs | `context.temp_allocator` | Freed |
+|---|---|---|
+| The main fiber: the game's frame code, and the host's code between frames | The main thread's runtime arena | When the next `begin_frame` starts |
+| A job | The fiber's scratch arena | When the next job starts on the fiber |
+| A thread of its own, such as the capture worker or the cook daemon | The thread's own runtime arena | When the thread frees it |
+
+- **Keep nothing past the free.** Data that a later frame reads goes in scene, level or permanent memory, or the heap. This includes a path that the loop checks on each frame, and a request that waits for the GPU. `begin_frame` zeroes the arena's first block and gives the others back to the heap. A pointer kept past the free reads zeros or another frame's data from the first block, with no error. In a later block, it is a use after free.
+- **The game's allocations go to the host's arena.** `Game_API` procedures take the host's context, so `begin_frame` frees what the game DLL's frame code allocated. `log` rewinds the temporary memory that a log line takes, but only in the image whose runtime owns the arena, and only once the arena has its first block. The DLL has its own copy of the runtime, so a log line in game code holds its text until the frame ends.
+- **A thread of its own frees its own.** Its loop calls `free_all(context.temp_allocator)` on each pass, as the capture worker does after each job. Or it formats into stack buffers, as the editor link's threads and the audio mixer do.
+- **A context restored on another thread drops the first thread's temporary allocator.** A backend calls the host from its own threads and from jobs, with a context that the host captured on the main thread. The audio and physics hosts restore it with no temporary allocator, and give a backend's log line to the logger as it is. The audio device's callbacks give the backend's thread its own arena, which only a refused writer's one log line takes from.
+- **The Resource Monitor shows it.** The host reports the most that the main thread's arena held when a frame freed it, and the process's private memory, which grows when any memory leaks (see [Editor](../editor/shell-and-panels.md#resource-monitor)).
 
 ### Level memory
 

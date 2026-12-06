@@ -111,6 +111,8 @@ Platform :: struct {
 	file_reads:         File_Reads,
 	// The most that a frame's arena used since memory_stats last read it.
 	frame_peak:         uint,
+	// The most that the main thread's temporary memory held when begin_frame freed it, since memory_stats last read it.
+	temp_peak:          uint,
 	// Input from the editor, for the next frame.
 	input_queue:        [dynamic]Input_Event,
 	// What the pads' motors were asked to do and were last told. begin_frame and the game's gamepad_rumble change it.
@@ -450,9 +452,14 @@ platform_api :: proc() -> ^Platform_API {
 	return &platform.api
 }
 
-// begin_frame polls platform events, waits for the GPU backend to accept a new frame
-// and swaps the frame arena. It returns false when the window was closed.
+// begin_frame frees the main thread's temporary memory, polls platform events, waits for the GPU backend to accept a
+// new frame and swaps the frame arena. It returns false when the window was closed.
 begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
+	// The runtime's context.temp_allocator on the main thread, which the frame code on the main fiber, the game's
+	// included, and the host's code between frames allocate from. Jobs have their own (see jobs.fiber_main).
+	temp := &runtime.global_default_temp_allocator_data.arena
+	platform.temp_peak = max(platform.temp_peak, temp.total_used)
+	runtime.arena_free_all(temp)
 	profile.frame_boundary()
 	profile.zone_text("Begin frame", .Frame)
 	keep_running = _window_poll()
@@ -732,10 +739,14 @@ shared_target :: backend.shared_target
 // gpu_stats is the GPU backend's resource counts and memory, for the host's stats. Call it between frames.
 gpu_stats :: backend.stats
 
-// memory_stats is the permanent arena's bytes in use, and the most that a frame's arena used since the last call.
-memory_stats :: proc() -> (permanent, frame_max: u64) {
-	permanent, frame_max = u64(platform.permanent.total_used), u64(platform.frame_peak)
-	platform.frame_peak = 0
+// memory_stats is the process's private memory, the permanent arena's bytes in use, and the most that a frame's arena
+// and the main thread's temporary memory used since the last call. Private memory grows with any leak, of the heap,
+// an arena or a thread's temporary memory.
+memory_stats :: proc() -> (private, permanent, frame_max, temp_max: u64) {
+	private = _private_bytes()
+	permanent = u64(platform.permanent.total_used)
+	frame_max, temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
+	platform.frame_peak, platform.temp_peak = 0, 0
 	return
 }
 

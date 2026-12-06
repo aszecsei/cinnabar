@@ -139,7 +139,7 @@ send_stats :: proc(l: ^Link) {
 	}
 	frames := max(s.frames, 1)
 	gpu := core.gpu_stats()
-	permanent, frame_max := core.memory_stats()
+	private, permanent, frame_max, temp_max := core.memory_stats()
 	// Right before the Host_Stats of the same interval, which the editor pairs it with.
 	link_send(l, profile_summary(context.temp_allocator))
 	link_send(
@@ -151,8 +151,10 @@ send_stats :: proc(l: ^Link) {
 			frame_ms_max = ms(s.frame_max),
 			work_ms_average = ms(s.work_total) / f32(frames),
 			work_ms_max = ms(s.work_max),
+			private_bytes = private,
 			permanent_bytes = permanent,
 			frame_bytes_max = frame_max,
+			temp_bytes_max = temp_max,
 			upload_bytes_max = gpu.upload_bytes_max,
 			buffers = gpu.buffers,
 			textures = gpu.textures,
