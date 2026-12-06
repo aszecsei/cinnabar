@@ -191,6 +191,10 @@ init :: proc(
 		log.errorf("core: level arena: %v", err)
 		return false
 	}
+	when RETIRED_MEMORY_FAULTS {
+		_retired_faults_watch()
+		log.info("core: retired frame and level memory faults (see docs/core/jobs-and-memory.md#retired-memory)")
+	}
 	if !profile.init() {
 		log.error("core: failed to start the profiler")
 		return false
@@ -458,6 +462,9 @@ shutdown :: proc() {
 	delete(platform.api.user_settings_path, runtime.heap_allocator())
 	delete(platform.api.save_dir, runtime.heap_allocator())
 	delete(platform.input_queue)
+	when RETIRED_MEMORY_FAULTS {
+		_retired_faults_unwatch()
+	}
 	frame_sites_destroy(&platform.frame_sites)
 	for &arena in platform.frame {
 		virtual.arena_destroy(&arena)

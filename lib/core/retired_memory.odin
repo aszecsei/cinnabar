@@ -30,6 +30,24 @@ Retired_Levels :: struct {
 	next:        int,
 }
 
+// Retired_Fault is the retired memory that an address is in: the frame that used it and how many frames ago, or the
+// level generation that held it and how many unloads ago.
+@(private)
+Retired_Fault :: union {
+	Retired_Frame,
+	Retired_Level,
+}
+
+@(private)
+Retired_Frame :: struct {
+	frame, age: u64,
+}
+
+@(private)
+Retired_Level :: struct {
+	generation, unloads: u64,
+}
+
 // frame_arena_reuse frees the frame arena at index for the frame that starts. With RETIRED_MEMORY_FAULTS, it first makes
 // the arena of two frames ago fault, and this one readable and writable again.
 @(private)
@@ -120,4 +138,38 @@ retired_levels_release :: proc(levels: ^Retired_Levels) {
 		}
 	}
 	levels^ = {}
+}
+
+// retired_fault is the retired memory that address is in, or nil. At frame_index, a frame arena is retired when its
+// frame is 2 frames old or more. level_generation is the level generation now.
+@(private)
+retired_fault :: proc(
+	frames: ^[FRAME_ARENAS]virtual.Arena,
+	frame_index: u64,
+	levels: ^Retired_Levels,
+	level_generation: u64,
+	address: uintptr,
+) -> Retired_Fault {
+	for &arena, i in frames {
+		block := arena.curr_block
+		if block == nil || address < uintptr(block) || address >= uintptr(block.base) + uintptr(block.reserved) {
+			continue
+		}
+		age := (frame_index + FRAME_ARENAS - u64(i)) % FRAME_ARENAS
+		// An arena that no frame used yet holds no pointer's memory.
+		if age < 2 || age > frame_index {
+			return nil
+		}
+		return Retired_Frame{frame = frame_index - age, age = age}
+	}
+	for r, i in levels.ranges {
+		start := uintptr(raw_data(r))
+		if len(r) > 0 && address >= start && address < start + uintptr(len(r)) {
+			return Retired_Level {
+				generation = levels.generations[i],
+				unloads = level_generation - levels.generations[i],
+			}
+		}
+	}
+	return nil
 }
