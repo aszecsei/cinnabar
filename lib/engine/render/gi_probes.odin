@@ -930,8 +930,9 @@ run_probe_pass :: proc(ctx: ^Pass_Context) {
 	gpu.cmd_dispatch(ctx.cb, groups)
 }
 
-// declare_probe_reads declares that a pass reads the frame's probes, when they ran: a pass of the cascades, or a pass of
-// the transparent surfaces, whose reflection probes take their irradiance.
+// declare_probe_reads declares that a pass reads the frame's probes, when they ran: a pass of the cascades, or one that
+// takes their light at its own points through the camera's constants: the transparent surfaces, the fog's injection
+// and the sprites' light.
 @(private)
 declare_probe_reads :: proc(f: ^Frame, pass: Pass) {
 	if f.gi == nil || f.gi.probes == nil {

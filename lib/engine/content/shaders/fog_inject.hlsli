@@ -1,9 +1,11 @@
 // The fog volume's injection (see docs/rendering/fog.md#volumetric-fog): a thread for each froxel, a screen tile of
 // tile pixels in one of grid.z depth slices, which divide the clusters' slices. Each froxel takes the fog's
 // density at a point in it, which moves within its slice from frame to frame, and the light that reaches that point:
-// every directional light, the punctual lights of its cluster with their shadow maps, and the sky's light. Then it
-// blends with last frame's value where the point was then. fog_inject.hlsl and fog_inject_traced.hlsl include this;
-// the traced one defines FOG_TRACE, and traces the lights that have a channel of the shadow mask with RayQuery.
+// every directional light, the punctual lights of its cluster with their shadow maps, and the indirect light. Then it
+// blends with last frame's value where the point was then. fog_inject.hlsl, fog_inject_traced.hlsl and
+// fog_inject_probes.hlsl include this. The traced ones define FOG_TRACE, and trace the lights that have a channel of the
+// shadow mask with RayQuery. The probes' one also defines FOG_PROBES, and takes the indirect light from the world
+// probes; the others take the ambient light, so a frame without the probes does not pay for their lookup's registers.
 #ifndef FOG_INJECT_HLSLI
 #define FOG_INJECT_HLSLI
 
@@ -33,6 +35,7 @@ struct Fog_Push {
 // No shading model: the fog needs only the light loop's lookups.
 #define SHADING_NO_LIGHTING 1
 #include "material_lighting.hlsli"
+#include "gi_probes.hlsli"
 #include "ray_scene.hlsli"
 
 // Directional rays stop this far away, in meters.
@@ -70,6 +73,23 @@ float fog_shadow(Light_Record light, Light reaching, float3 p, float depth) {
 	return map_shadow(light, p, 0, reaching.direction, depth);
 }
 
+// fog_ambient is the indirect light that a point in the fog scatters along toward_camera, per unit of scattering,
+// through the phase (ambient_scattered): with anisotropy above 0, more of it comes from behind the point as the camera
+// sees it. With the world probes, it is theirs at the point, fitted to the ambient light's form (probe_ambient; see
+// docs/rendering/fog.md#indirect-light), so fog in a closed room takes the room's light. Without them, and where no
+// probe answers, it is the ambient light: the sky's.
+float3 fog_ambient(float3 p, float3 toward_camera) {
+#if FOG_PROBES
+	if (frame.world_probes != 0) {
+		float4 fit[4];
+		if (probe_ambient(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p, frame.ambient, fit)) {
+			return ambient_scattered(fit, push.anisotropy, toward_camera);
+		}
+	}
+#endif
+	return ambient_scattered(frame.ambient, push.anisotropy, toward_camera);
+}
+
 // fog_light is the light that a point in the fog scatters toward the camera, per unit of scattering.
 float3 fog_light(float3 p, float depth) {
 	float3 toward_camera = to_camera(p);
@@ -92,9 +112,7 @@ float3 fog_light(float3 p, float depth) {
 			}
 		}
 	}
-	// The sky's light is the ambient light, through the phase: with anisotropy above 0, more of it comes from the side of
-	// the sky behind the point as the camera sees it.
-	return result + ambient_scattered(frame.ambient, push.anisotropy, toward_camera);
+	return result + fog_ambient(p, toward_camera);
 }
 
 // fog_inject fills one froxel. Each shader that includes this file calls it from its cs_main, with 4x4x4 threads,

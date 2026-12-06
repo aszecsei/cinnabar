@@ -8,6 +8,18 @@ float3 ambient_light(float4 ambient[4], float3 d) {
 	return max(ambient[0].rgb + ambient[1].rgb * d.x + ambient[2].rgb * d.y + ambient[3].rgb * d.z, 0);
 }
 
+// Matches fume_ambient_fit in lib/engine/render/fumes.odin: the linear form, as ambient_light takes it, of the light
+// along +x, -x, +y, -y, +z and -z, by least squares. The constant is the six's mean, and each axis's gradient half the
+// difference of its two.
+void ambient_fit(float3 axes[6], out float4 fit[4]) {
+	float3 sum = 0;
+	[unroll] for (uint k = 0; k < 3; k++) {
+		sum += axes[2 * k] + axes[2 * k + 1];
+		fit[k + 1] = float4((axes[2 * k] - axes[2 * k + 1]) * 0.5, 0);
+	}
+	fit[0] = float4(sum / 6, 0);
+}
+
 // The ambient light averaged over every direction, which the sprites take whatever their facing.
 float3 ambient_average(float4 ambient[4]) {
 	return ambient[0].rgb;

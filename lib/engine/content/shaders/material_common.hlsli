@@ -166,8 +166,9 @@ struct Frame_Constants {
 	float reflection_probe_rough_end;
 	// Whether this view is a face of a reflection probe's capture, whose indirect light is the world probes', when they
 	// run, or the Environment's. world_probes is whether the world probes run this frame, at their grid in the upload
-	// ring: a capture's faces take their light, and the camera's views their irradiance at each transparent surface, which
-	// the reflection probes' lookup takes (see material_reflections.hlsli).
+	// ring: a capture's faces take their light, and the camera's views their irradiance at each transparent
+	// surface, for its diffuse light and the reflection probes' lookup (see material_reflections.hlsli), at each
+	// froxel of the fog and at each sprite's points (see probe_ambient in gi_probes.hlsli).
 	uint capture;
 	uint world_probes;
 	uint world_probe_grid;

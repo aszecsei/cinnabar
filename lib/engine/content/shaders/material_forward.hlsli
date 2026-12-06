@@ -69,6 +69,11 @@ Indirect capture_indirect(float3 p, float3 normal, float3 reflected, float rough
 // The colors of the directional lights' cascades, and beyond the last.
 static const float3 CASCADE_COLORS[5] = {float3(1, 0.3, 0.3), float3(0.3, 1, 0.3), float3(0.3, 0.5, 1), float3(1, 1, 0.3), float3(0.4, 0.4, 0.4)};
 
+// pixel_diffuse is the diffuse light at a pixel with a normal n: the global illumination's there, or the ambient light.
+float3 pixel_diffuse(float2 pixel, float3 n) {
+	return frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(pixel, 0)).rgb : ambient_light(frame.ambient, n);
+}
+
 // forward_color is a surface's shaded color: its emission, its lights' light and its indirect light, behind the air and
 // the fog and pre-exposed, or a debug view's color as it is, without the exposure, the air or the fog. The air and the
 // fog dim the color, and add the light that they scatter toward the camera times scatter: an additive surface adds
@@ -139,12 +144,15 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	// the occluders that the global illumination's rays miss, and the specular light by its g, every occluder (see
 	// docs/rendering/ambient-occlusion.md#what-the-rays-trace). The occlusion is the opaque surfaces', from the prepass,
 	// so a transparent surface has none, and the global illumination's specular light is theirs too, so a transparent
-	// surface reflects the probes and the sky along its own normal.
+	// surface reflects the probes and the sky along its own normal. The global illumination's diffuse light at a
+	// transparent surface's pixel is the opaque surface's behind it, so where the world probes run, a transparent surface
+	// takes theirs at its own point and normal instead (see docs/rendering/global-illumination.md#world-probes), and the
+	// pixel's only where no probe answers.
 	//
 	// The probes' light is dimmed by the irradiance at the surface over their own, where the frame knows it (see
 	// reflection_probe_scale): an opaque surface's is the global illumination's diffuse light at its pixel, and a
-	// transparent surface's, which the opaque surfaces' pixels are not, the world probes' at its own point, when they
-	// run. Without either, the probes' light is as their cubes hold it.
+	// transparent surface's the world probes' at its own point, when they run. Without either, the probes' light is as
+	// their cubes hold it.
 #if MATERIAL_TRANSPARENT
 	float2 occlusion = 1;
 #else
@@ -156,15 +164,21 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 	if (frame.capture != 0 && frame.gi == 0) {
 		indirect = capture_indirect(p.position, p.normal, reflected, roughness);
 	} else {
-		indirect.diffuse = frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(i.position.xy, 0)).rgb : ambient_light(frame.ambient, p.normal);
 #if MATERIAL_TRANSPARENT
 		bool gi_specular = false;
 		float3 irradiance = 0;
 		bool by_irradiance = false;
-		if (frame.world_probes != 0 && frame.reflection_probe_count != 0) {
+		if (frame.world_probes != 0) {
 			by_irradiance = sample_probes(load_probe_grid(frame.world_probe_grid, frame.world_probe_grid_offset), p.position, p.normal, p.normal, false, irradiance);
 		}
+		// The pixel's light only where no probe answers, so a surface that the probes light does not load it.
+		if (by_irradiance) {
+			indirect.diffuse = irradiance;
+		} else {
+			indirect.diffuse = pixel_diffuse(i.position.xy, p.normal);
+		}
 #else
+		indirect.diffuse = pixel_diffuse(i.position.xy, p.normal);
 		bool gi_specular = frame.gi != 0;
 		float3 irradiance = indirect.diffuse;
 		bool by_irradiance = frame.gi != 0;
