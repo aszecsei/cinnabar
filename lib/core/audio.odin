@@ -194,7 +194,11 @@ audio_write_as :: proc(device: ^Audio_Device, who: Audio_Writer, frames: []Audio
 	}
 	count := audio_ring_write(&device.ring, frames)
 	if first {
+		// The host's context, with the caller's temporary allocator: a backend's first write comes on its own thread,
+		// which must not touch the main thread's.
+		temp := context.temp_allocator
 		context = device.thread_context
+		context.temp_allocator = temp
 		device.thread = thread.create_and_start_with_data(
 			device,
 			_audio_thread,
@@ -213,7 +217,7 @@ audio_write :: proc(frames: []Audio_Frame) -> int {
 }
 
 // backend_thread_context is the host's context on the audio backend's thread, with that thread's own temporary
-// allocator: the host's is the main thread's, which another thread must not touch. log's guard frees what a log line
+// allocator: the host's is the main thread's, which another thread must not touch. Only a refused writer's one log line
 // takes from it.
 @(private = "file")
 backend_thread_context :: proc "contextless" () -> runtime.Context {
