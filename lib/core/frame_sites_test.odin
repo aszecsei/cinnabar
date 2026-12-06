@@ -95,7 +95,7 @@ a_frame_resize_counts_what_the_arena_took :: proc(t: ^testing.T) {
 frame_sites_keep_the_largest_frame_until_a_take :: proc(t: ^testing.T) {
 	// Frame_Sites has no fields without MEMORY_STATS.
 	when MEMORY_STATS {
-		arenas: [2]virtual.Arena
+		arenas: [FRAME_ARENAS]virtual.Arena
 		for &a in arenas {
 			_ = virtual.arena_init_static(&a, 1 << 20)
 		}

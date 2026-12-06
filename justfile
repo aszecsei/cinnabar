@@ -58,8 +58,11 @@ null_dev_collections := "-collection:cinnabar=lib -collection:gpu_backend=lib/co
 # CINNABAR_DIRECT_ACCESS=true.
 direct_access := env("CINNABAR_DIRECT_ACCESS", "false")
 luau_features := "-define:LUAU_DIRECT_ACCESS=" + direct_access
+# A debug mode in which retired frame memory faults, so a pointer kept past its frame fails where it is used (see
+# docs/core/jobs-and-memory.md#retired-memory). Off unless CINNABAR_RETIRED_MEMORY=true.
+retired_memory := env("CINNABAR_RETIRED_MEMORY", "false")
 # The development host and game DLL share luau.dll (see docs/scripting/embedding.md#embedding). Everything else links Luau statically.
-dev_defines := "-define:LUAU_SHARED=true " + luau_features
+dev_defines := "-define:LUAU_SHARED=true " + luau_features + " -define:RETIRED_MEMORY_FAULTS=" + retired_memory
 # lib/core/luau/luau.odin and the cooker link their libraries from build/obj, so obj_dir must stay "build/obj".
 luau_dir := obj_dir + "/luau"
 # lib/core/physics/jolt/jolt.odin links its libraries from build/obj/jolt.
@@ -963,6 +966,9 @@ test: luau jolt opus lz4 vorbis audio-plugin compressonator meshoptimizer lightu
     for p in lib/core/profile lib/core/jobs; do odin test "$p" {{collections}} -define:PROFILE=false || exit 1; done
     # Nor do they count memory (see docs/core/jobs-and-memory.md#measuring-memory).
     odin test lib/core {{collections}} -define:MEMORY_STATS=false
+    # The debug mode in which retired memory faults must keep frame memory working (see
+    # docs/core/jobs-and-memory.md#retired-memory).
+    odin test lib/core {{collections}} -define:RETIRED_MEMORY_FAULTS=true
     # The editor's unit tests start no process (see docs/overview/conventions.md#tests); just test-e2e runs the one that does.
     dotnet test --project src/editor/Cinnabar.Editor.Tests
 

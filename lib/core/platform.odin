@@ -81,7 +81,7 @@ LEVEL_RESERVE :: 1 * mem.Gigabyte
 @(private)
 Platform :: struct {
 	permanent:          virtual.Arena,
-	frame:              [2]virtual.Arena,
+	frame:              [FRAME_ARENAS]virtual.Arena,
 	level:              virtual.Arena,
 	// How many times level_unload freed the level arena.
 	level_generation:   u64,
@@ -496,7 +496,7 @@ begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
 	peak := frame.total_used > platform.frame_peak
 	platform.frame_peak = max(platform.frame_peak, frame.total_used)
 	frame_sites_reset(&platform.frame_sites, index, peak)
-	virtual.arena_free_all(frame)
+	frame_arena_reuse(&platform.frame, index)
 	platform.api.frame_allocator = frame_sites_allocator(
 		&platform.frame_sites,
 		&platform.frame,
@@ -815,12 +815,13 @@ memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
 	}
 	counted :=
 		arena_committed(&platform.permanent) +
-		arena_committed(&platform.frame[0]) +
-		arena_committed(&platform.frame[1]) +
 		arena_committed(&platform.level) +
 		scenes_committed +
 		s.scratch_total +
 		s.reserved_committed
+	for &arena in platform.frame {
+		counted += arena_committed(&arena)
+	}
 	s.uncounted = s.private - min(counted, s.private)
 	return
 }
