@@ -6,8 +6,8 @@
 // takes its rays as they are, and then blends more slowly with each update, down to the grid's hysteresis. The border
 // texels repeat the interior across the octahedron's folds, so bilinear samples at a tile's edge are right. A probe
 // that sees back faces with more than a quarter of its rays is inside geometry and counts for nothing. In a probe with
-// fewer, a ray that hit a back face adds no light, and its distance counts as a fifth of the hit's: the probe is behind
-// that surface, so it does not light the points on its far side, and its black does not darken the near side. The hits'
+// a quarter or fewer, a ray that hit a back face adds no light, and its distance counts as a fifth of the hit's: the
+// probe is behind that surface: it does not light the far side, and its black does not darken the near side. The hits'
 // irradiance is the same mean without the light of the GI's listed emitters that the rays hit: the hits sample those
 // emitters themselves, so their light through the probes would count twice. It takes out the radiance in the pool, the
 // same that the hits sample, so the two agree while the pool still learns a triangle's emission.
