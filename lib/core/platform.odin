@@ -193,7 +193,9 @@ init :: proc(
 	}
 	when RETIRED_MEMORY_FAULTS {
 		_retired_faults_watch()
-		log.info("core: retired frame and level memory faults (see docs/core/jobs-and-memory.md#retired-memory)")
+		log.info(
+			"core: retired frame and level memory faults (see docs/core/jobs-and-memory.md#retired-memory)",
+		)
 	}
 	if !profile.init() {
 		log.error("core: failed to start the profiler")

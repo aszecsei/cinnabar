@@ -69,7 +69,10 @@ arena_pages :: proc(arena: ^virtual.Arena) -> (first, rest: []byte) {
 	}
 	page := uintptr(mem.PAGE_SIZE)
 	start := uintptr(block)
-	assert(start % page == 0, "core: a static arena's header is not at the start of its reservation")
+	assert(
+		start % page == 0,
+		"core: a static arena's header is not at the start of its reservation",
+	)
 	end := mem.align_forward_uintptr(uintptr(block.base) + uintptr(block.committed), page)
 	first = ([^]byte)(block)[:page]
 	if end > start + page {
@@ -110,13 +113,17 @@ arena_revive :: proc(arena: ^virtual.Arena) {
 level_retire :: proc(levels: ^Retired_Levels, level: ^virtual.Arena, generation: u64) {
 	fresh: virtual.Arena
 	if err := virtual.arena_init_static(&fresh, LEVEL_RESERVE); err != nil {
-		log.errorf("core: cannot reserve a new Level arena, so the old one is freed and used again: %v", err)
+		log.errorf(
+			"core: cannot reserve a new Level arena, so the old one is freed and used again: %v",
+			err,
+		)
 		virtual.arena_free_all(level)
 		return
 	}
 	// The reservation, from the header, which the decommit takes away.
 	block := level.curr_block
-	reservation := ([^]byte)(block)[:uintptr(block.base) - uintptr(block) + uintptr(block.reserved)]
+	size := uintptr(block.base) - uintptr(block) + uintptr(block.reserved)
+	reservation := ([^]byte)(block)[:size]
 	first, rest := arena_pages(level)
 	virtual.decommit(raw_data(first), uint(len(first) + len(rest)))
 	slot := &levels.ranges[levels.next]
@@ -152,7 +159,9 @@ retired_fault :: proc(
 ) -> Retired_Fault {
 	for &arena, i in frames {
 		block := arena.curr_block
-		if block == nil || address < uintptr(block) || address >= uintptr(block.base) + uintptr(block.reserved) {
+		if block == nil ||
+		   address < uintptr(block) ||
+		   address >= uintptr(block.base) + uintptr(block.reserved) {
 			continue
 		}
 		age := (frame_index + FRAME_ARENAS - u64(i)) % FRAME_ARENAS

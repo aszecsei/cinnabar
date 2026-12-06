@@ -63,7 +63,13 @@ a_retired_level_arena_has_no_pages :: proc(t: ^testing.T) {
 		testing.expect_value(t, page_of(header).State, win.MEM_RESERVE)
 		testing.expect_value(t, rawptr(raw_data(levels.ranges[0])), rawptr(header))
 		frames: [FRAME_ARENAS]virtual.Arena
-		fault, is_level := retired_fault(&frames, 0, &levels, 6, uintptr(raw_data(old))).(Retired_Level)
+		fault, is_level := retired_fault(
+			&frames,
+			0,
+			&levels,
+			6,
+			uintptr(raw_data(old)),
+		).(Retired_Level)
 		testing.expect(t, is_level)
 		testing.expect_value(t, fault, Retired_Level{generation = 5, unloads = 1})
 
@@ -75,7 +81,11 @@ a_retired_level_arena_has_no_pages :: proc(t: ^testing.T) {
 			level_retire(&levels, &level, u64(generation))
 		}
 		for r in levels.ranges {
-			testing.expect(t, raw_data(r) != rawptr(header), "the oldest retired arena is released")
+			testing.expect(
+				t,
+				raw_data(r) != rawptr(header),
+				"the oldest retired arena is released",
+			)
 		}
 	}
 }
