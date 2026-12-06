@@ -139,7 +139,11 @@ a_backend_line_reaches_the_logger :: proc(t: ^testing.T) {
 	}
 	host.log(audio.Log_Level(7), "a level out of range")
 	testing.expect_value(t, heard.count, 4)
-	testing.expect_value(t, heard.levels, [8]log.Level{0 = .Debug, 1 = .Info, 2 = .Warning, 3 = .Error})
+	testing.expect_value(
+		t,
+		heard.levels,
+		[8]log.Level{0 = .Debug, 1 = .Info, 2 = .Warning, 3 = .Error},
+	)
 	testing.expect_value(t, heard.texts[3], "a line")
 	testing.expect(t, !heard.temp)
 }
