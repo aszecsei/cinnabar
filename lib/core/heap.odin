@@ -62,9 +62,12 @@ counted_heap_proc :: proc(
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		sync.atomic_add_explicit(&counts.ops, 1, .Relaxed)
-		sync.atomic_add_explicit(&counts.bytes, u64(size), .Relaxed)
+		sync.atomic_add_explicit(&counts.bytes, u64(max(size, 0)), .Relaxed)
 	case .Free:
-		sync.atomic_add_explicit(&counts.ops, 1, .Relaxed)
+		// A free of nil does nothing in the heap.
+		if old_memory != nil {
+			sync.atomic_add_explicit(&counts.ops, 1, .Relaxed)
+		}
 	}
 	return runtime.heap_allocator_proc(nil, mode, size, alignment, old_memory, old_size, loc)
 }

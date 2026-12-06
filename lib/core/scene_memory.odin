@@ -123,7 +123,7 @@ scene_memories_stats :: proc(
 	for &slot, i in pool.slots {
 		if arena, open := &slot.arena.?; open {
 			append(&list, Scene_Memory_Use{i, u64(arena.total_used)})
-			committed += u64(arena.curr_block.committed)
+			committed += arena_committed(arena)
 		}
 	}
 	return list[:], committed

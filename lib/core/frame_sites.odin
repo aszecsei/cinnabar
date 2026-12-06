@@ -251,7 +251,8 @@ site_key :: proc(loc: runtime.Source_Code_Location) -> u64 {
 }
 
 // frame_allocator_proc allocates from the slot's arena, and adds what the arena took to the slot's table: the size of
-// an allocation, and of a resize that moved, or the growth of one in place. A shrink takes nothing.
+// an allocation, and of a resize that moved, or the growth of one in place. A resize that takes nothing, as a shrink in
+// place, adds no site.
 @(private)
 frame_allocator_proc :: proc(
 	allocator_data: rawptr,
@@ -285,7 +286,9 @@ frame_allocator_proc :: proc(
 		if old_memory != nil && raw_data(data) == old_memory {
 			taken = max(size - old_size, 0)
 		}
-		site_table_record(slot.table, loc, u64(taken))
+		if taken > 0 {
+			site_table_record(slot.table, loc, u64(taken))
+		}
 	}
 	return data, err
 }

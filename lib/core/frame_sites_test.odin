@@ -60,7 +60,7 @@ frame_memory_adds_up_by_call_site :: proc(t: ^testing.T) {
 	)
 }
 
-// A resize that grows in place counts only its growth, a shrink counts nothing, and one that moves counts its size:
+// A resize that grows in place counts only its growth, a shrink adds no site, and one that moves counts its size:
 // what the arena took.
 @(test)
 a_frame_resize_counts_what_the_arena_took :: proc(t: ^testing.T) {
@@ -78,11 +78,63 @@ a_frame_resize_counts_what_the_arena_took :: proc(t: ^testing.T) {
 	// No longer the last allocation, so the arena copies it.
 	data, _ = mem.resize_bytes(data, 512, allocator = frame)
 
-	total: u64
-	for site in site_table_top(&c.table, FRAME_SITES_SENT, context.temp_allocator) {
+	sites := site_table_top(&c.table, FRAME_SITES_SENT, context.temp_allocator)
+	testing.expect_value(t, len(sites), 4)
+	total, count: u64
+	for site in sites {
 		total += site.bytes
+		count += site.count
 	}
-	testing.expect_value(t, total, 96 + 192 + 0 + 16 + 512)
+	testing.expect_value(t, total, 96 + 192 + 16 + 512)
+	testing.expect_value(t, count, 4)
+}
+
+// The table of the frame that used the most becomes the peak, and keeps its sites while both arenas are reused, until
+// a take gives and clears them. The old peak's table, cleared, counts that frame's arena from then on.
+@(test)
+frame_sites_keep_the_largest_frame_until_a_take :: proc(t: ^testing.T) {
+	// Frame_Sites has no fields without MEMORY_STATS.
+	when MEMORY_STATS {
+		arenas: [2]virtual.Arena
+		for &a in arenas {
+			_ = virtual.arena_init_static(&a, 1 << 20)
+		}
+		defer for &a in arenas {
+			virtual.arena_destroy(&a)
+		}
+		sites: Frame_Sites
+		frame_sites_init(&sites, &arenas)
+		defer frame_sites_destroy(&sites)
+
+		// Frame 1, in arena 0, is the largest.
+		big_line := #location().line + 1
+		_ = make([]byte, 1000, frame_sites_allocator(&sites, &arenas, 0))
+		// Frame 2, in arena 1.
+		frame_sites_reset(&sites, 1, false)
+		_ = make([]byte, 10, frame_sites_allocator(&sites, &arenas, 1))
+		// Frame 3 reuses arena 0, whose frame is the largest so far.
+		frame_sites_reset(&sites, 0, true)
+		virtual.arena_free_all(&arenas[0])
+		small_line := #location().line + 1
+		_ = make([]byte, 20, frame_sites_allocator(&sites, &arenas, 0))
+		// Frame 4 reuses arena 1, whose frame was smaller.
+		frame_sites_reset(&sites, 1, false)
+		virtual.arena_free_all(&arenas[1])
+
+		top := frame_sites_take(&sites, context.temp_allocator)
+		if !testing.expect_value(t, len(top), 1) {
+			return
+		}
+		testing.expect_value(t, top[0].bytes, 1000)
+		testing.expect_value(t, top[0].line, big_line)
+		testing.expect_value(t, len(frame_sites_take(&sites, context.temp_allocator)), 0)
+		now := site_table_top(sites.slots[0].table, FRAME_SITES_SENT, context.temp_allocator)
+		if !testing.expect_value(t, len(now), 1) {
+			return
+		}
+		testing.expect_value(t, now[0].bytes, 20)
+		testing.expect_value(t, now[0].line, small_line)
+	}
 }
 
 // Sites past a table's room add up in its overflow, which the top list shows with no file, and no allocation is lost.

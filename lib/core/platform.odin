@@ -826,7 +826,7 @@ memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
 }
 
 // The pages that a static arena committed. A static arena keeps them when it is freed.
-@(private = "file")
+@(private)
 arena_committed :: proc(arena: ^virtual.Arena) -> u64 {
 	return u64(arena.curr_block.committed) if arena.curr_block != nil else 0
 }
