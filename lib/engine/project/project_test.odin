@@ -27,13 +27,6 @@ settings_files_are_keys_and_values :: proc(t: ^testing.T) {
 	written: Settings
 	parse(write({output = .Hdr10}, context.temp_allocator), &written)
 	testing.expect_value(t, written.output, gpu.Output_Request.Hdr10)
-
-	testing.expect_value(
-		t,
-		user_path("samples/game/project.settings"),
-		"samples/game/project.user.settings",
-	)
-	testing.expect_value(t, user_path("a.b/settings"), "a.b/settings.user")
 }
 
 // The files of the fake platform, by path, and their modification times.
@@ -70,23 +63,25 @@ the_user_file_replaces_the_projects_and_a_change_reads_them_again :: proc(t: ^te
 			return files[path].time
 		},
 	}
+	project :: "project.settings"
+	user :: "project.user.settings"
 	w: Watch
 	// Without files, the defaults.
-	testing.expect(t, refresh(&w, &platform, "project.settings"))
+	testing.expect(t, refresh(&w, &platform, project, user))
 	testing.expect_value(t, w.settings.output, gpu.Output_Request.Auto)
-	testing.expect(t, !refresh(&w, &platform, "project.settings"))
+	testing.expect(t, !refresh(&w, &platform, project, user))
 
-	files["project.settings"] = {"output = Hdr10\n", 1}
-	testing.expect(t, refresh(&w, &platform, "project.settings"))
+	files[project] = {"output = Hdr10\n", 1}
+	testing.expect(t, refresh(&w, &platform, project, user))
 	testing.expect_value(t, w.settings.output, gpu.Output_Request.Hdr10)
 
-	files["project.user.settings"] = {"output = Sdr\n", 2}
-	testing.expect(t, refresh(&w, &platform, "project.settings"))
+	files[user] = {"output = Sdr\n", 2}
+	testing.expect(t, refresh(&w, &platform, project, user))
 	testing.expect_value(t, w.settings.output, gpu.Output_Request.Sdr)
 
 	// Removing the user file brings the project's back.
-	delete_key(&files, "project.user.settings")
-	testing.expect(t, refresh(&w, &platform, "project.settings"))
+	delete_key(&files, user)
+	testing.expect(t, refresh(&w, &platform, project, user))
 	testing.expect_value(t, w.settings.output, gpu.Output_Request.Hdr10)
 }
 
@@ -534,10 +529,13 @@ a_saved_quality_is_the_user_files :: proc(t: ^testing.T) {
 		}
 		delete(saved_files)
 	}
+	// The user file is where the platform says, as a release's is in its save folder, and not beside the project's.
+	user :: "save/project.user.settings"
 	saved_files["project.settings"] = {strings.clone("quality.preset = Ultra\n"), 1}
-	saved_files["project.user.settings"] = {strings.clone("output = Sdr\n"), 1}
+	saved_files[user] = {strings.clone("output = Sdr\n"), 1}
 	platform := core.Platform_API {
 		frame_allocator = virtual.arena_allocator(&arena),
+		user_settings_path = user,
 		file_read = proc(
 			path: string,
 			align: int,
@@ -561,7 +559,7 @@ a_saved_quality_is_the_user_files :: proc(t: ^testing.T) {
 	}
 	caps := render.Caps{}
 	w: Watch
-	testing.expect(t, refresh(&w, &platform, "project.settings"))
+	testing.expect(t, refresh(&w, &platform, "project.settings", user))
 	testing.expect_value(
 		t,
 		render.quality_preset(quality(w.settings, caps), caps),
@@ -570,16 +568,15 @@ a_saved_quality_is_the_user_files :: proc(t: ^testing.T) {
 
 	q := render.preset_quality(.Low, caps)
 	q.aa = .Off
-	testing.expect(t, save_quality(&platform, "project.settings", q, caps))
-	testing.expect(t, refresh(&w, &platform, "project.settings"))
+	testing.expect(t, save_quality(&platform, q, caps))
+	testing.expect(t, refresh(&w, &platform, "project.settings", user))
 	testing.expect_value(t, quality(w.settings, caps), q)
 	// The user file keeps its own lines, and the project's is as it was.
-	testing.expect(
-		t,
-		strings.has_prefix(saved_files["project.user.settings"].text, "output = Sdr\n"),
-	)
+	testing.expect(t, strings.has_prefix(saved_files[user].text, "output = Sdr\n"))
 	testing.expect_value(t, w.settings.output, gpu.Output_Request.Sdr)
 	testing.expect_value(t, saved_files["project.settings"].text, "quality.preset = Ultra\n")
+	_, beside := saved_files["project.user.settings"]
+	testing.expect(t, !beside, "nothing is written beside the project's file")
 }
 
 // audio.buses names the buses besides Master in order, and audio.backend is the host's: the game only knows the key.

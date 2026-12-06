@@ -44,11 +44,14 @@ Platform_API :: struct {
 	heap_allocator:                  runtime.Allocator,
 
 	// Where the game's files are, as absolute paths in the host's memory: the loose cache of cooked blobs, and the
-	// project's settings file, with the user's beside it (see docs/overview/building-and-running.md#build-layout). The
-	// host fills them from its command line, else from the executable's directory: <exe>/content and
-	// <exe>/project.settings.
+	// project's settings file (see docs/overview/building-and-running.md#build-layout). The host fills them from its
+	// command line, else from the executable's directory: <exe>/content and <exe>/project.settings.
 	content_dir:                     string,
 	project_path:                    string,
+	// The user's settings file, whose values replace the project's on one machine, as an absolute path in the host's
+	// memory. The game reads it and writes the player's choices to it. The development host's is beside project_path,
+	// project.user.settings; a release's is in save_dir, so the install folder can stay read-only.
+	user_settings_path:              string,
 	// The folder for the player's data, such as records and options, as an absolute path in the host's memory. It
 	// exists when the game starts. The development host's is build/save in the project's folder; a release's is
 	// %LOCALAPPDATA%\<game.name> (see docs/overview/building-and-running.md#build-layout).

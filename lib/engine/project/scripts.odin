@@ -14,15 +14,10 @@ import "cinnabar:engine/script"
 // files' quality keys (see docs/rendering/quality.md#saved-quality), named as SCRIPT_QUALITY_FIELDS names them, with
 // the enums' values as strings.
 
-// The longest project settings path that Script_Quality holds.
-MAX_SCRIPT_PATH :: 260
-
-// Script_Quality is what the Render bindings reach: the renderer, and the project settings file, beside which
-// Render.save_quality writes the user file. It lives in Game_State, so its address stays across code reloads.
+// Script_Quality is what the Render bindings reach: the renderer. Render.save_quality writes the user file that the
+// platform names. It lives in Game_State, so its address stays across code reloads.
 Script_Quality :: struct {
 	renderer: ^render.Renderer,
-	path:     [MAX_SCRIPT_PATH]u8,
-	path_len: int,
 }
 
 // The registry field that holds the Script_Quality's address, which define_quality_bindings sets.
@@ -61,15 +56,9 @@ SCRIPT_QUALITY_FIELDS := [Quality_Key]cstring {
 	.Fume_Pool            = "fume_pool",
 }
 
-// script_quality is the Script_Quality of a renderer and a project settings file.
-script_quality :: proc(renderer: ^render.Renderer, path: string) -> (q: Script_Quality) {
-	assert(
-		len(path) <= MAX_SCRIPT_PATH,
-		"project: the settings path is too long for the script API",
-	)
-	q.renderer = renderer
-	q.path_len = copy(q.path[:], path)
-	return
+// script_quality is the Script_Quality of a renderer.
+script_quality :: proc(renderer: ^render.Renderer) -> Script_Quality {
+	return {renderer = renderer}
 }
 
 // define_quality_bindings defines the Render bindings, which reach q. A game's Register_Proc calls it, so init and
@@ -292,12 +281,7 @@ presets_binding :: proc(L: ^luau.State) -> c.int {
 save_quality_binding :: proc(L: ^luau.State) -> c.int {
 	sq := script_quality_of(L)
 	r := sq.renderer
-	ok := save_quality(
-		script.runtime_of(L).platform,
-		string(sq.path[:sq.path_len]),
-		r.quality,
-		r.caps,
-	)
+	ok := save_quality(script.runtime_of(L).platform, r.quality, r.caps)
 	luau.pushboolean(L, b32(ok))
 	return 1
 }

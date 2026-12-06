@@ -94,7 +94,6 @@ subtitles_save_binding :: proc(L: ^luau.State) -> c.int {
 	settings := cutscene.subtitles(&g.cutscenes)
 	ok := project.save_subtitles(
 		g.platform,
-		g.platform.project_path,
 		{settings.enabled, settings.size, settings.background},
 	)
 	luau.pushboolean(L, b32(ok))

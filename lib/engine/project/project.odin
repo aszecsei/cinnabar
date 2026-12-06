@@ -1,5 +1,6 @@
 // A project's settings (see docs/overview/architecture.md#project-settings): a text file of `key = value` lines, beside the
-// game, that the editor edits, and a user file beside it whose values replace the project's on one machine. The game
+// game, that the editor edits, and a user file whose values replace the project's on one machine, at
+// Platform_API.user_settings_path: beside the project's in development, and in the save folder in a release. The game
 // reads both when it starts, and again when either changes, so a running game takes an edit at once.
 package project
 
@@ -17,10 +18,6 @@ import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/audio"
 import "cinnabar:engine/physics"
 import "cinnabar:engine/render"
-
-// The user file is the project file's name with .user before its extension: project.settings has
-// project.user.settings. Version control ignores it.
-USER_SUFFIX :: ".user"
 
 // The editor's default mesh material and texel density, as the settings file names them.
 MESH_DEFAULT_MATERIAL_KEY :: "mesh.default_material"
@@ -198,16 +195,6 @@ Watch :: struct {
 	project:  i64,
 	user:     i64,
 	read:     bool,
-}
-
-// user_path is the user file beside a project file.
-user_path :: proc(path: string, allocator := context.temp_allocator) -> string {
-	dot := strings.last_index_byte(path, '.')
-	slash := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
-	if dot <= slash {
-		return strings.concatenate({path, USER_SUFFIX}, allocator)
-	}
-	return strings.concatenate({path[:dot], USER_SUFFIX, path[dot:]}, allocator)
 }
 
 // parse applies a settings file's lines to settings: `key = value`, with blank lines and `#` comments. An unknown key
@@ -928,15 +915,11 @@ set_value :: proc(text, key, value: string, allocator := context.temp_allocator)
 	return strings.to_string(b)
 }
 
-// save_quality writes a quality to the user file beside a project file, every key of it, so the user file alone gives
-// it. The file's other lines stay. The next refresh reads it back. It returns false if it could not write the file.
-save_quality :: proc(
-	platform: ^core.Platform_API,
-	path: string,
-	q: render.Quality,
-	caps: render.Caps,
-) -> bool {
-	user := user_path(path, platform.frame_allocator)
+// save_quality writes a quality to the user file, Platform_API.user_settings_path, every key of it, so the user file
+// alone gives it. The file's other lines stay. The next refresh reads it back. It returns false if it could not write
+// the file.
+save_quality :: proc(platform: ^core.Platform_API, q: render.Quality, caps: render.Caps) -> bool {
+	user := platform.user_settings_path
 	text := ""
 	if data, ok := platform.file_read(user, 1, platform.frame_allocator); ok {
 		text = string(data)
@@ -964,10 +947,9 @@ write :: proc(settings: Settings, allocator := context.allocator) -> string {
 	)
 }
 
-// refresh reads the project file and its user file the first time, and again when either changed. It returns true
-// when it read them.
-refresh :: proc(w: ^Watch, platform: ^core.Platform_API, path: string) -> (changed: bool) {
-	user := user_path(path, platform.frame_allocator)
+// refresh reads the project file at path and the user file at user the first time, and again when either changed. It
+// returns true when it read them.
+refresh :: proc(w: ^Watch, platform: ^core.Platform_API, path, user: string) -> (changed: bool) {
 	project_time, user_time := platform.file_modified(path), platform.file_modified(user)
 	if w.read && project_time == w.project && user_time == w.user {
 		return false

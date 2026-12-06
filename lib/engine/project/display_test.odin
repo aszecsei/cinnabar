@@ -118,6 +118,7 @@ fake_sizes := [2][2]i32{{1920, 1080}, {1280, 720}}
 fake_platform :: proc(arena: ^virtual.Arena) -> core.Platform_API {
 	return {
 		frame_allocator = virtual.arena_allocator(arena),
+		user_settings_path = "game/project.user.settings",
 		script_open = script_host.open,
 		script_close = script_host.close,
 		script_push_binding = script_host.push_binding,
@@ -211,7 +212,7 @@ run_display_script :: proc(t: ^testing.T, source: string) -> ^render.Renderer {
 	defer virtual.arena_destroy(&arena)
 	platform := fake_platform(&arena)
 	renderer := new(render.Renderer)
-	q := script_quality(renderer, "game/project.settings")
+	q := script_quality(renderer)
 	fake.test_quality = &q
 	r := new(script.Runtime)
 	defer free(r)
@@ -385,7 +386,7 @@ the_definitions_have_the_display_library_and_its_types :: proc(t: ^testing.T) {
 	platform := fake_platform(&arena)
 	renderer := new(render.Renderer)
 	defer free(renderer)
-	q := script_quality(renderer, "game/project.settings")
+	q := script_quality(renderer)
 	fake.test_quality = &q
 	r := new(script.Runtime)
 	defer free(r)

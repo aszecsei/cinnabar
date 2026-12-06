@@ -1,7 +1,8 @@
 // The release's entry point: it links core, the engine and a project's game package statically and calls its Game_API
 // directly. The build names the project's game package with the project collection: the standard game's for
 // runtime.exe, or a project's own game/ (see docs/world/game-package.md#releases). The content and project.settings are
-// beside the executable (see docs/overview/building-and-running.md#build-layout).
+// beside the executable, and the user's settings file is in the player's data folder, so the install folder can stay
+// read-only (see docs/overview/building-and-running.md#build-layout).
 package main
 
 import "base:runtime"
@@ -26,7 +27,8 @@ main :: proc() {
 		os.close(log_file)
 	}
 
-	if !core.init(title, save_dir = data_dir(title, context.temp_allocator)) {
+	data := data_dir(title, context.temp_allocator)
+	if !core.init(title, save_dir = data, user_settings_path = user_settings(data)) {
 		return
 	}
 	defer core.shutdown()
@@ -69,6 +71,16 @@ data_dir :: proc(name: string, allocator: runtime.Allocator) -> string {
 	}
 	dir, _ := filepath.join({base, name}, allocator)
 	return dir
+}
+
+// user_settings is the user's settings file in the data folder, which keeps the player's choices on this machine, or ""
+// for the one beside project.settings without the folder.
+user_settings :: proc(dir: string) -> string {
+	if dir == "" {
+		return ""
+	}
+	path, _ := filepath.join({dir, "project.user.settings"}, context.temp_allocator)
+	return path
 }
 
 // open_log logs to <data_dir>\log.txt, because a release has no console: it is a Windows application.

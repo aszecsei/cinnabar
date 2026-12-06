@@ -150,10 +150,10 @@ with_display :: proc(
 	return strings.clone(out, allocator)
 }
 
-// save_display writes a choice to the user file beside a project file, as save_quality writes a quality. It returns
-// false if it could not write the file.
-save_display :: proc(platform: ^core.Platform_API, path: string, c: Display_Choice) -> bool {
-	user := user_path(path, platform.frame_allocator)
+// save_display writes a choice to the user file, Platform_API.user_settings_path, as save_quality writes a quality. It
+// returns false if it could not write the file.
+save_display :: proc(platform: ^core.Platform_API, c: Display_Choice) -> bool {
+	user := platform.user_settings_path
 	text := ""
 	if data, ok := platform.file_read(user, 1, platform.frame_allocator); ok {
 		text = string(data)

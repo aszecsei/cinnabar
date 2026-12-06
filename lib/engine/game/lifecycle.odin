@@ -83,7 +83,7 @@ game_init :: proc(
 	asset.init(&g.assets, platform, asset.content_source(platform.content_dir))
 	render.renderer_init(&g.renderer, platform, &g.assets, &g.world)
 	ui.init(&g.ui, platform, &g.assets, &g.renderer.residency)
-	g.script_quality = project.script_quality(&g.renderer, platform.project_path)
+	g.script_quality = project.script_quality(&g.renderer)
 	ui.sync_pipelines(&g.ui, false)
 	if !script.init(&g.scripts, platform, &g.world, &g.assets, register_scripts) {
 		log.panic("game: cannot open the script VM")
@@ -437,7 +437,12 @@ update_project :: proc(g: ^Game, h: Hooks) {
 		return
 	}
 	g.next_project_check = now + PROJECT_CHECK_INTERVAL
-	if !project.refresh(&g.project, g.platform, g.platform.project_path) {
+	if !project.refresh(
+		&g.project,
+		g.platform,
+		g.platform.project_path,
+		g.platform.user_settings_path,
+	) {
 		return
 	}
 	settings := g.project.settings
