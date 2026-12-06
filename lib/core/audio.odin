@@ -212,17 +212,30 @@ audio_write :: proc(frames: []Audio_Frame) -> int {
 	return audio_write_as(&platform.audio, .Game, frames)
 }
 
+// backend_thread_context is the host's context on the audio backend's thread, with that thread's own temporary
+// allocator: the host's is the main thread's, which another thread must not touch. log's guard frees what a log line
+// takes from it.
+@(private = "file")
+backend_thread_context :: proc "contextless" () -> runtime.Context {
+	ctx := platform.audio.thread_context
+	ctx.temp_allocator = {
+		procedure = runtime.default_temp_allocator_proc,
+		data      = &runtime.global_default_temp_allocator_data,
+	}
+	return ctx
+}
+
 // audio_device_write and audio_device_status are the device as an audio backend sees it (see
 // docs/audio/backends.md#the-contract).
 @(private)
 audio_device_write :: proc "c" (frames: [^]audio.Device_Frame, count: i32) -> i32 {
-	context = platform.audio.thread_context
+	context = backend_thread_context()
 	return i32(audio_write_as(&platform.audio, .Backend, frames[:count]))
 }
 
 @(private)
 audio_device_status :: proc "c" (out: ^audio.Device_Status) {
-	context = platform.audio.thread_context
+	context = backend_thread_context()
 	status := audio_status()
 	out^ = {
 		queued  = i64(status.queued),

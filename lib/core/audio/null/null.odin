@@ -5,7 +5,6 @@ package audio_null
 
 import "base:runtime"
 import "core:fmt"
-import "core:strings"
 
 import audio "cinnabar:core/audio"
 
@@ -62,10 +61,13 @@ api := audio.Audio_API {
 	shutdown       = shutdown,
 }
 
+// report formats on the stack: the backend runs on its caller's thread, whose temporary memory may never be freed.
 @(private)
 report :: proc(level: audio.Log_Level, format: string, args: ..any) {
-	message := fmt.tprintf(format, ..args)
-	state.host.log(level, strings.clone_to_cstring(message, context.temp_allocator))
+	buffer: [256]u8
+	text := fmt.bprintf(buffer[:len(buffer) - 1], format, ..args)
+	buffer[len(text)] = 0
+	state.host.log(level, cstring(&buffer[0]))
 }
 
 @(private)
