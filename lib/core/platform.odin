@@ -115,6 +115,9 @@ Platform :: struct {
 	temp_peak:          uint,
 	// Each user's operations on the heap since memory_stats last read them (see counted_heap).
 	heap:               [Heap_User]Heap_Counts,
+	// The frame arenas' allocations by call site, and those of the frame that used the most since memory_stats last
+	// read them.
+	frame_sites:        Frame_Sites,
 	// Input from the editor, for the next frame.
 	input_queue:        [dynamic]Input_Event,
 	// What the pads' motors were asked to do and were last told. begin_frame and the game's gamepad_rumble change it.
@@ -181,6 +184,7 @@ init :: proc(
 			return false
 		}
 	}
+	frame_sites_init(&platform.frame_sites, &platform.frame)
 	if err := virtual.arena_init_static(&platform.level, LEVEL_RESERVE); err != nil {
 		log.errorf("core: level arena: %v", err)
 		return false
@@ -248,7 +252,11 @@ init :: proc(
 	}
 	platform.api = {
 		permanent_allocator             = virtual.arena_allocator(&platform.permanent),
-		frame_allocator                 = virtual.arena_allocator(&platform.frame[0]),
+		frame_allocator                 = frame_sites_allocator(
+			&platform.frame_sites,
+			&platform.frame,
+			0,
+		),
 		level_allocator                 = virtual.arena_allocator(&platform.level),
 		level_unload                    = level_unload,
 		level_generation                = level_generation,
@@ -448,6 +456,7 @@ shutdown :: proc() {
 	delete(platform.api.user_settings_path, runtime.heap_allocator())
 	delete(platform.api.save_dir, runtime.heap_allocator())
 	delete(platform.input_queue)
+	frame_sites_destroy(&platform.frame_sites)
 	for &arena in platform.frame {
 		virtual.arena_destroy(&arena)
 	}
@@ -482,10 +491,17 @@ begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
 	platform.last_frame = now
 
 	platform.frame_index += 1
-	frame := &platform.frame[platform.frame_index % len(platform.frame)]
+	index := int(platform.frame_index % len(platform.frame))
+	frame := &platform.frame[index]
+	peak := frame.total_used > platform.frame_peak
 	platform.frame_peak = max(platform.frame_peak, frame.total_used)
+	frame_sites_reset(&platform.frame_sites, index, peak)
 	virtual.arena_free_all(frame)
-	platform.api.frame_allocator = virtual.arena_allocator(frame)
+	platform.api.frame_allocator = frame_sites_allocator(
+		&platform.frame_sites,
+		&platform.frame,
+		index,
+	)
 	return
 }
 
@@ -772,16 +788,20 @@ Memory_Stats :: struct {
 	// Each user's operations on the heap since the last call, and the bytes that they asked for, or 0 without
 	// MEMORY_STATS.
 	heap:               [Heap_User]Heap_Counts,
+	// The largest call sites of the frame that used the most of its arena, which frame_max reports, or none without
+	// MEMORY_STATS.
+	frame_sites:        []Frame_Site,
 }
 
-// memory_stats is the host's memory now, and the most that frames used since the last call. The scenes come from the
-// allocator. Call it between frames.
+// memory_stats is the host's memory now, and the most that frames used since the last call. The scenes and the frame's
+// sites come from the allocator. Call it between frames.
 memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
 	s.private = _private_bytes()
 	s.permanent = u64(platform.permanent.total_used)
 	s.level = u64(platform.level.total_used)
 	s.frame_max, s.temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
 	platform.frame_peak, platform.temp_peak = 0, 0
+	s.frame_sites = frame_sites_take(&platform.frame_sites, allocator)
 	scenes_committed: u64
 	s.scenes, scenes_committed = scene_memories_stats(&platform.scenes, allocator)
 	s.scratch_max, s.scratch_total = jobs.scratch_stats()

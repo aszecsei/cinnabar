@@ -1226,6 +1226,8 @@ Host_Stats :: struct {
 	reserved_committed_bytes:        u64,
 	// The operations on the host's heap in the interval, and the bytes that they asked for, for each user that had any.
 	heap:                            []Heap_Use,
+	// The call sites that took the most of the frame arena in the frame that frame_bytes_max reports, the largest first.
+	frame_sites:                     []Frame_Site,
 	// The most that a frame's upload ring used.
 	upload_bytes_max:                u64,
 	// The GPU resources that live now.
@@ -1275,6 +1277,16 @@ Heap_Use :: struct {
 	user:  Heap_User,
 	ops:   u64,
 	bytes: u64,
+}
+
+// A call site's allocations from a frame's arena, and the bytes that they took. The sites that found no room in the
+// host's table add up in one with no file.
+Frame_Site :: struct {
+	file:      string,
+	procedure: string,
+	line:      u32,
+	count:     u64,
+	bytes:     u64,
 }
 
 // The profiler (see docs/editor/link.md#profile). The host handles every profile message: the zones are its own.

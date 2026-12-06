@@ -154,6 +154,10 @@ send_stats :: proc(l: ^Link) {
 			append(&heap, link.Heap_Use{link.Heap_User(user), counts.ops, counts.bytes})
 		}
 	}
+	sites := make([]link.Frame_Site, len(memory.frame_sites), context.temp_allocator)
+	for site, i in memory.frame_sites {
+		sites[i] = {site.file, site.procedure, u32(site.line), site.count, site.bytes}
+	}
 	// Right before the Host_Stats of the same interval, which the editor pairs it with.
 	link_send(l, profile_summary(context.temp_allocator))
 	link_send(
@@ -177,6 +181,7 @@ send_stats :: proc(l: ^Link) {
 			reserved_bytes = memory.reserved,
 			reserved_committed_bytes = memory.reserved_committed,
 			heap = heap[:],
+			frame_sites = sites,
 			upload_bytes_max = gpu.upload_bytes_max,
 			buffers = gpu.buffers,
 			textures = gpu.textures,

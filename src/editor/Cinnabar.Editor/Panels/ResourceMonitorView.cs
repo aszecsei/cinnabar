@@ -94,6 +94,7 @@ public sealed class ResourceMonitorView : Grid
                 ("Level memory", ResourceStats.Bytes(h.LevelBytes)),
                 .. SceneMemoryRows(h),
                 ("Frame memory, most", ResourceStats.Bytes(h.FrameBytesMax)),
+                .. FrameSiteRows(h),
                 ("Temp memory, most", ResourceStats.Bytes(h.TempBytesMax)),
                 ("Fiber scratch", $"{ResourceStats.Bytes(h.ScratchBytes)}, most {ResourceStats.Bytes(h.ScratchBytesMax)}"),
                 ("Game reservations", $"{ResourceStats.Bytes(h.ReservedCommittedBytes)} of {ResourceStats.Bytes(h.ReservedBytes)}"),
@@ -327,6 +328,13 @@ public sealed class ResourceMonitorView : Grid
             yield return ($"    {largest.Length - shown:N0} more", ResourceStats.Bytes(rest));
         }
     }
+
+    // The call sites that took the most of the frame that used the most, each with its allocations, none in a build
+    // without the counts (see docs/core/jobs-and-memory.md#measuring-memory).
+    internal static IEnumerable<(string Name, string Value)> FrameSiteRows(Link.Protocol.HostStats h) =>
+        h.FrameSites.Select(s => (
+            s.File.Length == 0 ? "    Other sites" : $"    {s.Procedure}, {System.IO.Path.GetFileName(s.File)}:{s.Line}",
+            $"{ResourceStats.Bytes(s.Bytes)} in {s.Count:N0}"));
 
     // The operations on the host's heap and the bytes that they asked for, each for a frame of the interval, then each
     // user's, the most operations first, none in a build without the counts (see docs/core/jobs-and-memory.md#measuring-memory).
