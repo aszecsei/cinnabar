@@ -881,7 +881,7 @@ blob_start :: proc(
 // through it.
 write_blob :: proc(output: string, blob: []byte) -> bool {
 	temporary := fmt.tprintf("%s.tmp", output)
-	if err := os.write_entire_file(temporary, blob); err != nil {
+	if err := write_file(temporary, blob); err != nil {
 		log.errorf("cook: %s: %v", temporary, err)
 		return false
 	}
@@ -895,4 +895,28 @@ write_blob :: proc(output: string, blob: []byte) -> bool {
 		return false
 	}
 	return true
+}
+
+// The most that write_file hands core:os in one write. On Windows, core:os takes what is left of a write as an i32, so
+// one write of 2 GiB or more fails with Invalid_File.
+@(private = "file")
+WRITE_PIECE :: 1 << 30
+
+// write_file writes data over a file, WRITE_PIECE bytes at a time, so a bundle of any size can be written.
+@(private = "file")
+write_file :: proc(path: string, data: []byte) -> (err: os.Error) {
+	f := os.open(
+		path,
+		os.O_WRONLY | os.O_CREATE | os.O_TRUNC,
+		os.Permissions_Read_All + {.Write_User},
+	) or_return
+	for rest := data; len(rest) > 0 && err == nil; {
+		n: int
+		n, err = os.write(f, rest[:min(len(rest), WRITE_PIECE)])
+		rest = rest[n:]
+	}
+	if close_err := os.close(f); err == nil {
+		err = close_err
+	}
+	return
 }
