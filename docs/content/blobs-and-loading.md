@@ -158,8 +158,10 @@ Use `bundles.global_scenes` for scenes that are not levels, such as a menu or a 
 1. Takes the cache's lock.
 2. Reads every blob.
 3. Chooses each blob's unit.
-4. Writes each bundle to a temporary file, then renames it.
+4. Packs one bundle at a time. It compresses the bundle's blobs, writes the bundle to a temporary file, then renames it. It frees the bundle's memory before it starts the next one.
 5. Logs each bundle's number of blobs and its size, against the size of the loose blobs.
+
+The step holds every blob of the cache in memory once, and one bundle with the room that its blobs compress into. The largest bundle therefore sets the peak. In the intel sample, 1,755 of the 1,758 blobs are global: from a 6.1 GiB cache, `global.cbb` is 4.8 GiB, and the step peaks at 17 GiB of committed memory and takes 15 s. If an allocation fails, the step stops with an error that names the bundle or the blob, and `cook package` fails.
 
 Before the step, `just release` removes `build/release/content`, so the folder holds only bundles.
 

@@ -245,6 +245,51 @@ a_release_cache_packs_into_a_bundle_for_each_level_and_one_for_the_rest :: proc(
 	}
 }
 
+// failing_allocator gives out nothing, as an allocator does when it runs out of memory.
+@(private = "file")
+failing_allocator :: proc() -> mem.Allocator {
+	return {
+		procedure = proc(
+			_: rawptr,
+			_: mem.Allocator_Mode,
+			_, _: int,
+			_: rawptr,
+			_: int,
+			_ := #caller_location,
+		) -> (
+			[]byte,
+			mem.Allocator_Error,
+		) {
+			return nil, .Out_Of_Memory
+		},
+	}
+}
+
+@(test)
+a_bundle_without_memory_fails_with_its_name :: proc(t: ^testing.T) {
+	errors: Errors
+	context.logger = capture_errors(&errors)
+	defer release_errors(&errors)
+	tree := make_tree(t, {})
+	defer remove_tree(tree)
+	data, _ := mem.alloc_bytes(256, format.BLOB_ALIGN, context.temp_allocator)
+	blobs := []Package_Blob {
+		{guid = guid_of(STONE), kind = .Texture, data = data, unit = GLOBAL_UNIT},
+		{guid = guid_of(HELLO), kind = .Script, data = data, unit = GLOBAL_UNIT},
+	}
+	testing.expect(
+		t,
+		!package_bundle(tree.dir, format.GLOBAL_BUNDLE, blobs, nil, failing_allocator()),
+	)
+	expect_error(
+		t,
+		&errors,
+		fmt.tprintf("cook: %s/%s%s", tree.dir, format.GLOBAL_BUNDLE, format.BUNDLE_EXTENSION),
+	)
+	_, found := read_bundle(t, tree.dir, format.GLOBAL_BUNDLE)
+	testing.expect(t, !found)
+}
+
 @(test)
 units_are_levels_and_what_only_they_reach :: proc(t: ^testing.T) {
 	scene, other, shared, own, code :=

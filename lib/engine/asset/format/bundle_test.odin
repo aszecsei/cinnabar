@@ -1,5 +1,6 @@
 package asset_format
 
+import "core:mem"
 import "core:slice"
 import "core:testing"
 
@@ -60,6 +61,59 @@ bundles_round_trip_sorted_by_guid :: proc(t: ^testing.T) {
 	testing.expect_value(t, bundle_head_size(head), 0)
 	_, _, ok = bundle_view(head, i64(len(data)))
 	testing.expect(t, !ok)
+}
+
+// failing_allocator gives out nothing, as an allocator does when it runs out of memory.
+@(private = "file")
+failing_allocator :: proc() -> mem.Allocator {
+	return {
+		procedure = proc(
+			_: rawptr,
+			_: mem.Allocator_Mode,
+			_, _: int,
+			_: rawptr,
+			_: int,
+			_ := #caller_location,
+		) -> (
+			[]byte,
+			mem.Allocator_Error,
+		) {
+			return nil, .Out_Of_Memory
+		},
+	}
+}
+
+@(test)
+a_bundle_allocates_its_size_once :: proc(t: ^testing.T) {
+	stored := make([]byte, 1024, context.temp_allocator)
+	blobs := make([]Bundle_Blob, 512, context.temp_allocator)
+	for &b, i in blobs {
+		b = {
+			guid = Guid{0 = u8(i), 1 = u8(i >> 8)},
+			kind = .Texture,
+			codec = .None,
+			size = u32(len(stored)),
+			stored = stored,
+		}
+	}
+	tracking: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracking, context.temp_allocator)
+	defer mem.tracking_allocator_destroy(&tracking)
+	bundle, err := bundle_write(blobs, {GLOBAL_BUNDLE}, mem.tracking_allocator(&tracking))
+	testing.expect_value(t, err, nil)
+	// About the bundle's size, where growing it blob by blob gave out the square of it.
+	testing.expectf(
+		t,
+		tracking.total_memory_allocated <= i64(2 * len(bundle)),
+		"%d bytes for a bundle of %d",
+		tracking.total_memory_allocated,
+		len(bundle),
+	)
+
+	// An allocator that fails gives an error, not a bundle.
+	bundle, err = bundle_write(blobs, {GLOBAL_BUNDLE}, failing_allocator())
+	testing.expect_value(t, err, mem.Allocator_Error.Out_Of_Memory)
+	testing.expect_value(t, len(bundle), 0)
 }
 
 @(test)

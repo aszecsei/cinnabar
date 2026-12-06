@@ -199,46 +199,57 @@ Bundle_Blob :: struct {
 	stored: []byte,
 }
 
-// bundle_write builds a bundle of blobs, in any order, that depends on the bundles that dependencies names.
+// bundle_write builds a bundle of blobs, in any order, that depends on the bundles that dependencies names. It places
+// every blob before it copies one, so it takes the bundle's bytes from allocator once, at their full size, and returns
+// the allocator's error if it cannot.
 bundle_write :: proc(
 	blobs: []Bundle_Blob,
 	dependencies: []string,
 	allocator := context.allocator,
-) -> []byte {
+) -> (
+	bundle: []byte,
+	err: mem.Allocator_Error,
+) #optional_allocator_error {
 	sorted := slice.clone(blobs, context.temp_allocator)
 	slice.sort_by(sorted, proc(a, b: Bundle_Blob) -> bool {
 		return guid_less(a.guid, b.guid)
 	})
-	buffer := make([dynamic]byte, size_of(Bundle_Header), allocator)
-	entries := reserve_bytes(&buffer, len(sorted) * size_of(Bundle_Entry), align_of(Bundle_Entry))
-	names := reserve_bytes(&buffer, len(dependencies) * size_of(Slice), align_of(Slice))
+	head := make([dynamic]byte, size_of(Bundle_Header), context.temp_allocator)
+	entries := reserve_bytes(&head, len(sorted) * size_of(Bundle_Entry), align_of(Bundle_Entry))
+	names := reserve_bytes(&head, len(dependencies) * size_of(Slice), align_of(Slice))
 	for d, i in dependencies {
-		name := append_bytes(&buffer, transmute([]byte)d)
-		mem.copy(&buffer[names.offset + u32(i * size_of(Slice))], &name, size_of(name))
+		name := append_bytes(&head, transmute([]byte)d)
+		mem.copy(&head[names.offset + u32(i * size_of(Slice))], &name, size_of(name))
 	}
-	head_size := u32(len(buffer))
+	offsets := make([]int, len(sorted), context.temp_allocator)
+	size := len(head)
 	for b, i in sorted {
-		offset := mem.align_forward_int(len(buffer), BLOB_ALIGN)
-		resize(&buffer, offset + len(b.stored))
-		copy(buffer[offset:], b.stored)
+		offsets[i] = mem.align_forward_int(size, BLOB_ALIGN)
+		size = offsets[i] + len(b.stored)
+	}
+	// Zeroed, as the padding between blobs is part of the file.
+	bundle = make([]byte, size, allocator) or_return
+	copy(bundle, head[:])
+	for b, i in sorted {
+		copy(bundle[offsets[i]:], b.stored)
 		entry := Bundle_Entry {
 			guid        = b.guid,
 			kind        = b.kind,
 			codec       = b.codec,
 			stored_size = u32(len(b.stored)),
 			size        = b.size,
-			offset      = u64(offset),
+			offset      = u64(offsets[i]),
 		}
-		mem.copy(&buffer[entries.offset + u32(i * size_of(Bundle_Entry))], &entry, size_of(entry))
+		mem.copy(&bundle[entries.offset + u32(i * size_of(Bundle_Entry))], &entry, size_of(entry))
 	}
 	header := Bundle_Header {
 		magic        = BUNDLE_MAGIC,
-		head_size    = head_size,
+		head_size    = u32(len(head)),
 		layout       = bundle_layout(),
-		file_size    = u64(len(buffer)),
+		file_size    = u64(size),
 		entries      = entries,
 		dependencies = names,
 	}
-	mem.copy(raw_data(buffer), &header, size_of(header))
-	return buffer[:]
+	mem.copy(raw_data(bundle), &header, size_of(header))
+	return bundle, nil
 }
