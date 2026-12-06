@@ -1224,6 +1224,8 @@ Host_Stats :: struct {
 	// The game's virtual memory reservations: the addresses that they reserve, and the pages that it committed.
 	reserved_bytes:                  u64,
 	reserved_committed_bytes:        u64,
+	// The operations on the host's heap in the interval, and the bytes that they asked for, for each user that had any.
+	heap:                            []Heap_Use,
 	// The most that a frame's upload ring used.
 	upload_bytes_max:                u64,
 	// The GPU resources that live now.
@@ -1251,6 +1253,27 @@ Host_Stats :: struct {
 // An open scene memory's slot, and its bytes in use.
 Scene_Memory_Bytes :: struct {
 	slot:  u32,
+	bytes: u64,
+}
+
+// Who asks the host's heap for memory, as core.Heap_User says (see docs/core/jobs-and-memory.md#measuring-memory).
+Heap_User :: enum u8 {
+	// The context's allocator: the host, the jobs and the game's code.
+	Other,
+	// Platform_API.heap_allocator.
+	Game,
+	// Platform_API.asset_allocator.
+	Assets,
+	// The GPU backend.
+	Gpu,
+	// The physics backend.
+	Physics,
+}
+
+// A user's operations on the host's heap in an interval, and the bytes that its allocations and resizes asked for.
+Heap_Use :: struct {
+	user:  Heap_User,
+	ops:   u64,
 	bytes: u64,
 }
 

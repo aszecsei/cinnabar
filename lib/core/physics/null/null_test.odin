@@ -1,5 +1,6 @@
 package physics_null
 
+import "base:runtime"
 import "core:log"
 import "core:sync"
 import "core:testing"
@@ -19,7 +20,7 @@ host: physics.Host
 setup :: proc(quiet := false) -> ^physics.Physics_API {
 	{
 		context.logger = log.nil_logger() if quiet else context.logger
-		host = physics_host.table()
+		host = physics_host.table(runtime.heap_allocator())
 	}
 	return load(&host)
 }

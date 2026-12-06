@@ -113,6 +113,8 @@ Platform :: struct {
 	frame_peak:         uint,
 	// The most that the main thread's temporary memory held when begin_frame freed it, since memory_stats last read it.
 	temp_peak:          uint,
+	// Each user's operations on the heap since memory_stats last read them (see counted_heap).
+	heap:               [Heap_User]Heap_Counts,
 	// Input from the editor, for the next frame.
 	input_queue:        [dynamic]Input_Event,
 	// What the pads' motors were asked to do and were last told. begin_frame and the game's gamepad_rumble change it.
@@ -187,11 +189,13 @@ init :: proc(
 		log.error("core: failed to start the profiler")
 		return false
 	}
+	// The jobs start with this context, so their heap memory is counted too.
+	context.allocator = counted_heap(.Other)
 	if !jobs.init() {
 		log.error("core: failed to start the job system")
 		return false
 	}
-	platform.physics_host = physics_host.table()
+	platform.physics_host = physics_host.table(counted_heap(.Physics))
 	backend_name :=
 		physics_backend_name if physics_backend_name != "" else physics_host.backend_setting(project, user, context.temp_allocator)
 	physics_api := load_physics(&platform.physics_host, backend_name)
@@ -210,9 +214,13 @@ init :: proc(
 	}
 	platform.window_size = _window_size()
 	platform.shared_mode = shared_target != ""
-	if !backend.init(_window_native_handle(), platform.window_size, shared_target, adapter) {
-		log.error("core: failed to initialize the GPU backend")
-		return false
+	{
+		// The backend keeps the context's allocator for its own memory.
+		context.allocator = counted_heap(.Gpu)
+		if !backend.init(_window_native_handle(), platform.window_size, shared_target, adapter) {
+			log.error("core: failed to initialize the GPU backend")
+			return false
+		}
 	}
 
 	platform.disabled_features = read_disabled_features()
@@ -249,8 +257,8 @@ init :: proc(
 		scene_memory_alive              = scene_memory_alive,
 		scene_memory_allocator          = scene_memory_allocator,
 		scene_memory_scope              = scene_memory_scope,
-		asset_allocator                 = runtime.heap_allocator(),
-		heap_allocator                  = runtime.heap_allocator(),
+		asset_allocator                 = counted_heap(.Assets),
+		heap_allocator                  = counted_heap(.Game),
 		content_dir                     = content,
 		project_path                    = project,
 		user_settings_path              = user,
@@ -761,6 +769,9 @@ Memory_Stats :: struct {
 	// The game's virtual memory reservations: the addresses that they reserve, and the pages that it committed.
 	reserved:           u64,
 	reserved_committed: u64,
+	// Each user's operations on the heap since the last call, and the bytes that they asked for, or 0 without
+	// MEMORY_STATS.
+	heap:               [Heap_User]Heap_Counts,
 }
 
 // memory_stats is the host's memory now, and the most that frames used since the last call. The scenes come from the
@@ -774,6 +785,7 @@ memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
 	scenes_committed: u64
 	s.scenes, scenes_committed = scene_memories_stats(&platform.scenes, allocator)
 	s.scratch_max, s.scratch_total = jobs.scratch_stats()
+	s.heap = heap_take()
 	{
 		sync.guard(&platform.reservations_mutex)
 		for r in platform.reservations {

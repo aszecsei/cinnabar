@@ -144,6 +144,16 @@ send_stats :: proc(l: ^Link) {
 	for use, i in memory.scenes {
 		scenes[i] = {u32(use.slot), use.used}
 	}
+	#assert(
+		len(core.Heap_User) == len(link.Heap_User),
+		"link.Heap_User names core.Heap_User's users",
+	)
+	heap := make([dynamic]link.Heap_Use, 0, len(core.Heap_User), context.temp_allocator)
+	for counts, user in memory.heap {
+		if counts.ops > 0 {
+			append(&heap, link.Heap_Use{link.Heap_User(user), counts.ops, counts.bytes})
+		}
+	}
 	// Right before the Host_Stats of the same interval, which the editor pairs it with.
 	link_send(l, profile_summary(context.temp_allocator))
 	link_send(
@@ -166,6 +176,7 @@ send_stats :: proc(l: ^Link) {
 			scratch_bytes = memory.scratch_total,
 			reserved_bytes = memory.reserved,
 			reserved_committed_bytes = memory.reserved_committed,
+			heap = heap[:],
 			upload_bytes_max = gpu.upload_bytes_max,
 			buffers = gpu.buffers,
 			textures = gpu.textures,

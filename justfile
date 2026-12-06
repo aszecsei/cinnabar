@@ -722,7 +722,7 @@ sdk: engine
 engine-runtime: luau jolt opus lz4
     mkdir -p "{{dev_dir}}" "{{build_dir}}/runtime" "{{obj_dir}}/pdb"
     odin build lib/engine/game/standard/game {{dev_collections}} {{dev_defines}} -build-mode:dll         -out:"{{dev_dir}}/standard.dll" -pdb-name:"{{obj_dir}}/pdb/standard_$(date +%s%N).pdb" -debug
-    odin build lib/engine/game/runtime {{collections}} -collection:project=lib/engine/game/standard {{luau_features}} -define:DEBUG_DRAW=false -define:PROFILE=false -define:BUNDLES=true -subsystem:windows -out:"{{build_dir}}/runtime/runtime.exe" -o:speed
+    odin build lib/engine/game/runtime {{collections}} -collection:project=lib/engine/game/standard {{luau_features}} -define:DEBUG_DRAW=false -define:PROFILE=false -define:MEMORY_STATS=false -define:BUNDLES=true -subsystem:windows -out:"{{build_dir}}/runtime/runtime.exe" -o:speed
 
 # Copy the Agility SDK runtime next to an executable, where D3D12SDKPath points. The debug layer's library is for
 # development only: a release turns the layer off.
@@ -876,7 +876,7 @@ release: (agility-runtime release_dir "false") (fidelityfx-runtime release_dir) 
     cp "{{project_dir}}/project.settings" "{{release_dir}}/project.settings"
     rm -rf "{{release_content}}"
     "./{{tools_dir}}/cook.exe" package --cache "{{release_cache}}" --out "{{release_content}}" --project "{{project_dir}}/project.settings"
-    odin build lib/engine/game/runtime {{collections}} -collection:project="{{release_project}}" {{luau_features}} -define:DEBUG_DRAW=false -define:PROFILE=false -define:CAPTURE=false -define:BUNDLES=true -subsystem:windows -out:"{{release_dir}}/{{game}}.exe" -o:speed
+    odin build lib/engine/game/runtime {{collections}} -collection:project="{{release_project}}" {{luau_features}} -define:DEBUG_DRAW=false -define:PROFILE=false -define:MEMORY_STATS=false -define:CAPTURE=false -define:BUNDLES=true -subsystem:windows -out:"{{release_dir}}/{{game}}.exe" -o:speed
 
 # Build and run the release executable
 run-release: release
@@ -961,6 +961,8 @@ test: luau jolt opus lz4 vorbis audio-plugin compressonator meshoptimizer lightu
     odin test lib/engine/script {{collections}} -define:LUAU_DIRECT_ACCESS=true
     # Release builds have no profiler, and everything must still run (see docs/core/profiling.md#builds).
     for p in lib/core/profile lib/core/jobs; do odin test "$p" {{collections}} -define:PROFILE=false || exit 1; done
+    # Nor do they count memory (see docs/core/jobs-and-memory.md#measuring-memory).
+    odin test lib/core {{collections}} -define:MEMORY_STATS=false
     # The editor's unit tests start no process (see docs/overview/conventions.md#tests); just test-e2e runs the one that does.
     dotnet test --project src/editor/Cinnabar.Editor.Tests
 

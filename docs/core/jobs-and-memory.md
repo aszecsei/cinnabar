@@ -30,7 +30,7 @@ The pattern is the same everywhere: split work into chunks, start one job per ba
 | Frame | One frame, double-buffered | Not applicable |
 | Level | Until the level unloads, with the GPU `Level` scope (see [Level memory](#level-memory)) | Yes |
 | Scene | One for each loaded scene, until that scene or the level unloads, with the scene's GPU scope (see [Scene memory](#scene-memory)) | Yes |
-| Asset | Managed by the asset runtime, which allocates from `asset_allocator` (the host's heap) | Yes |
+| Asset | Managed by the asset runtime, which allocates from `asset_allocator` (the host's heap, counted, see [Measuring memory](#measuring-memory)) | Yes |
 | Script heap | Managed by the script VM | Yes |
 
 All arenas belong to the host. Game-side code allocates from them through allocators passed in `context` or held in `Game_State`.
@@ -87,8 +87,11 @@ The host sends its memory to the editor's [Resource Monitor](../editor/shell-and
 | Frame memory, most, and Temp memory, most | The most that a frame's arena used, and the most that the main thread's temporary memory held when a frame freed it |
 | Fiber scratch | What the fibers' scratch arenas hold, all of them and the most that one holds |
 | Game reservations | The pages that the game committed in the memory it reserved, out of the addresses that it reserved |
+| Heap a frame | The operations on the host's heap, and the bytes that they asked for, for each frame of the interval, and each user's part |
 
 - **Uncounted memory finds leaks.** It is what no other line knows about: the heap, every thread's temporary memory, the driver's memory and the stacks. A leak of any of them makes it grow, as the main thread's temporary memory grew before `begin_frame` freed it. It leaves temporary memory in on purpose, so that leak shows. Its size says little: in the sample's scene it is 3.2 GB of the 3.3 GB of private memory. Its growth over time finds a leak.
 - **Pages, not bytes in use.** Private memory counts committed pages, so the uncounted line takes away each arena's committed pages. A static arena keeps its pages when it is freed, so they are the most that it ever used. A fiber's scratch commits each block in full, and keeps its blocks until the next job on the fiber starts. The arenas' lines show their bytes in use.
 - **The game's reservations** are asked of Windows (`VirtualQuery`), because the game commits pages without telling `core`.
 - **Fibers' scratch** is read under each arena's lock, because background jobs allocate between frames.
+- **The heap is counted, not measured.** `core.counted_heap` wraps the process's heap and counts each user's allocations, resizes and frees, with atomics, and the bytes that the allocations and resizes asked for. It cannot count the bytes that are live: a `free` of a pointer passes no size. The users are the context's allocator (`Other`: the host's main thread, the jobs and the game's code, which run with the host's context), `heap_allocator` (`Game`), `asset_allocator` (`Assets`), the GPU backend (`Gpu`) and the physics backend (`Physics`). The physics backend runs on the jobs, so its operations for each frame show whether the heap's lock is worth a faster heap. The script VM's heap, the audio host, the file reads and the audio ring call the heap directly, and a thread that starts with a default context, such as the capture worker, uses it too, so none of these are counted. The allocator is host code, because an allocator holds a procedure (see [Hot reload](../overview/hot-reload.md#rules)).
+- **A release counts nothing.** The counts and the frame memory's call sites are behind `MEMORY_STATS`, on by default, as the profiler is. `just release` and `just engine-runtime` build with `-define:MEMORY_STATS=false`, so the heap is the runtime's own, and the release has no editor to read them.

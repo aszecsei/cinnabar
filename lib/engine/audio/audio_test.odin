@@ -177,7 +177,7 @@ setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 	testing.expect(t, jobs.init())
 	f := new(Fixture)
 	testing.expect(t, virtual.arena_init_growing(&f.frame) == nil)
-	f.physics_host = physics_host.table()
+	f.physics_host = physics_host.table(runtime.heap_allocator())
 	api := physics_jolt.load(&f.physics_host)
 	physics_host.bind(api)
 	f.audio_host = audio_host.table(fake_write, fake_status)

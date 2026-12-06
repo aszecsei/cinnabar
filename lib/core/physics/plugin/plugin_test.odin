@@ -1,5 +1,6 @@
 package physics_plugin
 
+import "base:runtime"
 import "core:log"
 import "core:sync"
 import "core:testing"
@@ -23,7 +24,7 @@ jolt_loads_as_a_plugin :: proc(t: ^testing.T) {
 	sync.guard(&lock)
 	testing.expect(t, jobs.init())
 	defer jobs.shutdown()
-	host = physics_host.table()
+	host = physics_host.table(runtime.heap_allocator())
 	api := load_from(&host, "build/obj/jolt/shared/out/physics_jolt.dll")
 	testing.expect(t, api != nil)
 	if api == nil {
@@ -44,7 +45,7 @@ names_choose_backends :: proc(t: ^testing.T) {
 	sync.guard(&lock)
 	{
 		context.logger = log.nil_logger()
-		host = physics_host.table()
+		host = physics_host.table(runtime.heap_allocator())
 	}
 	testing.expect_value(t, string(load(&host, "none").info().name), "null")
 	context.logger = testlog.expected_errors()

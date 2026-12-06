@@ -97,6 +97,7 @@ public sealed class ResourceMonitorView : Grid
                 ("Temp memory, most", ResourceStats.Bytes(h.TempBytesMax)),
                 ("Fiber scratch", $"{ResourceStats.Bytes(h.ScratchBytes)}, most {ResourceStats.Bytes(h.ScratchBytesMax)}"),
                 ("Game reservations", $"{ResourceStats.Bytes(h.ReservedCommittedBytes)} of {ResourceStats.Bytes(h.ReservedBytes)}"),
+                .. HeapRows(h),
                 ("Upload ring, most", ResourceStats.Bytes(h.UploadBytesMax)),
                 ("Video memory", h.VideoMemoryBudget > 0 ? $"{ResourceStats.Bytes(h.VideoMemoryUsed)} / {ResourceStats.Bytes(h.VideoMemoryBudget)}" : "unknown"),
                 ("Buffers", $"{h.Buffers:N0}"),
@@ -324,6 +325,23 @@ public sealed class ResourceMonitorView : Grid
         {
             var rest = largest.Skip(shown).Aggregate(0UL, (sum, m) => sum + m.Bytes);
             yield return ($"    {largest.Length - shown:N0} more", ResourceStats.Bytes(rest));
+        }
+    }
+
+    // The operations on the host's heap and the bytes that they asked for, each for a frame of the interval, then each
+    // user's, the most operations first, none in a build without the counts (see docs/core/jobs-and-memory.md#measuring-memory).
+    internal static IEnumerable<(string Name, string Value)> HeapRows(Link.Protocol.HostStats h)
+    {
+        if (h.Heap.Length == 0)
+        {
+            yield break;
+        }
+        var frames = Math.Max(h.Frames, 1u);
+        string PerFrame(ulong ops, ulong bytes) => $"{ops / (double)frames:N0} ops, {ResourceStats.Bytes(bytes / frames)}";
+        yield return ("Heap a frame", PerFrame(h.Heap.Aggregate(0UL, (sum, u) => sum + u.Ops), h.Heap.Aggregate(0UL, (sum, u) => sum + u.Bytes)));
+        foreach (var u in h.Heap.OrderByDescending(u => u.Ops))
+        {
+            yield return ($"    {u.User}", PerFrame(u.Ops, u.Bytes));
         }
     }
 
