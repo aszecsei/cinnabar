@@ -4,8 +4,8 @@
 // by one ray, and the world probes' light at the hit, so light bounces once more each time, for its diffuse part and its
 // specular part alike, or the sky's along the hit's reflection for the specular part where no probe counts. A ray that hit nothing sees
 // the ambient light. A back face of a one-sided surface is black, and its distance is negative, which tells the world
-// probes that a probe may be inside geometry. A pass includes it after material_lighting.hlsli, whose lights it reads,
-// with the camera's frame constants set.
+// probes' update that a probe may be inside geometry, and to leave the ray's light out. A pass includes it after
+// material_lighting.hlsli, whose lights it reads, with the camera's frame constants set.
 #ifndef GI_HIT_LIGHT_HLSLI
 #define GI_HIT_LIGHT_HLSLI
 

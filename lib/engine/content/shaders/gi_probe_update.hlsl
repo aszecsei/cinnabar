@@ -5,7 +5,9 @@
 // cosine-weighted mean radiance, and the mean and squared distance in a narrower lobe. A probe new since its reset
 // takes its rays as they are, and then blends more slowly with each update, down to the grid's hysteresis. The border
 // texels repeat the interior across the octahedron's folds, so bilinear samples at a tile's edge are right. A probe
-// that sees back faces with more than a quarter of its rays is inside geometry and counts for nothing. The hits'
+// that sees back faces with more than a quarter of its rays is inside geometry and counts for nothing. In a probe with
+// a quarter or fewer, a ray that hit a back face adds no light, and its distance counts as a fifth of the hit's: the
+// probe is behind that surface: it does not light the far side, and its black does not darken the near side. The hits'
 // irradiance is the same mean without the light of the GI's listed emitters that the rays hit: the hits sample those
 // emitters themselves, so their light through the probes would count twice. It takes out the radiance in the pool, the
 // same that the hits sample, so the two agree while the pool still learns a triangle's emission.
@@ -20,6 +22,9 @@ static const uint MAX_PROBE_RAYS = 64;
 static const float RADIANCE_SHARPNESS = 8;
 static const float DISTANCE_SHARPNESS = 12;
 static const float BACKFACE_SHARE = 0.25;
+// A back face's distance counts as this share of the hit's, as RTXGI's does, so the probe sees the surface that it is
+// behind as near in that direction.
+static const float BACKFACE_DISTANCE = 0.2;
 
 groupshared float4 g_rays[MAX_PROBE_RAYS];
 groupshared float3 g_rays_hit[MAX_PROBE_RAYS];
@@ -85,17 +90,21 @@ void cs_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint ind
 	for (uint r = 0; r < rays; r++) {
 		float4 v = g_rays[r];
 		float c = saturate(dot(g_directions[r], direction));
-		float distance = min(abs(v.a), probe.distance);
-		backfaces += v.a < 0 ? 1 : 0;
+		bool back = v.a < 0;
+		float distance = min(back ? -v.a * BACKFACE_DISTANCE : v.a, probe.distance);
+		float narrow = pow(c, DISTANCE_SHARPNESS);
+		moments += float2(distance, distance * distance) * narrow;
+		moments_total += narrow;
+		if (back) {
+			backfaces++;
+			continue;
+		}
 		irradiance += v.rgb * c;
 		irradiance_hit += g_rays_hit[r] * c;
 		irradiance_total += c;
 		float sharp = pow(c, RADIANCE_SHARPNESS);
 		radiance += v.rgb * sharp;
 		radiance_total += sharp;
-		float narrow = pow(c, DISTANCE_SHARPNESS);
-		moments += float2(distance, distance * distance) * narrow;
-		moments_total += narrow;
 	}
 
 	uint state_index = probe_state_index(probe.level, probe.storage);
