@@ -11,7 +11,7 @@ public sealed class ProfilerTests
         new(10, 24, 15, 15, 8, 12, 21, 6, 9, 4, 5, 22, 0, true, costs);
 
     // An interval of 15 frames, with memory and resources that the test does not read.
-    static HostStats Host() => new(0.25f, 15, 16, 20, 9, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    static HostStats Host() => new(0.25f, 15, 16, 20, 9, 12, 1, 1, 1, 1, 0, 0, [], 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     static ProfileCost Script(string name, ProfileCallback callback, float ms) => new(ProfileCostKind.Script, name, callback, 0, 1, ms, ms * 2);
 

@@ -87,9 +87,16 @@ public sealed class ResourceMonitorView : Grid
             [
                 // The process's: a leak of any memory, the heap's included, shows here.
                 ("Private memory", ResourceStats.Bytes(h.PrivateBytes)),
+                // What no row below counts: the heap, the threads' temporary memory, the driver and the stacks
+                // (see docs/core/jobs-and-memory.md#measuring-memory).
+                ("Uncounted memory", ResourceStats.Bytes(h.UncountedBytes)),
                 ("Permanent memory", ResourceStats.Bytes(h.PermanentBytes)),
+                ("Level memory", ResourceStats.Bytes(h.LevelBytes)),
+                .. SceneMemoryRows(h),
                 ("Frame memory, most", ResourceStats.Bytes(h.FrameBytesMax)),
                 ("Temp memory, most", ResourceStats.Bytes(h.TempBytesMax)),
+                ("Fiber scratch", $"{ResourceStats.Bytes(h.ScratchBytes)}, most {ResourceStats.Bytes(h.ScratchBytesMax)}"),
+                ("Game reservations", $"{ResourceStats.Bytes(h.ReservedCommittedBytes)} of {ResourceStats.Bytes(h.ReservedBytes)}"),
                 ("Upload ring, most", ResourceStats.Bytes(h.UploadBytesMax)),
                 ("Video memory", h.VideoMemoryBudget > 0 ? $"{ResourceStats.Bytes(h.VideoMemoryUsed)} / {ResourceStats.Bytes(h.VideoMemoryBudget)}" : "unknown"),
                 ("Buffers", $"{h.Buffers:N0}"),
@@ -293,6 +300,30 @@ public sealed class ResourceMonitorView : Grid
         {
             yield return ("Fume shadow views", $"{g.FumeShadowViews:N0} ({g.FumeShadowReady:N0} ready, {g.FumeShadowPending:N0} pending)");
             yield return ("Fume shadow marches", $"{g.FumeShadowMarched:N0} a frame, the oldest {g.FumeShadowWait:N0} frames old");
+        }
+    }
+
+    // The open scene memories' bytes in use, and the largest of them by slot, none without a scene (see
+    // docs/core/jobs-and-memory.md#scene-memory).
+    internal static IEnumerable<(string Name, string Value)> SceneMemoryRows(Link.Protocol.HostStats h)
+    {
+        const int shown = 8;
+        if (h.SceneMemories.Length == 0)
+        {
+            yield break;
+        }
+        var total = h.SceneMemories.Aggregate(0UL, (sum, m) => sum + m.Bytes);
+        var scenes = h.SceneMemories.Length == 1 ? "scene" : "scenes";
+        yield return ("Scene memory", $"{ResourceStats.Bytes(total)} in {h.SceneMemories.Length:N0} {scenes}");
+        var largest = h.SceneMemories.OrderByDescending(m => m.Bytes).ToArray();
+        foreach (var m in largest.Take(shown))
+        {
+            yield return ($"    Slot {m.Slot}", ResourceStats.Bytes(m.Bytes));
+        }
+        if (largest.Length > shown)
+        {
+            var rest = largest.Skip(shown).Aggregate(0UL, (sum, m) => sum + m.Bytes);
+            yield return ($"    {largest.Length - shown:N0} more", ResourceStats.Bytes(rest));
         }
     }
 

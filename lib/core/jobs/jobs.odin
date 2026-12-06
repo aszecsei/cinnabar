@@ -256,6 +256,21 @@ drain_frame :: proc() -> bool {
 	return drained
 }
 
+// scratch_stats is the memory that the fibers' scratch arenas hold: the most that one holds, and all of them. An arena
+// keeps the blocks that its last job grew it to until the next job on its fiber starts, and each block is committed in
+// full, so what it reserved is what it holds. It reads each arena under its lock, because background jobs run between
+// frames. Only the host's copy has fibers.
+scratch_stats :: proc() -> (most, total: u64) {
+	for &f in state.fibers {
+		sync.mutex_lock(&f.scratch.mutex)
+		held := u64(f.scratch.total_reserved)
+		sync.mutex_unlock(&f.scratch.mutex)
+		most = max(most, held)
+		total += held
+	}
+	return
+}
+
 @(private = "file")
 push :: proc(jobs: []Job, counter: ^Counter, background: bool) {
 	if len(jobs) == 0 {

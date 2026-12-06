@@ -1212,6 +1212,18 @@ Host_Stats :: struct {
 	permanent_bytes:                 u64,
 	frame_bytes_max:                 u64,
 	temp_bytes_max:                  u64,
+	// The private memory less the pages that the arenas, the scenes, the fibers' scratch and the game's reservations
+	// committed. A leak that no other line counts makes it grow.
+	uncounted_bytes:                 u64,
+	// The Level arena's bytes in use, and each open scene memory's.
+	level_bytes:                     u64,
+	scene_memories:                  []Scene_Memory_Bytes,
+	// What the fibers' scratch arenas hold: the most that one holds, and all of them.
+	scratch_bytes_max:               u64,
+	scratch_bytes:                   u64,
+	// The game's virtual memory reservations: the addresses that they reserve, and the pages that it committed.
+	reserved_bytes:                  u64,
+	reserved_committed_bytes:        u64,
 	// The most that a frame's upload ring used.
 	upload_bytes_max:                u64,
 	// The GPU resources that live now.
@@ -1234,6 +1246,12 @@ Host_Stats :: struct {
 	buffer_heap_largest_free:        u64,
 	texture_heap_free_ranges:        u32,
 	texture_heap_largest_free:       u64,
+}
+
+// An open scene memory's slot, and its bytes in use.
+Scene_Memory_Bytes :: struct {
+	slot:  u32,
+	bytes: u64,
 }
 
 // The profiler (see docs/editor/link.md#profile). The host handles every profile message: the zones are its own.

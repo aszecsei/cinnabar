@@ -739,15 +739,64 @@ shared_target :: backend.shared_target
 // gpu_stats is the GPU backend's resource counts and memory, for the host's stats. Call it between frames.
 gpu_stats :: backend.stats
 
-// memory_stats is the process's private memory, the permanent arena's bytes in use, and the most that a frame's arena
-// and the main thread's temporary memory used since the last call. Private memory grows with any leak, of the heap,
-// an arena or a thread's temporary memory.
-memory_stats :: proc() -> (private, permanent, frame_max, temp_max: u64) {
-	private = _private_bytes()
-	permanent = u64(platform.permanent.total_used)
-	frame_max, temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
+// Memory_Stats is the host's memory, for the editor's resource monitor (see docs/core/jobs-and-memory.md#measuring-memory).
+Memory_Stats :: struct {
+	// The process's private memory. It grows with any leak, of the heap, an arena or a thread's temporary memory.
+	private:            u64,
+	// The private memory less the pages that the arenas, the scenes, the fibers' scratch and the game's reservations
+	// committed: the heap, every thread's temporary memory, the driver's memory and the stacks. A leak that no other
+	// line counts makes it grow.
+	uncounted:          u64,
+	// The permanent and Level arenas' bytes in use.
+	permanent:          u64,
+	level:              u64,
+	// The most that a frame's arena and the main thread's temporary memory used since the last call.
+	frame_max:          u64,
+	temp_max:           u64,
+	// Each open scene memory's bytes in use.
+	scenes:             []Scene_Memory_Use,
+	// What the fibers' scratch arenas hold: the most that one holds, and all of them.
+	scratch_max:        u64,
+	scratch_total:      u64,
+	// The game's virtual memory reservations: the addresses that they reserve, and the pages that it committed.
+	reserved:           u64,
+	reserved_committed: u64,
+}
+
+// memory_stats is the host's memory now, and the most that frames used since the last call. The scenes come from the
+// allocator. Call it between frames.
+memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
+	s.private = _private_bytes()
+	s.permanent = u64(platform.permanent.total_used)
+	s.level = u64(platform.level.total_used)
+	s.frame_max, s.temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
 	platform.frame_peak, platform.temp_peak = 0, 0
+	scenes_committed: u64
+	s.scenes, scenes_committed = scene_memories_stats(&platform.scenes, allocator)
+	s.scratch_max, s.scratch_total = jobs.scratch_stats()
+	{
+		sync.guard(&platform.reservations_mutex)
+		for r in platform.reservations {
+			s.reserved += u64(len(r))
+			s.reserved_committed += _committed_bytes(r)
+		}
+	}
+	counted :=
+		arena_committed(&platform.permanent) +
+		arena_committed(&platform.frame[0]) +
+		arena_committed(&platform.frame[1]) +
+		arena_committed(&platform.level) +
+		scenes_committed +
+		s.scratch_total +
+		s.reserved_committed
+	s.uncounted = s.private - min(counted, s.private)
 	return
+}
+
+// The pages that a static arena committed. A static arena keeps them when it is freed.
+@(private = "file")
+arena_committed :: proc(arena: ^virtual.Arena) -> u64 {
+	return u64(arena.curr_block.committed) if arena.curr_block != nil else 0
 }
 
 // Frame captures copy a frame's final frame target, or an editor viewport's target, to CPU memory (see

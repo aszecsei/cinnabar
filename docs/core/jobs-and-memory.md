@@ -53,7 +53,7 @@ Frame memory is where almost everything transient goes: command buffers, the ren
 - **The game's allocations go to the host's arena.** `Game_API` procedures take the host's context, so `begin_frame` frees what the game DLL's frame code allocated. `log` rewinds the temporary memory that a log line takes, but only in the image whose runtime owns the arena, and only once the arena has its first block. The DLL has its own copy of the runtime, so a log line in game code holds its text until the frame ends.
 - **A thread of its own frees its own.** Its loop calls `free_all(context.temp_allocator)` on each pass, as the capture worker does after each job. Or it formats into stack buffers, as the editor link's threads and the audio mixer do.
 - **A context restored on another thread drops the first thread's temporary allocator.** A backend calls the host from its own threads and from jobs, with a context that the host captured on the main thread. The audio and physics hosts restore it with no temporary allocator, and give a backend's log line to the logger as it is. The audio device's callbacks give the backend's thread its own arena, which only a refused writer's one log line takes from.
-- **The Resource Monitor shows it.** The host reports the most that the main thread's arena held when a frame freed it, and the process's private memory, which grows when any memory leaks (see [Editor](../editor/shell-and-panels.md#resource-monitor)).
+- **The Resource Monitor shows it.** The host reports the most that the main thread's arena held when a frame freed it, and the process's private memory, which grows when any memory leaks. Temporary memory is part of the uncounted memory, so a leak of it makes that line grow too (see [Measuring memory](#measuring-memory)).
 
 ### Level memory
 
@@ -74,3 +74,21 @@ Each loaded scene has its own memory and GPU scope, beside the level's. A scene 
 - **When:** between frames, outside the script phase, when no job holds the scene's memory.
 - **Holders:** a `Scene_Memory` has a generation for its slot. A holder of scene data keeps the handle beside its data. When `scene_memory_alive` returns false, the scene unloaded, and the holder drops its pointers before it reads them. A slot that opens again has a new generation, so an old handle never becomes alive again. The scenes' maps from scene ID to entity follow this rule (`maps` in `lib/engine/scene/scenes.odin`).
 - **Code reload:** the table is the host's, so a scene's memory survives a code reload.
+
+### Measuring memory
+
+The host sends its memory to the editor's [Resource Monitor](../editor/shell-and-panels.md#resource-monitor) four times a second. `core.memory_stats` reads it between frames.
+
+| Line | What it is |
+|---|---|
+| Private memory | The process's private memory, from Windows: the heap, the arenas' committed pages, every thread's temporary memory, the driver's memory and the stacks |
+| Uncounted memory | The private memory less the pages that the lines below commit: the permanent, frame and Level arenas, the scenes, the fibers' scratch and the game's reservations |
+| Permanent, Level and Scene memory | Each arena's bytes in use, and each open scene memory's, by its slot |
+| Frame memory, most, and Temp memory, most | The most that a frame's arena used, and the most that the main thread's temporary memory held when a frame freed it |
+| Fiber scratch | What the fibers' scratch arenas hold, all of them and the most that one holds |
+| Game reservations | The pages that the game committed in the memory it reserved, out of the addresses that it reserved |
+
+- **Uncounted memory finds leaks.** It is what no other line knows about: the heap, every thread's temporary memory, the driver's memory and the stacks. A leak of any of them makes it grow, as the main thread's temporary memory grew before `begin_frame` freed it. It leaves temporary memory in on purpose, so that leak shows. Its size says little: in the sample's scene it is 3.2 GB of the 3.3 GB of private memory. Its growth over time finds a leak.
+- **Pages, not bytes in use.** Private memory counts committed pages, so the uncounted line takes away each arena's committed pages. A static arena keeps its pages when it is freed, so they are the most that it ever used. A fiber's scratch commits each block in full, and keeps its blocks until the next job on the fiber starts. The arenas' lines show their bytes in use.
+- **The game's reservations** are asked of Windows (`VirtualQuery`), because the game commits pages without telling `core`.
+- **Fibers' scratch** is read under each arena's lock, because background jobs allocate between frames.
