@@ -865,13 +865,14 @@ edit scene="main": build editor
 
 # Build the statically linked release executable into build/release, with its content's bundles and project settings
 # beside it, so the folder runs from anywhere as it is. The executable is a Windows application, without a console: it
-# logs to %LOCALAPPDATA%\<game.name>\log.txt (see docs/world/game-package.md#releases).
+# logs to %LOCALAPPDATA%\<game.name>\log.txt (see docs/world/game-package.md#releases). A project.user.settings that an
+# older release wrote beside it goes, so that the folder does not give every player one machine's settings.
 # The release cache is the game's own, and the cook in one pass deletes the blobs of assets that left its content, so the
 # bundles hold only its content's (see docs/content/blobs-and-loading.md#bundles).
 release: (agility-runtime release_dir "false") (fidelityfx-runtime release_dir) (nrd-runtime release_dir) luau jolt opus lz4 script-types cook install-dxc
     "./{{tools_dir}}/cook.exe" all --cache "{{release_cache}}" --config release --definitions "{{script_types}}" {{shader_tools}} --prune {{roots}}
     mkdir -p "{{release_dir}}"
-    rm -f "{{release_dir}}"/*.exe
+    rm -f "{{release_dir}}"/*.exe "{{release_dir}}/project.user.settings"
     cp "{{project_dir}}/project.settings" "{{release_dir}}/project.settings"
     rm -rf "{{release_content}}"
     "./{{tools_dir}}/cook.exe" package --cache "{{release_cache}}" --out "{{release_content}}" --project "{{project_dir}}/project.settings"
