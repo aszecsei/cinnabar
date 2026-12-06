@@ -307,15 +307,20 @@ public sealed class ResourceMonitorView : Grid
         }
     }
 
-    // The part of the GPU backend's resource heaps that the resources placed in them take, out of the heaps' memory, none
-    // without a heap (see docs/gpu/resources-and-pipelines.md#memory).
+    // The part of the GPU backend's resource heaps that the resources placed in them take, out of the heaps' memory, and
+    // each kind's free ranges with the largest of them, none without a heap (see docs/gpu/resources-and-pipelines.md#memory).
     internal static IEnumerable<(string Name, string Value)> HeapMemoryRows(Link.Protocol.HostStats h)
     {
         if (h.HeapMemory > 0)
         {
             yield return ("Resource heaps", $"{ResourceStats.Bytes(h.ResourceMemory)} / {ResourceStats.Bytes(h.HeapMemory)}");
+            yield return ("Buffer heaps free", FreeRanges(h.BufferHeapFreeRanges, h.BufferHeapLargestFree));
+            yield return ("Texture heaps free", FreeRanges(h.TextureHeapFreeRanges, h.TextureHeapLargestFree));
         }
     }
+
+    static string FreeRanges(uint ranges, ulong largest) =>
+        ranges == 0 ? "none" : $"{ranges:N0} ranges, largest {ResourceStats.Bytes(largest)}";
 
     // A table's rows are rebuilt only when their number changes, so the text updates in place four times a second.
     static void Rows(Grid table, IReadOnlyList<(string Name, string Value)> rows)

@@ -59,7 +59,8 @@ resource_creation :: proc(t: ^testing.T) {
 			testing.expect(t, tex != {})
 		}
 		texture_time := time.tick_since(start)
-		heap_memory, resource_memory := memory_stats()
+		heaps: gpu.Stats
+		memory_stats(&heaps)
 
 		start = time.tick_now()
 		for b in buffers {
@@ -81,8 +82,8 @@ resource_creation :: proc(t: ^testing.T) {
 			time.duration_microseconds(buffer_time) / BENCH_BUFFERS,
 			time.duration_microseconds(texture_time) / BENCH_TEXTURES,
 			time.duration_microseconds(destroy_time) / (BENCH_BUFFERS + BENCH_TEXTURES),
-			resource_memory >> 20,
-			heap_memory >> 20,
+			heaps.resource_memory >> 20,
+			heaps.heap_memory >> 20,
 		)
 	}
 }

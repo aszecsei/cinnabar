@@ -1229,6 +1229,11 @@ Host_Stats :: struct {
 	// The memory of the GPU backend's resource heaps, and the part of it that the live resources take.
 	heap_memory:                     u64,
 	resource_memory:                 u64,
+	// For the buffers' heaps and the textures' heaps: the free ranges in all of them, and the largest one.
+	buffer_heap_free_ranges:         u32,
+	buffer_heap_largest_free:        u64,
+	texture_heap_free_ranges:        u32,
+	texture_heap_largest_free:       u64,
 }
 
 // The profiler (see docs/editor/link.md#profile). The host handles every profile message: the zones are its own.

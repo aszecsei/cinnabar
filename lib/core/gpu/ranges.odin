@@ -101,6 +101,15 @@ range_free :: proc(a: ^Range_Allocator, offset, size: u64) {
 	}
 }
 
+// range_free_stats is the number of free ranges and the size of the largest. Many small ranges make range_alloc's scan
+// and range_free's search longer, and a largest range smaller than a resource sends it to a new heap.
+range_free_stats :: proc(a: ^Range_Allocator) -> (ranges: int, largest: u64) {
+	for r in a.free {
+		largest = max(largest, r.size)
+	}
+	return len(a.free), largest
+}
+
 // range_empty is true when every region has been freed.
 range_empty :: proc(a: ^Range_Allocator) -> bool {
 	return a.used == 0

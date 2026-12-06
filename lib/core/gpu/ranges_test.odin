@@ -80,6 +80,9 @@ ranges_merge_on_free :: proc(t: ^testing.T) {
 	// The last region, then the one between two free ranges, which merges with both.
 	range_free(&a, offsets[4], 1024)
 	testing.expect_value(t, len(a.free), 2)
+	ranges, largest := range_free_stats(&a)
+	testing.expect_value(t, ranges, 2)
+	testing.expect_value(t, largest, 3072)
 	range_free(&a, offsets[3], 1024)
 	testing.expect_value(t, len(a.free), 1)
 	testing.expect_value(t, a.free[0], Range{0, 5 * 1024})

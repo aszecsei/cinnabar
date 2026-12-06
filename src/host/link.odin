@@ -167,6 +167,10 @@ send_stats :: proc(l: ^Link) {
 			bottom_accel_memory_uncompacted = gpu.bottom_accel_memory_uncompacted,
 			heap_memory = gpu.heap_memory,
 			resource_memory = gpu.resource_memory,
+			buffer_heap_free_ranges = gpu.buffer_heap_free_ranges,
+			buffer_heap_largest_free = gpu.buffer_heap_largest_free,
+			texture_heap_free_ranges = gpu.texture_heap_free_ranges,
+			texture_heap_largest_free = gpu.texture_heap_largest_free,
 		},
 	)
 	s^ = {
