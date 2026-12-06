@@ -154,7 +154,7 @@ setup :: proc(t: ^testing.T, serial := true, workers := 0, scripts := false) -> 
 	f := new(Fixture)
 	f.serial = serial
 	testing.expect(t, virtual.arena_init_growing(&f.frame) == nil)
-	f.host = physics_host.table()
+	f.host = physics_host.table(runtime.heap_allocator())
 	api := physics_jolt.load(&f.host)
 	physics_host.bind(api)
 	f.platform = {

@@ -113,6 +113,11 @@ Platform :: struct {
 	frame_peak:         uint,
 	// The most that the main thread's temporary memory held when begin_frame freed it, since memory_stats last read it.
 	temp_peak:          uint,
+	// Each user's operations on the heap since memory_stats last read them (see counted_heap).
+	heap:               [Heap_User]Heap_Counts,
+	// The frame arenas' allocations by call site, and those of the frame that used the most since memory_stats last
+	// read them.
+	frame_sites:        Frame_Sites,
 	// Input from the editor, for the next frame.
 	input_queue:        [dynamic]Input_Event,
 	// What the pads' motors were asked to do and were last told. begin_frame and the game's gamepad_rumble change it.
@@ -179,6 +184,7 @@ init :: proc(
 			return false
 		}
 	}
+	frame_sites_init(&platform.frame_sites, &platform.frame)
 	if err := virtual.arena_init_static(&platform.level, LEVEL_RESERVE); err != nil {
 		log.errorf("core: level arena: %v", err)
 		return false
@@ -187,11 +193,13 @@ init :: proc(
 		log.error("core: failed to start the profiler")
 		return false
 	}
+	// The jobs start with this context, so their heap memory is counted too.
+	context.allocator = counted_heap(.Other)
 	if !jobs.init() {
 		log.error("core: failed to start the job system")
 		return false
 	}
-	platform.physics_host = physics_host.table()
+	platform.physics_host = physics_host.table(counted_heap(.Physics))
 	backend_name :=
 		physics_backend_name if physics_backend_name != "" else physics_host.backend_setting(project, user, context.temp_allocator)
 	physics_api := load_physics(&platform.physics_host, backend_name)
@@ -210,9 +218,13 @@ init :: proc(
 	}
 	platform.window_size = _window_size()
 	platform.shared_mode = shared_target != ""
-	if !backend.init(_window_native_handle(), platform.window_size, shared_target, adapter) {
-		log.error("core: failed to initialize the GPU backend")
-		return false
+	{
+		// The backend keeps the context's allocator for its own memory.
+		context.allocator = counted_heap(.Gpu)
+		if !backend.init(_window_native_handle(), platform.window_size, shared_target, adapter) {
+			log.error("core: failed to initialize the GPU backend")
+			return false
+		}
 	}
 
 	platform.disabled_features = read_disabled_features()
@@ -240,7 +252,11 @@ init :: proc(
 	}
 	platform.api = {
 		permanent_allocator             = virtual.arena_allocator(&platform.permanent),
-		frame_allocator                 = virtual.arena_allocator(&platform.frame[0]),
+		frame_allocator                 = frame_sites_allocator(
+			&platform.frame_sites,
+			&platform.frame,
+			0,
+		),
 		level_allocator                 = virtual.arena_allocator(&platform.level),
 		level_unload                    = level_unload,
 		level_generation                = level_generation,
@@ -249,8 +265,8 @@ init :: proc(
 		scene_memory_alive              = scene_memory_alive,
 		scene_memory_allocator          = scene_memory_allocator,
 		scene_memory_scope              = scene_memory_scope,
-		asset_allocator                 = runtime.heap_allocator(),
-		heap_allocator                  = runtime.heap_allocator(),
+		asset_allocator                 = counted_heap(.Assets),
+		heap_allocator                  = counted_heap(.Game),
 		content_dir                     = content,
 		project_path                    = project,
 		user_settings_path              = user,
@@ -440,6 +456,7 @@ shutdown :: proc() {
 	delete(platform.api.user_settings_path, runtime.heap_allocator())
 	delete(platform.api.save_dir, runtime.heap_allocator())
 	delete(platform.input_queue)
+	frame_sites_destroy(&platform.frame_sites)
 	for &arena in platform.frame {
 		virtual.arena_destroy(&arena)
 	}
@@ -474,10 +491,17 @@ begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
 	platform.last_frame = now
 
 	platform.frame_index += 1
-	frame := &platform.frame[platform.frame_index % len(platform.frame)]
+	index := int(platform.frame_index % len(platform.frame))
+	frame := &platform.frame[index]
+	peak := frame.total_used > platform.frame_peak
 	platform.frame_peak = max(platform.frame_peak, frame.total_used)
+	frame_sites_reset(&platform.frame_sites, index, peak)
 	virtual.arena_free_all(frame)
-	platform.api.frame_allocator = virtual.arena_allocator(frame)
+	platform.api.frame_allocator = frame_sites_allocator(
+		&platform.frame_sites,
+		&platform.frame,
+		index,
+	)
 	return
 }
 
@@ -739,15 +763,72 @@ shared_target :: backend.shared_target
 // gpu_stats is the GPU backend's resource counts and memory, for the host's stats. Call it between frames.
 gpu_stats :: backend.stats
 
-// memory_stats is the process's private memory, the permanent arena's bytes in use, and the most that a frame's arena
-// and the main thread's temporary memory used since the last call. Private memory grows with any leak, of the heap,
-// an arena or a thread's temporary memory.
-memory_stats :: proc() -> (private, permanent, frame_max, temp_max: u64) {
-	private = _private_bytes()
-	permanent = u64(platform.permanent.total_used)
-	frame_max, temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
+// Memory_Stats is the host's memory, for the editor's resource monitor (see docs/core/jobs-and-memory.md#measuring-memory).
+Memory_Stats :: struct {
+	// The process's private memory. It grows with any leak, of the heap, an arena or a thread's temporary memory.
+	private:            u64,
+	// The private memory less the pages that the arenas, the scenes, the fibers' scratch and the game's reservations
+	// committed: the heap, every thread's temporary memory, the driver's memory and the stacks. A leak that no other
+	// line counts makes it grow.
+	uncounted:          u64,
+	// The permanent and Level arenas' bytes in use.
+	permanent:          u64,
+	level:              u64,
+	// The most that a frame's arena and the main thread's temporary memory used since the last call.
+	frame_max:          u64,
+	temp_max:           u64,
+	// Each open scene memory's bytes in use.
+	scenes:             []Scene_Memory_Use,
+	// What the fibers' scratch arenas hold: the most that one holds, and all of them.
+	scratch_max:        u64,
+	scratch_total:      u64,
+	// The game's virtual memory reservations: the addresses that they reserve, and the pages that it committed.
+	reserved:           u64,
+	reserved_committed: u64,
+	// Each user's operations on the heap since the last call, and the bytes that they asked for, or 0 without
+	// MEMORY_STATS.
+	heap:               [Heap_User]Heap_Counts,
+	// The largest call sites of the frame that used the most of its arena, which frame_max reports, or none without
+	// MEMORY_STATS.
+	frame_sites:        []Frame_Site,
+}
+
+// memory_stats is the host's memory now, and the most that frames used since the last call. The scenes and the frame's
+// sites come from the allocator. Call it between frames.
+memory_stats :: proc(allocator := context.allocator) -> (s: Memory_Stats) {
+	s.private = _private_bytes()
+	s.permanent = u64(platform.permanent.total_used)
+	s.level = u64(platform.level.total_used)
+	s.frame_max, s.temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
 	platform.frame_peak, platform.temp_peak = 0, 0
+	s.frame_sites = frame_sites_take(&platform.frame_sites, allocator)
+	scenes_committed: u64
+	s.scenes, scenes_committed = scene_memories_stats(&platform.scenes, allocator)
+	s.scratch_max, s.scratch_total = jobs.scratch_stats()
+	s.heap = heap_take()
+	{
+		sync.guard(&platform.reservations_mutex)
+		for r in platform.reservations {
+			s.reserved += u64(len(r))
+			s.reserved_committed += _committed_bytes(r)
+		}
+	}
+	counted :=
+		arena_committed(&platform.permanent) +
+		arena_committed(&platform.frame[0]) +
+		arena_committed(&platform.frame[1]) +
+		arena_committed(&platform.level) +
+		scenes_committed +
+		s.scratch_total +
+		s.reserved_committed
+	s.uncounted = s.private - min(counted, s.private)
 	return
+}
+
+// The pages that a static arena committed. A static arena keeps them when it is freed.
+@(private)
+arena_committed :: proc(arena: ^virtual.Arena) -> u64 {
+	return u64(arena.curr_block.committed) if arena.curr_block != nil else 0
 }
 
 // Frame captures copy a frame's final frame target, or an editor viewport's target, to CPU memory (see

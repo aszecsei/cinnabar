@@ -104,6 +104,31 @@ scene_memories_open_count :: proc(pool: ^Scene_Memories) -> (count: int) {
 	return
 }
 
+// Scene_Memory_Use is an open slot's bytes in use, for the editor's resource monitor.
+Scene_Memory_Use :: struct {
+	slot: int,
+	used: u64,
+}
+
+// scene_memories_stats lists each open slot's bytes in use, from the allocator, and gives the pages that they all
+// committed.
+scene_memories_stats :: proc(
+	pool: ^Scene_Memories,
+	allocator := context.allocator,
+) -> (
+	uses: []Scene_Memory_Use,
+	committed: u64,
+) {
+	list := make([dynamic]Scene_Memory_Use, 0, scene_memories_open_count(pool), allocator)
+	for &slot, i in pool.slots {
+		if arena, open := &slot.arena.?; open {
+			append(&list, Scene_Memory_Use{i, u64(arena.total_used)})
+			committed += arena_committed(arena)
+		}
+	}
+	return list[:], committed
+}
+
 // The arena that a handle names, or nil if the handle is zero, or its memory closed.
 @(private = "file")
 scene_memories_arena :: proc(pool: ^Scene_Memories, m: Scene_Memory) -> ^virtual.Arena {

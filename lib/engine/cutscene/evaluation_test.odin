@@ -944,7 +944,7 @@ evaluation_is_the_same_on_one_job_and_many :: proc(t: ^testing.T) {
 the_same_ticks_physics_sees_a_written_transform :: proc(t: ^testing.T) {
 	f := eval_setup(t, serial = false)
 	defer eval_teardown(t, f)
-	host := physics_host.table()
+	host := physics_host.table(runtime.heap_allocator())
 	api := physics_jolt.load(&host)
 	physics_host.bind(api)
 	f.platform.physics = api^

@@ -31,6 +31,8 @@ Game_Module :: struct {
 
 main :: proc() {
 	context.logger = log.create_console_logger()
+	// The heap, counted for the Resource Monitor. The game's code runs with this context, so its memory is counted too.
+	context.allocator = core.counted_heap(.Other)
 
 	// host [game.dll] [--content <dir>] [--project <file>] [--physics <name>] [--shared <name>] [--adapter <luid>]
 	// [--link <port>] [--load-dir <dir>] [--emit-script-types <file>] [--emit-link-schema <file>]. The DLL is

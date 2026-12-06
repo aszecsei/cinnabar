@@ -1,5 +1,6 @@
 package physics_jolt
 
+import "base:runtime"
 import "core:log"
 import "core:sync"
 import "core:testing"
@@ -29,7 +30,7 @@ with_backend :: proc(
 	defer jobs.shutdown()
 	{
 		context.logger = log.nil_logger() if quiet else context.logger
-		host = physics_host.table()
+		host = physics_host.table(runtime.heap_allocator())
 	}
 	api := load(&host)
 	testing.expect(t, api != nil)

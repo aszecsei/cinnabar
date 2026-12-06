@@ -10,6 +10,9 @@ public sealed class ProfilerTests
     static ProfileSummary Summary(params ProfileCost[] costs) =>
         new(10, 24, 15, 15, 8, 12, 21, 6, 9, 4, 5, 22, 0, true, costs);
 
+    // An interval of 15 frames, with memory and resources that the test does not read.
+    internal static HostStats Host() => new(0.25f, 15, 16, 20, 9, 12, 1, 1, 1, 1, 0, 0, [], 0, 0, 0, 0, [], [], 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
     static ProfileCost Script(string name, ProfileCallback callback, float ms) => new(ProfileCostKind.Script, name, callback, 0, 1, ms, ms * 2);
 
     static ProfileCost Pass(string name, float ms, byte queue = 0) => new(ProfileCostKind.Pass, name, ProfileCallback.None, queue, 1, ms, ms);
@@ -116,10 +119,10 @@ public sealed class ProfilerTests
     public void ASummaryGoesWithTheNextHostStats()
     {
         var stats = new ResourceStats();
-        stats.Apply(new HostStats(0.25f, 15, 16, 20, 9, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0));
+        stats.Apply(Host());
         stats.Apply(Summary());
-        stats.Apply(new HostStats(0.25f, 15, 16, 20, 9, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0));
-        stats.Apply(new HostStats(0.25f, 15, 16, 20, 9, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0));
+        stats.Apply(Host());
+        stats.Apply(Host());
         var samples = stats.History.ToArray();
         Assert.Equal([false, true, false], samples.Select(s => s.Profiled));
         Assert.Equal((8.0, 4.0, 21ul, 22ul), (samples[1].CpuMs, samples[1].GpuMs, samples[1].CpuWorstFrame, samples[1].GpuWorstFrame));

@@ -87,9 +87,18 @@ public sealed class ResourceMonitorView : Grid
             [
                 // The process's: a leak of any memory, the heap's included, shows here.
                 ("Private memory", ResourceStats.Bytes(h.PrivateBytes)),
+                // What no row below counts: the heap, the threads' temporary memory, the driver and the stacks
+                // (see docs/core/jobs-and-memory.md#measuring-memory).
+                ("Uncounted memory", ResourceStats.Bytes(h.UncountedBytes)),
                 ("Permanent memory", ResourceStats.Bytes(h.PermanentBytes)),
+                ("Level memory", ResourceStats.Bytes(h.LevelBytes)),
+                .. SceneMemoryRows(h),
                 ("Frame memory, most", ResourceStats.Bytes(h.FrameBytesMax)),
+                .. FrameSiteRows(h),
                 ("Temp memory, most", ResourceStats.Bytes(h.TempBytesMax)),
+                ("Fiber scratch", $"{ResourceStats.Bytes(h.ScratchBytes)}, most {ResourceStats.Bytes(h.ScratchBytesMax)}"),
+                ("Game reservations", $"{ResourceStats.Bytes(h.ReservedCommittedBytes)} of {ResourceStats.Bytes(h.ReservedBytes)}"),
+                .. HeapRows(h),
                 ("Upload ring, most", ResourceStats.Bytes(h.UploadBytesMax)),
                 ("Video memory", h.VideoMemoryBudget > 0 ? $"{ResourceStats.Bytes(h.VideoMemoryUsed)} / {ResourceStats.Bytes(h.VideoMemoryBudget)}" : "unknown"),
                 ("Buffers", $"{h.Buffers:N0}"),
@@ -296,6 +305,54 @@ public sealed class ResourceMonitorView : Grid
         }
     }
 
+    // The open scene memories' bytes in use, and the largest of them by slot, none without a scene (see
+    // docs/core/jobs-and-memory.md#scene-memory).
+    internal static IEnumerable<(string Name, string Value)> SceneMemoryRows(Link.Protocol.HostStats h)
+    {
+        const int shown = 8;
+        if (h.SceneMemories.Length == 0)
+        {
+            yield break;
+        }
+        var total = h.SceneMemories.Aggregate(0UL, (sum, m) => sum + m.Bytes);
+        var scenes = h.SceneMemories.Length == 1 ? "scene" : "scenes";
+        yield return ("Scene memory", $"{ResourceStats.Bytes(total)} in {h.SceneMemories.Length:N0} {scenes}");
+        var largest = h.SceneMemories.OrderByDescending(m => m.Bytes).ToArray();
+        foreach (var m in largest.Take(shown))
+        {
+            yield return ($"    Slot {m.Slot}", ResourceStats.Bytes(m.Bytes));
+        }
+        if (largest.Length > shown)
+        {
+            var rest = largest.Skip(shown).Aggregate(0UL, (sum, m) => sum + m.Bytes);
+            yield return ($"    {largest.Length - shown:N0} more", ResourceStats.Bytes(rest));
+        }
+    }
+
+    // The call sites that took the most of the frame that used the most, each with its allocations, none in a build
+    // without the counts (see docs/core/jobs-and-memory.md#measuring-memory).
+    internal static IEnumerable<(string Name, string Value)> FrameSiteRows(Link.Protocol.HostStats h) =>
+        h.FrameSites.Select(s => (
+            s.File.Length == 0 ? "    Other sites" : $"    {s.Procedure}, {System.IO.Path.GetFileName(s.File)}:{s.Line}",
+            $"{ResourceStats.Bytes(s.Bytes)} in {s.Count:N0}"));
+
+    // The operations on the host's heap and the bytes that they asked for, each for a frame of the interval, then each
+    // user's, the most operations first, none in a build without the counts (see docs/core/jobs-and-memory.md#measuring-memory).
+    internal static IEnumerable<(string Name, string Value)> HeapRows(Link.Protocol.HostStats h)
+    {
+        if (h.Heap.Length == 0)
+        {
+            yield break;
+        }
+        var frames = Math.Max(h.Frames, 1u);
+        string PerFrame(ulong ops, ulong bytes) => $"{Rate(ops / (double)frames)} ops, {ResourceStats.Bytes(bytes / frames)}";
+        yield return ("Heap a frame", PerFrame(h.Heap.Aggregate(0UL, (sum, u) => sum + u.Ops), h.Heap.Aggregate(0UL, (sum, u) => sum + u.Bytes)));
+        foreach (var u in h.Heap.OrderByDescending(u => u.Ops))
+        {
+            yield return ($"    {u.User}", PerFrame(u.Ops, u.Bytes));
+        }
+    }
+
     // The bottom-level acceleration structures' memory, and in parentheses what it was before their compaction, none
     // without a structure (see docs/rendering/ray-scene.md#acceleration-structure).
     internal static IEnumerable<(string Name, string Value)> AccelMemoryRows(Link.Protocol.HostStats h)
@@ -307,15 +364,24 @@ public sealed class ResourceMonitorView : Grid
         }
     }
 
-    // The part of the GPU backend's resource heaps that the resources placed in them take, out of the heaps' memory, none
-    // without a heap (see docs/gpu/resources-and-pipelines.md#memory).
+    // The part of the GPU backend's resource heaps that the resources placed in them take, out of the heaps' memory, and
+    // each kind's free ranges with the largest of them, none without a heap (see docs/gpu/resources-and-pipelines.md#memory).
     internal static IEnumerable<(string Name, string Value)> HeapMemoryRows(Link.Protocol.HostStats h)
     {
         if (h.HeapMemory > 0)
         {
             yield return ("Resource heaps", $"{ResourceStats.Bytes(h.ResourceMemory)} / {ResourceStats.Bytes(h.HeapMemory)}");
+            yield return ("Buffer heaps free", FreeRanges(h.BufferHeapFreeRanges, h.BufferHeapLargestFree));
+            yield return ("Texture heaps free", FreeRanges(h.TextureHeapFreeRanges, h.TextureHeapLargestFree));
         }
     }
+
+    static string FreeRanges(uint ranges, ulong largest) =>
+        ranges == 0 ? "none" : $"{ranges:N0} {(ranges == 1 ? "range" : "ranges")}, largest {ResourceStats.Bytes(largest)}";
+
+    // A count for each frame. Under 10 it keeps two significant digits, so a user with a few operations in an interval
+    // does not show 0.
+    static string Rate(double perFrame) => perFrame >= 10 ? $"{perFrame:N0}" : $"{perFrame:G2}";
 
     // A table's rows are rebuilt only when their number changes, so the text updates in place four times a second.
     static void Rows(Grid table, IReadOnlyList<(string Name, string Value)> rows)

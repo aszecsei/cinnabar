@@ -1212,6 +1212,22 @@ Host_Stats :: struct {
 	permanent_bytes:                 u64,
 	frame_bytes_max:                 u64,
 	temp_bytes_max:                  u64,
+	// The private memory less the pages that the arenas, the scenes, the fibers' scratch and the game's reservations
+	// committed. A leak that no other line counts makes it grow.
+	uncounted_bytes:                 u64,
+	// The Level arena's bytes in use, and each open scene memory's.
+	level_bytes:                     u64,
+	scene_memories:                  []Scene_Memory_Bytes,
+	// What the fibers' scratch arenas hold: the most that one holds, and all of them.
+	scratch_bytes_max:               u64,
+	scratch_bytes:                   u64,
+	// The game's virtual memory reservations: the addresses that they reserve, and the pages that it committed.
+	reserved_bytes:                  u64,
+	reserved_committed_bytes:        u64,
+	// The operations on the host's heap in the interval, and the bytes that they asked for, for each user that had any.
+	heap:                            []Heap_Use,
+	// The call sites that took the most of the frame arena in the frame that frame_bytes_max reports, the largest first.
+	frame_sites:                     []Frame_Site,
 	// The most that a frame's upload ring used.
 	upload_bytes_max:                u64,
 	// The GPU resources that live now.
@@ -1229,6 +1245,48 @@ Host_Stats :: struct {
 	// The memory of the GPU backend's resource heaps, and the part of it that the live resources take.
 	heap_memory:                     u64,
 	resource_memory:                 u64,
+	// For the buffers' heaps and the textures' heaps: the free ranges in all of them, and the largest one.
+	buffer_heap_free_ranges:         u32,
+	buffer_heap_largest_free:        u64,
+	texture_heap_free_ranges:        u32,
+	texture_heap_largest_free:       u64,
+}
+
+// An open scene memory's slot, and its bytes in use.
+Scene_Memory_Bytes :: struct {
+	slot:  u32,
+	bytes: u64,
+}
+
+// Who asks the host's heap for memory, as core.Heap_User says (see docs/core/jobs-and-memory.md#measuring-memory).
+Heap_User :: enum u8 {
+	// The context's allocator: the host, the jobs and the game's code.
+	Other,
+	// Platform_API.heap_allocator.
+	Game,
+	// Platform_API.asset_allocator.
+	Assets,
+	// The GPU backend.
+	Gpu,
+	// The physics backend.
+	Physics,
+}
+
+// A user's operations on the host's heap in an interval, and the bytes that its allocations and resizes asked for.
+Heap_Use :: struct {
+	user:  Heap_User,
+	ops:   u64,
+	bytes: u64,
+}
+
+// A call site's allocations from a frame's arena, and the bytes that they took. The sites that found no room in the
+// host's table add up in one with no file.
+Frame_Site :: struct {
+	file:      string,
+	procedure: string,
+	line:      u32,
+	count:     u64,
+	bytes:     u64,
 }
 
 // The profiler (see docs/editor/link.md#profile). The host handles every profile message: the zones are its own.

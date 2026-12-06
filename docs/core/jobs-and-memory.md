@@ -30,7 +30,7 @@ The pattern is the same everywhere: split work into chunks, start one job per ba
 | Frame | One frame, double-buffered | Not applicable |
 | Level | Until the level unloads, with the GPU `Level` scope (see [Level memory](#level-memory)) | Yes |
 | Scene | One for each loaded scene, until that scene or the level unloads, with the scene's GPU scope (see [Scene memory](#scene-memory)) | Yes |
-| Asset | Managed by the asset runtime, which allocates from `asset_allocator` (the host's heap) | Yes |
+| Asset | Managed by the asset runtime, which allocates from `asset_allocator` (the host's heap, counted, see [Measuring memory](#measuring-memory)) | Yes |
 | Script heap | Managed by the script VM | Yes |
 
 All arenas belong to the host. Game-side code allocates from them through allocators passed in `context` or held in `Game_State`.
@@ -53,7 +53,7 @@ Frame memory is where almost everything transient goes: command buffers, the ren
 - **The game's allocations go to the host's arena.** `Game_API` procedures take the host's context, so `begin_frame` frees what the game DLL's frame code allocated. `log` rewinds the temporary memory that a log line takes, but only in the image whose runtime owns the arena, and only once the arena has its first block. The DLL has its own copy of the runtime, so a log line in game code holds its text until the frame ends.
 - **A thread of its own frees its own.** Its loop calls `free_all(context.temp_allocator)` on each pass, as the capture worker does after each job. Or it formats into stack buffers, as the editor link's threads and the audio mixer do.
 - **A context restored on another thread drops the first thread's temporary allocator.** A backend calls the host from its own threads and from jobs, with a context that the host captured on the main thread. The audio and physics hosts restore it with no temporary allocator, and give a backend's log line to the logger as it is. The audio device's callbacks give the backend's thread its own arena, which only a refused writer's one log line takes from.
-- **The Resource Monitor shows it.** The host reports the most that the main thread's arena held when a frame freed it, and the process's private memory, which grows when any memory leaks (see [Editor](../editor/shell-and-panels.md#resource-monitor)).
+- **The Resource Monitor shows it.** The host reports the most that the main thread's arena held when a frame freed it, and the process's private memory, which grows when any memory leaks. Temporary memory is part of the uncounted memory, so a leak of it makes that line grow too (see [Measuring memory](#measuring-memory)).
 
 ### Level memory
 
@@ -74,3 +74,25 @@ Each loaded scene has its own memory and GPU scope, beside the level's. A scene 
 - **When:** between frames, outside the script phase, when no job holds the scene's memory.
 - **Holders:** a `Scene_Memory` has a generation for its slot. A holder of scene data keeps the handle beside its data. When `scene_memory_alive` returns false, the scene unloaded, and the holder drops its pointers before it reads them. A slot that opens again has a new generation, so an old handle never becomes alive again. The scenes' maps from scene ID to entity follow this rule (`maps` in `lib/engine/scene/scenes.odin`).
 - **Code reload:** the table is the host's, so a scene's memory survives a code reload.
+
+### Measuring memory
+
+The host sends its memory to the editor's [Resource Monitor](../editor/shell-and-panels.md#resource-monitor) four times a second. `core.memory_stats` reads it between frames.
+
+| Line | What it is |
+|---|---|
+| Private memory | The process's private memory, from Windows: the heap, the arenas' committed pages, every thread's temporary memory, the driver's memory and the stacks |
+| Uncounted memory | The private memory less the pages that the lines below commit: the permanent, frame and Level arenas, the scenes, the fibers' scratch and the game's reservations |
+| Permanent, Level and Scene memory | Each arena's bytes in use, and each open scene memory's, by its slot |
+| Frame memory, most, and Temp memory, most | The most that a frame's arena used, with the 10 call sites that took the most of it, and the most that the main thread's temporary memory held when a frame freed it |
+| Fiber scratch | What the fibers' scratch arenas hold, all of them and the most that one holds |
+| Game reservations | The pages that the game committed in the memory it reserved, out of the addresses that it reserved |
+| Heap a frame | The operations on the host's heap, and the bytes that they asked for, for each frame of the interval, and each user's part |
+
+- **Uncounted memory finds leaks.** It is what no other line knows about: the heap, every thread's temporary memory, the driver's memory and the stacks. A leak of any of them makes it grow, as the main thread's temporary memory grew before `begin_frame` freed it. It leaves temporary memory in on purpose, so that leak shows. Its size says little: in the sample's scene it is 3.2 GB of the 3.3 GB of private memory. Its growth over time finds a leak.
+- **Pages, not bytes in use.** Private memory counts committed pages, so the uncounted line takes away each arena's committed pages. A static arena keeps its pages when it is freed, so they are the most that it ever used. A fiber's scratch commits each block in full, and keeps its blocks until the next job on the fiber starts. The arenas' lines show their bytes in use.
+- **The game's reservations** are asked of Windows (`VirtualQuery`), because the game commits pages without telling `core`.
+- **Fibers' scratch** is read under each arena's lock, because background jobs allocate between frames.
+- **The heap is counted, not measured.** `core.counted_heap` wraps the process's heap and counts each user's allocations, resizes and frees, with atomics, and the bytes that the allocations and resizes asked for. It cannot count the bytes that are live: a `free` of a pointer passes no size. The users are the context's allocator (`Other`: the host's main thread, the jobs and the game's code, which run with the host's context), `heap_allocator` (`Game`), `asset_allocator` (`Assets`), the GPU backend (`Gpu`) and the physics backend (`Physics`). The physics backend runs on the jobs, so its operations for each frame show whether the heap's lock is worth a faster heap. The script VM's heap, the audio host, the file reads and the audio ring call the heap directly, and a thread that starts with a default context, such as the capture worker, uses it too, so none of these are counted. The allocator is host code, because an allocator holds a procedure (see [Hot reload](../overview/hot-reload.md#rules)).
+- **Frame memory by call site.** Every allocator call gets its caller's location, and frame memory is never freed piece by piece, so a table of bytes and counts for each call site is enough. It keeps no live allocations, as `mem.Tracking_Allocator` does. `begin_frame` gives the game a frame allocator whose data is a slot for its arena. The slot points at the arena's table, and the allocator adds each allocation's size to its site's row, or a resize's growth when it grows in place. A site is its file's string, its line and its column. Jobs allocate at the same time, so a row is claimed with a compare-and-swap and its counts are atomics. The thread that claims a row copies the site's file and procedure into the table's own memory, so a row never points into the game DLL's image, and a reload changes nothing. A table has 4096 rows, and the sites that find no room add up in one row, which the panel shows as `Other sites`. There are three tables: one for each frame arena and the peak. When `begin_frame` frees an arena whose frame used more than any since the last read, that arena's table becomes the peak and the old peak's table, cleared, takes its place. Otherwise the arena's table is cleared. `memory_stats` gives the peak's 10 largest sites, so they are the sites of the frame that `Frame memory, most` reports (`lib/core/frame_sites.odin`). The sample's frames make about 790 allocations at about 150 sites. A frame like that, on one thread, costs about 39 µs more in the dev host's `-debug` build, under 1% of the sample's 4.4 ms frame, and about 15 µs more with `-o:speed`. Threads that allocate at the same sites at once pay more: 80 to 130 ns an allocation, with 8 threads and `-o:speed`.
+- **A release counts nothing.** The counts and the frame memory's call sites are behind `MEMORY_STATS`, on by default, as the profiler is. `just release` and `just engine-runtime` build with `-define:MEMORY_STATS=false`, so the heap is the runtime's own, and the release has no editor to read them.

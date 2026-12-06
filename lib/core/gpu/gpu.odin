@@ -997,6 +997,12 @@ Stats :: struct {
 	// or 0 for a backend without heaps (see docs/gpu/resources-and-pipelines.md#memory).
 	heap_memory:                     u64,
 	resource_memory:                 u64,
+	// For the buffers' heaps and the textures' heaps: the free ranges in all of them, and the largest one, or 0 for a
+	// backend without heaps. They show how fragmented the heaps are (see docs/gpu/resources-and-pipelines.md#memory).
+	buffer_heap_free_ranges:         u32,
+	buffer_heap_largest_free:        u64,
+	texture_heap_free_ranges:        u32,
+	texture_heap_largest_free:       u64,
 }
 
 // Transfer identifies a streaming copy (see docs/gpu/queues-streaming-readback.md#streaming). gpu_transfer_done reports when the resource can

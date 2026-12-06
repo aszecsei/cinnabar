@@ -1,5 +1,6 @@
 package physics_host
 
+import "base:runtime"
 import "core:log"
 import "core:testing"
 
@@ -37,7 +38,7 @@ a_backend_line_reaches_the_logger :: proc(t: ^testing.T) {
 			data         = &heard,
 			lowest_level = .Debug,
 		}
-		host = table()
+		host = table(runtime.heap_allocator())
 	}
 	for level in physics.Log_Level {
 		host.log(level, "a line")

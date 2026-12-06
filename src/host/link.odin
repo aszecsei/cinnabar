@@ -139,7 +139,25 @@ send_stats :: proc(l: ^Link) {
 	}
 	frames := max(s.frames, 1)
 	gpu := core.gpu_stats()
-	private, permanent, frame_max, temp_max := core.memory_stats()
+	memory := core.memory_stats(context.temp_allocator)
+	scenes := make([]link.Scene_Memory_Bytes, len(memory.scenes), context.temp_allocator)
+	for use, i in memory.scenes {
+		scenes[i] = {u32(use.slot), use.used}
+	}
+	#assert(
+		len(core.Heap_User) == len(link.Heap_User),
+		"link.Heap_User names core.Heap_User's users",
+	)
+	heap := make([dynamic]link.Heap_Use, 0, len(core.Heap_User), context.temp_allocator)
+	for counts, user in memory.heap {
+		if counts.ops > 0 {
+			append(&heap, link.Heap_Use{link.Heap_User(user), counts.ops, counts.bytes})
+		}
+	}
+	sites := make([]link.Frame_Site, len(memory.frame_sites), context.temp_allocator)
+	for site, i in memory.frame_sites {
+		sites[i] = {site.file, site.procedure, u32(site.line), site.count, site.bytes}
+	}
 	// Right before the Host_Stats of the same interval, which the editor pairs it with.
 	link_send(l, profile_summary(context.temp_allocator))
 	link_send(
@@ -151,10 +169,19 @@ send_stats :: proc(l: ^Link) {
 			frame_ms_max = ms(s.frame_max),
 			work_ms_average = ms(s.work_total) / f32(frames),
 			work_ms_max = ms(s.work_max),
-			private_bytes = private,
-			permanent_bytes = permanent,
-			frame_bytes_max = frame_max,
-			temp_bytes_max = temp_max,
+			private_bytes = memory.private,
+			permanent_bytes = memory.permanent,
+			frame_bytes_max = memory.frame_max,
+			temp_bytes_max = memory.temp_max,
+			uncounted_bytes = memory.uncounted,
+			level_bytes = memory.level,
+			scene_memories = scenes,
+			scratch_bytes_max = memory.scratch_max,
+			scratch_bytes = memory.scratch_total,
+			reserved_bytes = memory.reserved,
+			reserved_committed_bytes = memory.reserved_committed,
+			heap = heap[:],
+			frame_sites = sites,
 			upload_bytes_max = gpu.upload_bytes_max,
 			buffers = gpu.buffers,
 			textures = gpu.textures,
@@ -167,6 +194,10 @@ send_stats :: proc(l: ^Link) {
 			bottom_accel_memory_uncompacted = gpu.bottom_accel_memory_uncompacted,
 			heap_memory = gpu.heap_memory,
 			resource_memory = gpu.resource_memory,
+			buffer_heap_free_ranges = gpu.buffer_heap_free_ranges,
+			buffer_heap_largest_free = gpu.buffer_heap_largest_free,
+			texture_heap_free_ranges = gpu.texture_heap_free_ranges,
+			texture_heap_largest_free = gpu.texture_heap_largest_free,
 		},
 	)
 	s^ = {

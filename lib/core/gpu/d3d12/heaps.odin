@@ -8,6 +8,7 @@ import win "core:sys/windows"
 import d3d "vendor:directx/d3d12"
 
 import "cinnabar:core/gpu"
+import "cinnabar:core/profile"
 
 // Buffers, acceleration structures and textures that are only sampled are placed in large heaps instead of each
 // being a committed resource with a heap of its own (see docs/gpu/resources-and-pipelines.md#memory). Textures and
@@ -150,17 +151,26 @@ release_resource :: proc(resource: ^^d3d.IResource, placement: ^Maybe(Placement)
 	free_placement(placement)
 }
 
-// memory_stats is the memory of the heaps, and the part of it that placed resources take.
+// memory_stats gives the memory of the heaps, the part of it that placed resources take, and for each kind of heap the
+// free ranges and the largest one.
 @(private)
-memory_stats :: proc() -> (heap_memory, resource_memory: u64) {
+memory_stats :: proc(s: ^gpu.Stats) {
 	sync.guard(&dev.heaps_mutex)
-	for blocks in dev.blocks {
+	free_ranges: [Heap_Kind]u32
+	largest_free: [Heap_Kind]u64
+	for blocks, kind in dev.blocks {
 		for block in blocks {
-			heap_memory += block.ranges.size
-			resource_memory += block.ranges.used
+			s.heap_memory += block.ranges.size
+			s.resource_memory += block.ranges.used
+			ranges, largest := gpu.range_free_stats(&block.ranges)
+			free_ranges[kind] += u32(ranges)
+			largest_free[kind] = max(largest_free[kind], largest)
 		}
 	}
-	return
+	s.buffer_heap_free_ranges, s.buffer_heap_largest_free =
+		free_ranges[.Buffers], largest_free[.Buffers]
+	s.texture_heap_free_ranges, s.texture_heap_largest_free =
+		free_ranges[.Textures], largest_free[.Textures]
 }
 
 // fits_small_alignment is true when a 2D texture's most detailed mip, every layer of it, takes at most 16 of the 4 KB
@@ -233,8 +243,15 @@ place :: proc(kind: Heap_Kind, size, align: u64) -> Maybe(Placement) {
 		Flags = FLAGS[kind],
 	}
 	heap: ^d3d.IHeap
-	if !check(dev.device->CreateHeap(&heap_desc, d3d.IHeap_UUID, (^rawptr)(&heap)), "CreateHeap") {
-		return nil
+	{
+		// heaps_mutex is held across the driver's call, and jobs that create resources wait for it.
+		profile.zone_text("Create heap", .Render)
+		if !check(
+			dev.device->CreateHeap(&heap_desc, d3d.IHeap_UUID, (^rawptr)(&heap)),
+			"CreateHeap",
+		) {
+			return nil
+		}
 	}
 	block := new(Heap_Block, dev.allocator)
 	block.heap = heap

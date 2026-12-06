@@ -57,7 +57,7 @@ setup :: proc(t: ^testing.T, null := false, quiet := false, scripts := false) ->
 	testing.expect(t, virtual.arena_init_growing(&f.frame) == nil)
 	{
 		context.logger = log.nil_logger() if quiet else context.logger
-		f.host = physics_host.table()
+		f.host = physics_host.table(runtime.heap_allocator())
 	}
 	api := physics_null.load(&f.host) if null else physics_jolt.load(&f.host)
 	physics_host.bind(api)

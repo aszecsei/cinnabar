@@ -12,14 +12,18 @@ import physics "cinnabar:core/physics"
 // The host is one per process, so its state is too. The game never imports this package.
 @(private)
 state: struct {
-	ctx:     runtime.Context,
-	run_job: proc "c" (data: rawptr),
+	ctx:       runtime.Context,
+	// The backend's memory, from the host's heap.
+	allocator: runtime.Allocator,
+	run_job:   proc "c" (data: rawptr),
 }
 
-// table returns the procedures to give a backend's loader. They run with the calling context's logger. bind must
+// table returns the procedures to give a backend's loader. They run with the calling context's logger, and the
+// backend's memory comes from the allocator, which is host code and outlives the backend, as the heap does. bind must
 // follow with the loaded table before the backend runs a job.
-table :: proc() -> physics.Host {
+table :: proc(allocator: runtime.Allocator) -> physics.Host {
 	state.ctx = context
+	state.allocator = allocator
 	return {
 		allocate = allocate,
 		reallocate = reallocate,
@@ -48,7 +52,7 @@ bind :: proc(api: ^physics.Physics_API) {
 @(private)
 allocate :: proc "c" (size, align: uint) -> rawptr {
 	context = host_context()
-	data, _ := mem.alloc_bytes_non_zeroed(int(size), int(align), runtime.heap_allocator())
+	data, _ := mem.alloc_bytes_non_zeroed(int(size), int(align), state.allocator)
 	return raw_data(data)
 }
 
@@ -59,7 +63,7 @@ reallocate :: proc "c" (ptr: rawptr, old_size, new_size, align: uint) -> rawptr 
 		([^]byte)(ptr)[:old_size],
 		int(new_size),
 		int(align),
-		runtime.heap_allocator(),
+		state.allocator,
 	)
 	return raw_data(data)
 }
@@ -67,7 +71,7 @@ reallocate :: proc "c" (ptr: rawptr, old_size, new_size, align: uint) -> rawptr 
 @(private)
 free :: proc "c" (ptr: rawptr) {
 	context = host_context()
-	mem.free(ptr, runtime.heap_allocator())
+	mem.free(ptr, state.allocator)
 }
 
 @(private)
