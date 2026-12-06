@@ -214,8 +214,8 @@ export_project :: proc(e: Engine, p: Project, out: string) -> bool {
 	if !run(..cook_command(e, p, "release", p.release_cache, true)) {
 		return false
 	}
-	// A release folder holds one game: the executables and bundles of an earlier export go, and so does a user file that a
-	// run of an older release wrote beside its executable, which would give every player that machine's settings.
+	// A release folder holds one game: the executables and bundles of an earlier export go, and so does a user file,
+	// which would give every player one machine's settings.
 	if !clear_release(out) {
 		return false
 	}
@@ -273,8 +273,8 @@ export_project :: proc(e: Engine, p: Project, out: string) -> bool {
 	return true
 }
 
-// clear_release deletes what an export writes into a folder, executables and the bundles' folder, and the user file that
-// a release wrote beside its executable without LOCALAPPDATA or before it kept the file in its save folder.
+// clear_release deletes what an export writes into a folder, executables and the bundles' folder, and a user file, which
+// an export never writes and a release writes beside its executable only without LOCALAPPDATA.
 clear_release :: proc(out: string) -> bool {
 	entries, err := os.read_all_directory_by_path(out, context.temp_allocator)
 	if err != nil {
