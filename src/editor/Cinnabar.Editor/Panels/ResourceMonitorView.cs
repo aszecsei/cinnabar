@@ -345,7 +345,7 @@ public sealed class ResourceMonitorView : Grid
             yield break;
         }
         var frames = Math.Max(h.Frames, 1u);
-        string PerFrame(ulong ops, ulong bytes) => $"{ops / (double)frames:N0} ops, {ResourceStats.Bytes(bytes / frames)}";
+        string PerFrame(ulong ops, ulong bytes) => $"{Rate(ops / (double)frames)} ops, {ResourceStats.Bytes(bytes / frames)}";
         yield return ("Heap a frame", PerFrame(h.Heap.Aggregate(0UL, (sum, u) => sum + u.Ops), h.Heap.Aggregate(0UL, (sum, u) => sum + u.Bytes)));
         foreach (var u in h.Heap.OrderByDescending(u => u.Ops))
         {
@@ -377,7 +377,11 @@ public sealed class ResourceMonitorView : Grid
     }
 
     static string FreeRanges(uint ranges, ulong largest) =>
-        ranges == 0 ? "none" : $"{ranges:N0} ranges, largest {ResourceStats.Bytes(largest)}";
+        ranges == 0 ? "none" : $"{ranges:N0} {(ranges == 1 ? "range" : "ranges")}, largest {ResourceStats.Bytes(largest)}";
+
+    // A count for each frame. Under 10 it keeps two significant digits, so a user with a few operations in an interval
+    // does not show 0.
+    static string Rate(double perFrame) => perFrame >= 10 ? $"{perFrame:N0}" : $"{perFrame:G2}";
 
     // A table's rows are rebuilt only when their number changes, so the text updates in place four times a second.
     static void Rows(Grid table, IReadOnlyList<(string Name, string Value)> rows)
