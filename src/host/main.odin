@@ -49,7 +49,9 @@ main :: proc() {
 		log.fatalf("host: cannot find the executable's directory: %v", exe_err)
 		return
 	}
-	source_path, _ := filepath.join({exe_dir, DEFAULT_GAME_NAME}, context.temp_allocator)
+	// From the heap, not temporary memory, which core.begin_frame frees: the loop keeps the DLL's path, and load_dir and
+	// the link's game name are slices of it.
+	source_path, _ := filepath.join({exe_dir, DEFAULT_GAME_NAME}, context.allocator)
 	content_dir, project_path, physics_backend, audio_backend := "", "", "", ""
 	shared_target := ""
 	adapter: u64
