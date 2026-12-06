@@ -34,10 +34,10 @@ with_subtitles :: proc(
 	return strings.clone(out, allocator)
 }
 
-// save_subtitles writes a choice to the user file beside a project file, as save_display writes a display. It returns
-// false if it could not write the file.
-save_subtitles :: proc(platform: ^core.Platform_API, path: string, c: Subtitle_Choice) -> bool {
-	user := user_path(path, platform.frame_allocator)
+// save_subtitles writes a choice to the user file, Platform_API.user_settings_path, as save_display writes a display. It
+// returns false if it could not write the file.
+save_subtitles :: proc(platform: ^core.Platform_API, c: Subtitle_Choice) -> bool {
+	user := platform.user_settings_path
 	text := ""
 	if data, ok := platform.file_read(user, 1, platform.frame_allocator); ok {
 		text = string(data)

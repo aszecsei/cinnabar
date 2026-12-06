@@ -121,9 +121,10 @@ A project needs Odin only for what scripts cannot do: components of its own, sys
 `cinnabar export` writes `build/release`, or the folder that `--out` names:
 
 1. It cooks every kind into `build/release-cache`, and deletes the blobs of assets that are no longer in the content.
-2. It packs the cache into bundles in `content/` (see [Content: Bundles](../content/blobs-and-loading.md#bundles)).
-3. It copies `project.settings`, but not the user's file, and the runtime libraries: `D3D12/D3D12Core.dll` and FSR's.
-4. It writes `<game.name>.exe`: the engine's `runtime.exe` for a project without Odin, or the runtime entry point built with the project's `game/`.
-5. It writes `game.icon` into the executable.
+2. It deletes the folder's executables, `content/` and `project.user.settings`, so the folder holds no machine's own settings.
+3. It packs the cache into bundles in `content/` (see [Content: Bundles](../content/blobs-and-loading.md#bundles)).
+4. It copies `project.settings`, but not the user's file, and the runtime libraries: `D3D12/D3D12Core.dll` and FSR's.
+5. It writes `<game.name>.exe`: the engine's `runtime.exe` for a project without Odin, or the runtime entry point built with the project's `game/`.
+6. It writes `game.icon` into the executable.
 
-The folder runs anywhere as it is. Zip it, or give it to an installer. The game logs to `%LOCALAPPDATA%\<game.name>\log.txt`, because it has no console.
+The folder runs anywhere as it is. Zip it, or give it to an installer. The game logs to `%LOCALAPPDATA%\<game.name>\log.txt`, because it has no console. It keeps the player's settings, such as the quality and the display, in `project.user.settings` in the same folder, so the install folder can be read-only and running the release in place writes nothing into it (see [Building and running](building-and-running.md#build-layout)).

@@ -131,7 +131,8 @@ platform: Platform
 // project_path are where the game's files are; empty, they are beside the executable (see game_paths). physics is the
 // physics backend's name; empty, it is the project's physics.backend, or jolt. audio is the audio backend's name; empty,
 // it is the project's audio.backend, or the mixer. save_dir is the folder for the player's data (see
-// Platform_API.save_dir); empty, it is save beside the executable. init creates it.
+// Platform_API.save_dir); empty, it is save beside the executable. init creates it. user_settings_path is the user's
+// settings file (see Platform_API.user_settings_path); empty, it is the one beside the project's.
 init :: proc(
 	title: string,
 	width: i32 = 1280,
@@ -143,6 +144,7 @@ init :: proc(
 	physics_backend_name := "",
 	audio_backend_name := "",
 	save_dir := "",
+	user_settings_path := "",
 ) -> bool {
 	if err := virtual.arena_init_static(&platform.permanent, PERMANENT_RESERVE); err != nil {
 		log.errorf("core: permanent arena: %v", err)
@@ -154,7 +156,13 @@ init :: proc(
 		return false
 	}
 	// From the heap, not the permanent arena, which a soft restart frees: the next game reads them too.
-	content, project := game_paths(exe_dir, content_dir, project_path, runtime.heap_allocator())
+	content, project, user := game_paths(
+		exe_dir,
+		content_dir,
+		project_path,
+		user_settings_path,
+		runtime.heap_allocator(),
+	)
 	save := save_dir
 	if save == "" {
 		save, _ = filepath.join({exe_dir, "save"}, context.temp_allocator)
@@ -183,14 +191,14 @@ init :: proc(
 	}
 	platform.physics_host = physics_host.table()
 	backend_name :=
-		physics_backend_name if physics_backend_name != "" else physics_host.backend_setting(project, context.temp_allocator)
+		physics_backend_name if physics_backend_name != "" else physics_host.backend_setting(project, user, context.temp_allocator)
 	physics_api := load_physics(&platform.physics_host, backend_name)
 	physics_host.bind(physics_api)
 	info := physics_api.info()
 	log.infof("core: physics %s %s", info.name, info.version)
 	platform.audio_host = audio_host.table(audio_device_write, audio_device_status)
 	audio_name :=
-		audio_backend_name if audio_backend_name != "" else audio_host.backend_setting(project, context.temp_allocator)
+		audio_backend_name if audio_backend_name != "" else audio_host.backend_setting(project, user, context.temp_allocator)
 	audio_api := audio_plugin.load(&platform.audio_host, audio_name)
 	audio_info := audio_api.info()
 	log.infof("core: audio %s %s", audio_info.name, audio_info.version)
@@ -243,6 +251,7 @@ init :: proc(
 		heap_allocator                  = runtime.heap_allocator(),
 		content_dir                     = content,
 		project_path                    = project,
+		user_settings_path              = user,
 		save_dir                        = save,
 		memory_reserve                  = memory_reserve,
 		memory_commit                   = memory_commit,
@@ -353,23 +362,43 @@ load_physics :: proc(host: ^physics.Host, name: string) -> ^physics.Physics_API 
 	return api
 }
 
-// game_paths resolves where the game's files are: content_dir and project_path as given, or content and
-// project.settings in the executable's directory when empty. Both come back absolute, so a change of the working
-// directory later cannot move them, and in allocator.
+// game_paths resolves where the game's files are: content_dir, project_path and user_settings_path as given, or content
+// and project.settings in the executable's directory and the user file beside the project's when empty. All come back
+// absolute, so a change of the working directory later cannot move them, and in allocator.
 game_paths :: proc(
-	exe_dir, content_dir, project_path: string,
+	exe_dir, content_dir, project_path, user_settings_path: string,
 	allocator: runtime.Allocator,
 ) -> (
-	content, project: string,
+	content, project, user: string,
 ) {
-	content, project = content_dir, project_path
+	content, project, user = content_dir, project_path, user_settings_path
 	if content == "" {
 		content, _ = filepath.join({exe_dir, "content"}, context.temp_allocator)
 	}
 	if project == "" {
 		project, _ = filepath.join({exe_dir, "project.settings"}, context.temp_allocator)
 	}
-	return absolute(content, allocator), absolute(project, allocator)
+	if user == "" {
+		user = user_settings_beside(project, context.temp_allocator)
+	}
+	return absolute(content, allocator), absolute(project, allocator), absolute(user, allocator)
+}
+
+// The user file's name is the project file's with USER_SUFFIX before its extension.
+USER_SUFFIX :: ".user"
+
+// user_settings_beside is the user file beside a project file: project.settings has project.user.settings. Version
+// control ignores it. It comes back in allocator.
+user_settings_beside :: proc(project_path: string, allocator: runtime.Allocator) -> string {
+	dot := strings.last_index_byte(project_path, '.')
+	slash := max(
+		strings.last_index_byte(project_path, '/'),
+		strings.last_index_byte(project_path, '\\'),
+	)
+	if dot <= slash {
+		return strings.concatenate({project_path, USER_SUFFIX}, allocator)
+	}
+	return strings.concatenate({project_path[:dot], USER_SUFFIX, project_path[dot:]}, allocator)
 }
 
 // dev_save_dir is the development host's save folder: build/save in the directory of the project's settings file,
@@ -406,6 +435,7 @@ shutdown :: proc() {
 	delete(platform.reservations)
 	delete(platform.api.content_dir, runtime.heap_allocator())
 	delete(platform.api.project_path, runtime.heap_allocator())
+	delete(platform.api.user_settings_path, runtime.heap_allocator())
 	delete(platform.api.save_dir, runtime.heap_allocator())
 	delete(platform.input_queue)
 	for &arena in platform.frame {

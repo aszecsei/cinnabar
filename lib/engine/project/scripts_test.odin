@@ -71,6 +71,7 @@ scripts_read_set_and_save_the_quality :: proc(t: ^testing.T) {
 	}
 	platform := core.Platform_API {
 		frame_allocator = virtual.arena_allocator(&arena),
+		user_settings_path = "game/project.user.settings",
 		script_open = script_host.open,
 		script_close = script_host.close,
 		script_push_binding = script_host.push_binding,
@@ -103,7 +104,7 @@ scripts_read_set_and_save_the_quality :: proc(t: ^testing.T) {
 		upscalers = {.Fsr},
 	}
 	renderer.quality = render.preset_quality(.High, renderer.caps)
-	q := script_quality(renderer, "game/project.settings")
+	q := script_quality(renderer)
 	test_quality = &q
 
 	r := new(script.Runtime)

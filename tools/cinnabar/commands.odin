@@ -22,6 +22,9 @@ RELEASE_LIBRARIES :: [?]string {
 // The runtime libraries that a release takes when the engine's build/dev has them: ReLAX's, which is opt-in, with
 // NVIDIA's license (see vendor/nrd/README.md).
 OPTIONAL_RELEASE_LIBRARIES :: [?]string{"cinnabar_nrd.dll", "nvidia_nrd_LICENSE.txt"}
+// The user file of a release's project.settings, which an export never writes (see
+// docs/overview/building-and-running.md#build-layout).
+RELEASE_USER_SETTINGS :: "project.user.settings"
 
 // game_dll_command builds a project's game package into its development DLL, which the host hot-reloads. Each build
 // writes a PDB of its own, because a running host's debugger keeps the last one open.
@@ -211,7 +214,8 @@ export_project :: proc(e: Engine, p: Project, out: string) -> bool {
 	if !run(..cook_command(e, p, "release", p.release_cache, true)) {
 		return false
 	}
-	// A release folder holds one game: the executables and bundles of an earlier export go.
+	// A release folder holds one game: the executables and bundles of an earlier export go, and so does a user file,
+	// which would give every player one machine's settings.
 	if !clear_release(out) {
 		return false
 	}
@@ -269,7 +273,8 @@ export_project :: proc(e: Engine, p: Project, out: string) -> bool {
 	return true
 }
 
-// clear_release deletes what an export writes into a folder: executables and the bundles' folder.
+// clear_release deletes what an export writes into a folder, executables and the bundles' folder, and a user file, which
+// an export never writes and a release writes beside its executable only without LOCALAPPDATA.
 clear_release :: proc(out: string) -> bool {
 	entries, err := os.read_all_directory_by_path(out, context.temp_allocator)
 	if err != nil {
@@ -278,6 +283,11 @@ clear_release :: proc(out: string) -> bool {
 	}
 	for e in entries {
 		switch {
+		case e.type == .Regular && e.name == RELEASE_USER_SETTINGS:
+			if remove_err := os.remove(e.fullpath); remove_err != nil {
+				log.errorf("cinnabar: cannot delete %s: %v", e.fullpath, remove_err)
+				return false
+			}
 		case e.type == .Regular && strings.has_suffix(e.name, ".exe"):
 			if remove_err := os.remove(e.fullpath); remove_err != nil {
 				log.errorf(

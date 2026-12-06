@@ -32,7 +32,7 @@ How the standalone window is shown, for a game's options menu (`lib/core/display
 - **The frame target** follows the window: `begin_frame` reads the client size and resizes the swapchain when it differs, so every transition ends with a swapchain of the window's size and no stretched frame. A change applies to the window at once, and to the frame target at the next frame.
 - **Alt+Enter** switches between `Windowed`, at the size that it last had, and `Borderless`, from any mode.
 - **Shared mode** ignores `set_window_mode`, which returns false, and logs it once: the editor owns the window's size, and the window is hidden.
-- **The settings** keep the choice per machine (see [Architecture: Project settings](../overview/architecture.md#project-settings)): `display.mode`, `display.width`, `display.height`, `output`, `display.paper_white` and `display.frame_rate_limit`. The game applies them when it starts, once the window exists, and when their values change in the files, so an edit of other keys does not undo what the player set since. `Display.save` writes them to the user's file, which is beside the executable in a release.
+- **The settings** keep the choice per machine (see [Architecture: Project settings](../overview/architecture.md#project-settings)): `display.mode`, `display.width`, `display.height`, `output`, `display.paper_white` and `display.frame_rate_limit`. The game applies them when it starts, once the window exists, and when their values change in the files, so an edit of other keys does not undo what the player set since. `Display.save` writes them to the user's file, which is in `%LOCALAPPDATA%\<game.name>` in a release, so it works in a read-only install folder.
 
 ### HDR brightness
 

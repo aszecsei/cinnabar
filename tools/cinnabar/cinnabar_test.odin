@@ -184,6 +184,32 @@ a_new_project_has_new_guids_that_its_files_name :: proc(t: ^testing.T) {
 }
 
 @(test)
+clearing_a_release_deletes_what_an_export_or_a_run_wrote :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	dir := temp_dir(t, "cinnabar_clear_test")
+	defer os.remove_all(dir)
+	path :: proc(dir, name: string) -> string {
+		full, _ := filepath.join({dir, name}, context.temp_allocator)
+		return full
+	}
+	testing.expect(t, os.make_directory_all(path(dir, "content")) == nil)
+	for name in ([]string{"Game.exe", "content/a.bundle", RELEASE_USER_SETTINGS, "project.settings", "notes.txt"}) {
+		testing.expect(t, os.write_entire_file(path(dir, name), transmute([]byte)name) == nil)
+	}
+
+	testing.expect(t, clear_release(dir))
+	testing.expect(t, !os.exists(path(dir, "Game.exe")))
+	testing.expect(t, !os.exists(path(dir, "content")))
+	testing.expect(
+		t,
+		!os.exists(path(dir, RELEASE_USER_SETTINGS)),
+		"a user file that a release run left goes, so the next export does not ship it",
+	)
+	testing.expect(t, os.exists(path(dir, "project.settings")), "the export writes it again")
+	testing.expect(t, os.exists(path(dir, "notes.txt")), "a file that no export writes stays")
+}
+
+@(test)
 an_icon_files_images_become_resources :: proc(t: ^testing.T) {
 	// An icon file of two images, of 3 and 2 bytes.
 	ico := make([]byte, ICON_HEADER + 2 * ICON_ENTRY + 5, context.temp_allocator)

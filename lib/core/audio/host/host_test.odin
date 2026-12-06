@@ -6,22 +6,27 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-// The user's file names the backend if it names one; the project's otherwise; neither gives "".
+// The user's file names the backend if it names one; the project's otherwise; neither gives "". The user's file is the
+// one that the host names, which a release keeps in its save folder: a file beside the project's is not read.
 @(test)
 the_user_file_names_the_backend_first :: proc(t: ^testing.T) {
 	dir, err := os.make_directory_temp("", "audio_host_test_*", context.temp_allocator)
 	testing.expect(t, err == nil)
 	defer os.remove_all(dir)
 	project := fmt.tprintf("%s/project.settings", dir)
-	user := fmt.tprintf("%s/project.user.settings", dir)
-	testing.expect_value(t, backend_setting(project, context.temp_allocator), "")
+	beside := fmt.tprintf("%s/project.user.settings", dir)
+	testing.expect(t, os.make_directory(fmt.tprintf("%s/save", dir)) == nil)
+	user := fmt.tprintf("%s/save/project.user.settings", dir)
+	testing.expect_value(t, backend_setting(project, user, context.temp_allocator), "")
 	testing.expect(
 		t,
 		os.write_entire_file(project, "# Audio.\naudio.backend = mixer\noutput = Sdr\n") == nil,
 	)
-	testing.expect_value(t, backend_setting(project, context.temp_allocator), "mixer")
+	testing.expect_value(t, backend_setting(project, user, context.temp_allocator), "mixer")
+	testing.expect(t, os.write_entire_file(beside, "audio.backend = beside\n") == nil)
+	testing.expect_value(t, backend_setting(project, user, context.temp_allocator), "mixer")
 	testing.expect(t, os.write_entire_file(user, "audio.backend = none\n") == nil)
-	testing.expect_value(t, backend_setting(project, context.temp_allocator), "none")
+	testing.expect_value(t, backend_setting(project, user, context.temp_allocator), "none")
 }
 
 // A read takes any range, and reads what is there.

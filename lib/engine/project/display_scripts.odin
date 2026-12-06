@@ -181,7 +181,7 @@ display_save_binding :: proc(L: ^luau.State) -> c.int {
 	sq := script_quality_of(L)
 	platform := script.runtime_of(L).platform
 	choice := display_choice(platform.display_state(), sq.renderer.paper_white)
-	ok := save_display(platform, string(sq.path[:sq.path_len]), choice)
+	ok := save_display(platform, choice)
 	luau.pushboolean(L, b32(ok))
 	return 1
 }
