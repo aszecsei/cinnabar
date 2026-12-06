@@ -38,6 +38,38 @@ retired_frame_memory_faults_from_two_frames_on :: proc(t: ^testing.T) {
 	}
 }
 
+// level_retire leaves the old Level arena with no pages, its header included, and the level goes on in a new arena. The
+// retired arenas' addresses stay taken until RETIRED_LEVELS later retirements.
+@(test)
+a_retired_level_arena_has_no_pages :: proc(t: ^testing.T) {
+	when RETIRED_MEMORY_FAULTS {
+		levels: Retired_Levels
+		defer retired_levels_release(&levels)
+		level: virtual.Arena
+		_ = virtual.arena_init_static(&level, 4 * mem.Megabyte)
+		defer virtual.arena_destroy(&level)
+
+		old := make([]int, 1000, virtual.arena_allocator(&level))
+		header := level.curr_block
+		level_retire(&levels, &level, 5)
+		testing.expect_value(t, page_of(raw_data(old)).State, win.MEM_RESERVE)
+		testing.expect_value(t, page_of(header).State, win.MEM_RESERVE)
+		testing.expect_value(t, rawptr(raw_data(levels.ranges[0])), rawptr(header))
+		testing.expect_value(t, levels.generations[0], 5)
+
+		fresh := make([]int, 1000, virtual.arena_allocator(&level))
+		fresh[len(fresh) - 1] = 1
+		testing.expect(t, uintptr(raw_data(fresh)) != uintptr(raw_data(old)))
+
+		for generation in 6 ..< 6 + RETIRED_LEVELS {
+			level_retire(&levels, &level, u64(generation))
+		}
+		for r in levels.ranges {
+			testing.expect(t, raw_data(r) != rawptr(header), "the oldest retired arena is released")
+		}
+	}
+}
+
 // page_of is what Windows says of the page that holds p.
 @(private = "file")
 page_of :: proc(p: rawptr) -> (info: win.MEMORY_BASIC_INFORMATION) {

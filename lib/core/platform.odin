@@ -85,6 +85,8 @@ Platform :: struct {
 	level:              virtual.Arena,
 	// How many times level_unload freed the level arena.
 	level_generation:   u64,
+	// With RETIRED_MEMORY_FAULTS, the Level arenas that level_unload retired.
+	retired_levels:     Retired_Levels,
 	// The memory of each loaded scene, which level_unload closes too.
 	scenes:             Scene_Memories,
 	frame_index:        u64,
@@ -462,6 +464,7 @@ shutdown :: proc() {
 	}
 	scene_memories_close_all(&platform.scenes)
 	virtual.arena_destroy(&platform.level)
+	retired_levels_release(&platform.retired_levels)
 	virtual.arena_destroy(&platform.permanent)
 }
 
@@ -532,13 +535,17 @@ alloc_game_state :: proc(size: int) -> rawptr {
 }
 
 // level_unload is Platform_API.level_unload: it closes every scene's memory, frees the level arena and destroys the
-// GPU resources in the Level scope.
+// GPU resources in the Level scope. With RETIRED_MEMORY_FAULTS, it retires the level arena and continues in a new one.
 @(private = "file")
 level_unload :: proc() {
 	if count := scene_memories_close_all(&platform.scenes, destroy_scene_scope); count > 0 {
 		log.debugf("core: closed the memory of %d scenes", count)
 	}
-	virtual.arena_free_all(&platform.level)
+	when RETIRED_MEMORY_FAULTS {
+		level_retire(&platform.retired_levels, &platform.level, platform.level_generation)
+	} else {
+		virtual.arena_free_all(&platform.level)
+	}
 	if count := backend.destroy_scope(.Level); count > 0 {
 		log.debugf("core: destroyed %d GPU resources in the Level scope", count)
 	}

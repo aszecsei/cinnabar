@@ -62,7 +62,7 @@ The Level arena holds data that lives as long as the loaded level. The game allo
 - **Who unloads it:** a level is every scene that the world holds ([World: Scenes](../world/scenes.md#the-level)). `scene.unload_level` despawns every entity, forgets every scene, and calls `level_unload`. `scene.load` calls it before it adds a scene, and so does the editor's load of its scenes (see [Editor](../editor/document-and-scenes.md#document-model)). A soft restart unloads the level too, because the level belongs to the game that loaded it.
 - **One scene:** scenes load into the level and unload from it one at a time (`scene.add_scene`, `scene.unload_scene`). Neither unloads the level. Each loaded scene has its own memory (see [Scene memory](#scene-memory)), which holds its map from scene ID to entity. So a scene that unloads frees its data, and a game that streams many scenes in one level does not grow the Level arena.
 - **When:** between frames, outside the script phase, when no job holds level memory.
-- **Holders:** `level_generation` counts the unloads. A holder of level data keeps the generation that it allocated in. When the generation changes, its data is gone, and it drops its pointers before it reads them. The map of a scene that came into the world without `scene.add_scene` is level data, and it follows this rule (`maps` in `lib/engine/scene/scenes.odin`).
+- **Holders:** `level_generation` counts the unloads. A holder of level data keeps the generation that it allocated in. When the generation changes, its data is gone, and it drops its pointers before it reads them. With `RETIRED_MEMORY_FAULTS`, a holder that reads them anyway faults (see [Retired memory](#retired-memory)). The map of a scene that came into the world without `scene.add_scene` is level data, and it follows this rule (`maps` in `lib/engine/scene/scenes.odin`).
 
 ### Scene memory
 
@@ -99,10 +99,12 @@ The host sends its memory to the editor's [Resource Monitor](../editor/shell-and
 
 ### Retired memory
 
-A host built with `-define:RETIRED_MEMORY_FAULTS=true` faults at the read or write that uses a pointer kept past its frame, with an address in the frame arenas. Turn it on when data reads as zeros or as another frame's data, or to check that new code keeps nothing past its frame. `CINNABAR_RETIRED_MEMORY=true just build` builds the host, the null host and the game DLL with it. Other builds do not change.
+A host built with `-define:RETIRED_MEMORY_FAULTS=true` faults at the read or write that uses a pointer kept past its frame or its level. Turn it on when data reads as zeros or as another frame's or level's data, or to check that new code keeps nothing past its arena. `CINNABAR_RETIRED_MEMORY=true just build` builds the host, the null host and the game DLL with it. Other builds do not change.
 
 - **Frame memory:** the host cycles through 8 frame arenas in place of 2, and frame N uses arena N mod 8. Frames N and N-1 stay readable, as the double buffer needs. When `begin_frame` starts frame N, it makes frame N-2's arena no-access, so a pointer 2 to 7 frames stale faults. An arena becomes readable and writable again just before its next turn, and `begin_frame` frees it as before.
-- **The first page:** an arena's first page holds its header, which `memory_stats` reads, and the first 4 KB of its data. It is read-only, so a stale write there faults and a stale read does not.
+- **The first page:** a frame arena's first page holds its header, which `memory_stats` reads, and the first 4 KB of its data. It is read-only, so a stale write there faults and a stale read does not.
+- **Level memory:** `level_unload` decommits the whole Level arena, its header included, and the level continues in a new arena. Any access to the old one faults. The host keeps the addresses of the last 8 retired arenas, so that no later reservation takes them, and releases older ones. A retired arena has no pages, so it costs only addresses.
+- **Scene memory** needs no mode: `scene_memory_close` releases the scene's range, so a stale pointer faults unless a later reservation takes the same addresses.
 - **No fill pattern:** the arena's `.Alloc` does not zero memory. It relies on the zeroing when the arena is freed. Retired memory filled with a pattern would reach callers that expect zeros, so the mode changes the pages' protection and writes nothing.
-- **Cost:** three `VirtualProtect` calls a frame, and the retired arenas' committed pages. The Resource Monitor counts them with the frame arenas.
+- **Cost:** three `VirtualProtect` calls a frame, and the retired frame arenas' committed pages. The Resource Monitor counts them with the frame arenas.
 - **Not covered:** memory that is freed one block at a time, such as the heap and the GPU backend's allocator, and temporary memory and the fibers' scratch. A stale pointer into them does not fault.
