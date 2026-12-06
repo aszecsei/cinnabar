@@ -739,10 +739,14 @@ shared_target :: backend.shared_target
 // gpu_stats is the GPU backend's resource counts and memory, for the host's stats. Call it between frames.
 gpu_stats :: backend.stats
 
-// memory_stats is the permanent arena's bytes in use, and the most that a frame's arena used since the last call.
-memory_stats :: proc() -> (permanent, frame_max: u64) {
-	permanent, frame_max = u64(platform.permanent.total_used), u64(platform.frame_peak)
-	platform.frame_peak = 0
+// memory_stats is the process's private memory, the permanent arena's bytes in use, and the most that a frame's arena
+// and the main thread's temporary memory used since the last call. Private memory grows with any leak, of the heap,
+// an arena or a thread's temporary memory.
+memory_stats :: proc() -> (private, permanent, frame_max, temp_max: u64) {
+	private = _private_bytes()
+	permanent = u64(platform.permanent.total_used)
+	frame_max, temp_max = u64(platform.frame_peak), u64(platform.temp_peak)
+	platform.frame_peak, platform.temp_peak = 0, 0
 	return
 }
 

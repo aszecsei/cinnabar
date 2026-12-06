@@ -1204,9 +1204,14 @@ Host_Stats :: struct {
 	frame_ms_max:                    f32,
 	work_ms_average:                 f32,
 	work_ms_max:                     f32,
-	// The permanent arena's bytes in use, and the most that a frame's arena used.
+	// The process's private memory: the heap, the arenas' committed pages and every thread's temporary memory. It grows
+	// with any leak.
+	private_bytes:                   u64,
+	// The permanent arena's bytes in use, the most that a frame's arena used, and the most that the main thread's
+	// temporary memory held when a frame began and freed it.
 	permanent_bytes:                 u64,
 	frame_bytes_max:                 u64,
+	temp_bytes_max:                  u64,
 	// The most that a frame's upload ring used.
 	upload_bytes_max:                u64,
 	// The GPU resources that live now.

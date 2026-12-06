@@ -85,8 +85,11 @@ public sealed class ResourceMonitorView : Grid
                 : $"{fps:0} fps   ·   frame {h.FrameMsAverage:0.0} ms, longest {h.FrameMsMax:0.0} ms   ·   work {h.WorkMsAverage:0.0} ms";
             Rows(_host,
             [
+                // The process's: a leak of any memory, the heap's included, shows here.
+                ("Private memory", ResourceStats.Bytes(h.PrivateBytes)),
                 ("Permanent memory", ResourceStats.Bytes(h.PermanentBytes)),
                 ("Frame memory, most", ResourceStats.Bytes(h.FrameBytesMax)),
+                ("Temp memory, most", ResourceStats.Bytes(h.TempBytesMax)),
                 ("Upload ring, most", ResourceStats.Bytes(h.UploadBytesMax)),
                 ("Video memory", h.VideoMemoryBudget > 0 ? $"{ResourceStats.Bytes(h.VideoMemoryUsed)} / {ResourceStats.Bytes(h.VideoMemoryBudget)}" : "unknown"),
                 ("Buffers", $"{h.Buffers:N0}"),
