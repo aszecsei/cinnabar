@@ -111,6 +111,8 @@ Platform :: struct {
 	file_reads:         File_Reads,
 	// The most that a frame's arena used since memory_stats last read it.
 	frame_peak:         uint,
+	// The most that the main thread's temporary memory held when begin_frame freed it, since memory_stats last read it.
+	temp_peak:          uint,
 	// Input from the editor, for the next frame.
 	input_queue:        [dynamic]Input_Event,
 	// What the pads' motors were asked to do and were last told. begin_frame and the game's gamepad_rumble change it.
@@ -450,9 +452,14 @@ platform_api :: proc() -> ^Platform_API {
 	return &platform.api
 }
 
-// begin_frame polls platform events, waits for the GPU backend to accept a new frame
-// and swaps the frame arena. It returns false when the window was closed.
+// begin_frame frees the main thread's temporary memory, polls platform events, waits for the GPU backend to accept a
+// new frame and swaps the frame arena. It returns false when the window was closed.
 begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
+	// The runtime's context.temp_allocator on the main thread, which the frame code on the main fiber, the game's
+	// included, and the host's code between frames allocate from. Jobs have their own (see jobs.fiber_main).
+	temp := &runtime.global_default_temp_allocator_data.arena
+	platform.temp_peak = max(platform.temp_peak, temp.total_used)
+	runtime.arena_free_all(temp)
 	profile.frame_boundary()
 	profile.zone_text("Begin frame", .Frame)
 	keep_running = _window_poll()
