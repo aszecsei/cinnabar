@@ -1,15 +1,15 @@
 // ReSTIR GI's resolve (see docs/rendering/global-illumination.md#restir-gi): each pixel takes its diffuse light from
 // the reservoirs around it, each evaluated at the pixel's own surface, its light times the cosine toward its sample
-// times its weight, over pi. With a tile of one pixel, that is the pixel's own reservoir; with larger tiles, the four
-// nearest reservoirs blend by how near they are and whether their surfaces are the pixel's, and a pixel that none
+// times its weight, over pi. With a tile of one pixel, that is the pixel's own reservoir. With larger tiles, the four
+// nearest reservoirs blend by how near they are and how alike their normals are, and only those on the pixel's surface
+// whose samples face it count, so a thin object in front of a wall takes none of the wall's light. A pixel that none
 // matches, or whose reservoirs have no samples, takes the world probes' light around it. A reservoir has none where
 // every ray and every neighbour's sample was lost, as behind a masked decal just off a wall, which the rays take as
-// opaque. The reconnection to the pixel's surface leaves out the Jacobian
-// there, which the tiles are too small for it to matter in. The specular light is the world probes' radiance along the
-// reflection, or the sky's cubemap at the pixel's roughness; the traced reflections, where they run, are in front of
-// it. Then both blend into their histories, found by the velocity, as the screen cascades' gather does, and a history
-// whose depth is not where this frame's point was last frame starts over. The view model's pixels take the light
-// around the camera.
+// opaque. The reconnection to the pixel's surface leaves out the Jacobian there, which the tiles are too small for it
+// to matter in. The specular light is the world probes' radiance along the reflection, or the sky's cubemap at the
+// pixel's roughness; the traced reflections, where they run, are in front of it. Then both blend into their histories,
+// found by the velocity, as the screen cascades' gather does, and a history whose depth is not where this frame's
+// point was last frame starts over. The view model's pixels take the light around the camera.
 //
 // With a vendor's denoiser, the resolve also writes its inputs (see docs/rendering/global-illumination.md#denoising):
 // this frame's diffuse light before the history, with the distance to its sample, the view depth, and the normal and
@@ -100,18 +100,19 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 			float3 pq;
 			float3 nq;
 			float zq;
-			if (!restir_surface(g, q, pq, nq, zq)) {
+			if (!restir_surface(g, q, pq, nq, zq) || abs(dot(pq - position, normal)) > PLANE_TOLERANCE * z) {
 				continue;
 			}
+			// A reservoir of the pixel's surface a whole tile away still counts a little, for a pixel whose nearer
+			// reservoirs are another surface's.
 			float2 w2 = lerp(1 - f, f, float2(offset));
 			float alike = pow(saturate(dot(nq, normal)), 8);
-			float near = abs(dot(pq - position, normal)) <= PLANE_TOLERANCE * z ? 1 : 1e-3;
-			float w = max(w2.x * w2.y, 1e-3) * alike * near;
+			float w = max(w2.x * w2.y, 1e-3) * alike;
 			if (w <= 0) {
 				continue;
 			}
 			Restir_Reservoir r = restir_load(push.sample_in, push.light_in, push.normal_in, q);
-			if (r.M <= 0) {
+			if (r.M <= 0 || (!r.infinite && dot(r.normal, position - r.position) <= 0)) {
 				continue;
 			}
 			diffuse += restir_contribution(r, position, normal) * w;
