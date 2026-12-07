@@ -13,7 +13,8 @@ static const float SCREEN_TOLERANCE = 0.05;
 static const float SCREEN_SLACK = 0.05;
 // ...and when its triangle's normal toward the ray is within 60° of the pixel's normal, so the ray and the camera see
 // the same side of the surface. A wall 30 cm thick is within the tolerance of its own far side at 10 m, and the far
-// side, a front face too, faces the other way.
+// side, a front face too, faces the other way. A pixel's normal that is not a number, as a degenerate tangent makes,
+// fails the test.
 static const float SCREEN_FACING = 0.5;
 
 // screen_place is where a point relative to the camera was in last frame's lit scene, when this frame's depth and
@@ -35,7 +36,7 @@ bool screen_place(float3 p, float3 normal, uint depth, uint normals, out float2 
 	if (z <= 0 || abs(view_depth - view_z(frame.projection, z)) > SCREEN_TOLERANCE * view_depth + SCREEN_SLACK) {
 		return false;
 	}
-	if (dot(octahedral(cn_texture(normals).Load(int3(pixel, 0)).xy), normal) < SCREEN_FACING) {
+	if (!(dot(octahedral(cn_texture(normals).Load(int3(pixel, 0)).xy), normal) >= SCREEN_FACING)) {
 		return false;
 	}
 	float4 previous = mul(frame.previous_view_projection, float4(p + frame.camera_offset.xyz - frame.previous_camera_offset.xyz, 1));
