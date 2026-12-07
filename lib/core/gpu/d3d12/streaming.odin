@@ -1,12 +1,20 @@
 package gpu_d3d12
 
 import "core:log"
+import "core:mem"
 import "core:sync"
 import win "core:sys/windows"
 
 import d3d "vendor:directx/d3d12"
 
 import "cinnabar:core/gpu"
+import "cinnabar:core/profile"
+
+// A stream's data waits for its copy in the staging ring when it is at most STAGING_RING_PAYLOAD bytes and the ring has
+// room. Otherwise it takes a committed upload buffer of its own, whose creation, mapping and release cost far more than
+// the copy into the ring (see docs/gpu/queues-streaming-readback.md#streaming).
+STAGING_RING_SIZE :: 256 * mem.Megabyte
+STAGING_RING_PAYLOAD :: 1 * mem.Megabyte
 
 // Streaming copies data on a copy queue, beside the frame's work. Each stream call adds copies to the open batch, and
 // end_frame executes the batch and signals the copy fence. A transfer's id is the fence value of its batch.
@@ -31,8 +39,23 @@ Streaming :: struct {
 	copy_done:     u64,
 	// Streamed textures whose batches have not been seen complete yet.
 	copy_textures: [dynamic]Streamed_Texture,
-	// Guards the open batch and copy_textures. Taken before releases_mutex, never after.
+	// An upload buffer, mapped for its whole life, whose ring hands out ranges to streams. A ring frame is a copy batch,
+	// so a range comes back when the batch that copies from it is complete.
+	staging:       ^d3d.IResource,
+	staging_bytes: []byte,
+	staging_ring:  gpu.Fence_Ring,
+	// Guards the open batch, copy_textures and the staging ring. Taken before releases_mutex, never after.
 	stream_mutex:  sync.Mutex,
+}
+
+// Staging is where a stream's data waits for its copy: a range of the staging ring, or a committed buffer of its own.
+@(private = "file")
+Staging :: struct {
+	resource: ^d3d.IResource,
+	offset:   u64,
+	mapped:   []byte,
+	// The stream's own buffer, which is released after its batch.
+	own:      bool,
 }
 
 @(private)
@@ -67,6 +90,17 @@ init_streaming :: proc() -> bool {
 	}
 	dev.copy_list = create_command_list(dev.copy_batches[0].allocator, .COPY) or_return
 	dev.copy_textures = make([dynamic]Streamed_Texture, dev.allocator)
+	dev.staging = create_buffer_resource(
+		{size = STAGING_RING_SIZE, label = "staging ring"},
+		.UPLOAD,
+	) or_return
+	// An empty read range means the CPU never reads.
+	mapped: [^]byte
+	check(dev.staging->Map(0, &d3d.RANGE{}, (^rawptr)(&mapped)), "Map(staging ring)") or_return
+	dev.staging_bytes = mapped[:STAGING_RING_SIZE]
+	dev.staging_ring = {
+		capacity = STAGING_RING_SIZE,
+	}
 	return true
 }
 
@@ -84,6 +118,7 @@ shutdown_streaming :: proc() {
 		release(&batch.allocator)
 	}
 	delete(dev.copy_textures)
+	release(&dev.staging)
 	release(&dev.copy_fence)
 	release(&dev.copy_queue)
 }
@@ -98,17 +133,31 @@ stream_buffer :: proc(buffer: gpu.Buffer, offset: u32, data: []byte) -> gpu.Tran
 		log.errorf("gpu: buffer stream: %v", err)
 		return {}
 	}
-	staging, mapped, ok := create_copy_staging(len(data))
-	if !ok {
-		return {}
-	}
-	copy(mapped, data)
-
 	sync.guard(&dev.stream_mutex)
+	staging, ok := ring_staging(len(data))
+	if ok {
+		copy(staging.mapped, data)
+	} else {
+		// A buffer of the stream's own needs no lock until its copy is recorded, and its creation and its fill are slow.
+		sync.mutex_unlock(&dev.stream_mutex)
+		staging, ok = own_staging(len(data))
+		if ok {
+			copy(staging.mapped, data)
+		}
+		sync.mutex_lock(&dev.stream_mutex)
+		if !ok {
+			return {}
+		}
+	}
 	list := open_copy_list()
-	list->CopyBufferRegion(entry.resource, u64(offset), staging, 0, u64(len(data)))
-	defer_release(staging, .None, 0)
-	return gpu.Transfer(dev.copy_value + 1)
+	list->CopyBufferRegion(
+		entry.resource,
+		u64(offset),
+		staging.resource,
+		staging.offset,
+		u64(len(data)),
+	)
+	return end_staging(staging)
 }
 
 stream_texture :: proc(texture: gpu.Texture, data: []byte) -> gpu.Transfer {
@@ -131,14 +180,59 @@ stream_texture :: proc(texture: gpu.Texture, data: []byte) -> gpu.Transfer {
 	total: u64
 	dev.device->GetCopyableFootprints(&resource_desc, 0, subresources, 0, nil, nil, nil, &total)
 
-	staging, mapped, ok := create_copy_staging(int(total))
-	if !ok {
-		return {}
+	sync.guard(&dev.stream_mutex)
+	staging, ok := ring_staging(int(total))
+	if ok {
+		fill_texture_staging(staging.mapped, &resource_desc, subresources, data)
+	} else {
+		// A buffer of the stream's own needs no lock until its copies are recorded, and its creation and its fill are
+		// slow.
+		sync.mutex_unlock(&dev.stream_mutex)
+		staging, ok = own_staging(int(total))
+		if ok {
+			fill_texture_staging(staging.mapped, &resource_desc, subresources, data)
+		}
+		sync.mutex_lock(&dev.stream_mutex)
+		if !ok {
+			return {}
+		}
 	}
+	list := open_copy_list()
+	offset: u64
+	for subresource in 0 ..< subresources {
+		f, _, _, next := subresource_footprint(&resource_desc, subresource, offset)
+		dst := d3d.TEXTURE_COPY_LOCATION {
+			pResource = entry.resource,
+			Type      = .SUBRESOURCE_INDEX,
+		}
+		dst.SubresourceIndex = subresource
+		src := d3d.TEXTURE_COPY_LOCATION {
+			pResource = staging.resource,
+			Type      = .PLACED_FOOTPRINT,
+		}
+		// The footprints start at 0, and the staging at a multiple of the placement alignment.
+		src.PlacedFootprint = f
+		src.PlacedFootprint.Offset += staging.offset
+		list->CopyTextureRegion(&dst, 0, 0, 0, &src, nil)
+		offset = next
+	}
+	append(&dev.copy_textures, Streamed_Texture{texture, dev.copy_value + 1})
+	return end_staging(staging)
+}
+
+// fill_texture_staging copies a texture's data, its subresources in order and each tightly packed, into staging in the
+// layout of its footprints.
+@(private = "file")
+fill_texture_staging :: proc(
+	mapped: []byte,
+	desc: ^d3d.RESOURCE_DESC,
+	subresources: u32,
+	data: []byte,
+) {
 	source := 0
 	offset: u64
 	for subresource in 0 ..< subresources {
-		f, rows, row_size, next := subresource_footprint(&resource_desc, subresource, offset)
+		f, rows, row_size, next := subresource_footprint(desc, subresource, offset)
 		for row in 0 ..< int(rows) {
 			copy(
 				mapped[int(f.Offset) + row * int(f.Footprint.RowPitch):],
@@ -148,29 +242,6 @@ stream_texture :: proc(texture: gpu.Texture, data: []byte) -> gpu.Transfer {
 		}
 		offset = next
 	}
-
-	sync.guard(&dev.stream_mutex)
-	list := open_copy_list()
-	offset = 0
-	for subresource in 0 ..< subresources {
-		f, _, _, next := subresource_footprint(&resource_desc, subresource, offset)
-		dst := d3d.TEXTURE_COPY_LOCATION {
-			pResource = entry.resource,
-			Type      = .SUBRESOURCE_INDEX,
-		}
-		dst.SubresourceIndex = subresource
-		src := d3d.TEXTURE_COPY_LOCATION {
-			pResource = staging,
-			Type      = .PLACED_FOOTPRINT,
-		}
-		src.PlacedFootprint = f
-		list->CopyTextureRegion(&dst, 0, 0, 0, &src, nil)
-		offset = next
-	}
-	defer_release(staging, .None, 0)
-	value := dev.copy_value + 1
-	append(&dev.copy_textures, Streamed_Texture{texture, value})
-	return gpu.Transfer(value)
 }
 
 // subresource_footprint gives where a subresource goes in a staging buffer when it starts at offset, and where the next
@@ -214,6 +285,10 @@ flush_streams :: proc(uploads: u64) {
 	dev.copy_queue->ExecuteCommandLists(len(lists), &lists[0])
 	dev.copy_value += 1
 	check(dev.copy_queue->Signal(dev.copy_fence, dev.copy_value), "ICommandQueue.Signal(copy)")
+	// A batch waits for the one that last used its allocator, so at most UPLOAD_BATCHES ring frames stay in flight.
+	gpu.ring_retire(&dev.staging_ring, dev.copy_fence->GetCompletedValue())
+	ended := gpu.ring_end_frame(&dev.staging_ring, dev.copy_value)
+	assert(ended, "d3d12: more copy batches are in flight than the staging ring holds")
 	dev.copy_batches[dev.copy_batch].fence_value = dev.copy_value
 	dev.copy_batch = (dev.copy_batch + 1) % UPLOAD_BATCHES
 	dev.copy_open = false
@@ -269,7 +344,7 @@ open_copy_list :: proc() -> ^d3d.IGraphicsCommandList7 {
 	return dev.copy_list
 }
 
-@(private = "file")
+@(private)
 wait_copy :: proc(value: u64) {
 	if dev.copy_fence->GetCompletedValue() < value {
 		event := win.CreateEventW(nil, false, false, nil)
@@ -279,18 +354,48 @@ wait_copy :: proc(value: u64) {
 	}
 }
 
-// create_copy_staging creates a mapped upload buffer. The caller releases it with defer_release once its copies are in
-// the open batch, so the release waits for that batch.
+// ring_staging takes size bytes of the staging ring for the open batch. It returns false when the payload is over
+// STAGING_RING_PAYLOAD, or when the ring has no room after the complete batches give theirs back. The caller holds
+// stream_mutex, and fills the range and records its copies before it lets go, so the range belongs to the batch that
+// copies from it.
 @(private = "file")
-create_copy_staging :: proc(size: int) -> (resource: ^d3d.IResource, mapped: []byte, ok: bool) {
-	resource = create_buffer_resource(
+ring_staging :: proc(size: int) -> (staging: Staging, ok: bool) {
+	if size > STAGING_RING_PAYLOAD {
+		return
+	}
+	align :: d3d.TEXTURE_DATA_PLACEMENT_ALIGNMENT
+	offset: u64
+	offset, ok = gpu.ring_alloc(&dev.staging_ring, u64(size), align)
+	if !ok {
+		gpu.ring_retire(&dev.staging_ring, dev.copy_fence->GetCompletedValue())
+		offset = gpu.ring_alloc(&dev.staging_ring, u64(size), align) or_return
+	}
+	return {resource = dev.staging, offset = offset, mapped = dev.staging_bytes[offset:][:size]},
+		true
+}
+
+// own_staging creates a mapped upload buffer for one stream. end_staging releases it after its batch.
+@(private = "file")
+own_staging :: proc(size: int) -> (staging: Staging, ok: bool) {
+	profile.zone_text("Create staging", .Render)
+	resource := create_buffer_resource(
 		{size = u32(size), label = "streaming staging"},
 		.UPLOAD,
 	) or_return
 	ptr: [^]byte
 	if !check(resource->Map(0, &d3d.RANGE{}, (^rawptr)(&ptr)), "Map(streaming staging)") {
 		resource->Release()
-		return nil, nil, false
+		return {}, false
 	}
-	return resource, ptr[:size], true
+	return {resource = resource, mapped = ptr[:size], own = true}, true
+}
+
+// end_staging releases a stream's own buffer once the open batch is complete, and returns the stream's transfer. The
+// caller holds stream_mutex and has recorded the stream's copies.
+@(private = "file")
+end_staging :: proc(staging: Staging) -> gpu.Transfer {
+	if staging.own {
+		defer_release(staging.resource, .None, 0)
+	}
+	return gpu.Transfer(dev.copy_value + 1)
 }
