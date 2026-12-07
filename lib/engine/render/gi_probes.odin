@@ -111,7 +111,8 @@ Gi_Probes :: struct {
 }
 
 // Gi_Probe_State is one view's world probes between frames, in Gi_State: their textures and states, which are made for a
-// count of levels, each level's box, and which probes wait for an update.
+// count of levels, and, as the last frame that executed left them, each level's box, which probes wait for an update,
+// and the updates' count (see commit_gi_probes).
 Gi_Probe_State :: struct {
 	radiance:       gpu.Texture,
 	irradiance:     gpu.Texture,
@@ -198,6 +199,12 @@ Probe_Push :: struct {
 // Gi_Probe_Frame is one frame's world probes, in frame memory.
 @(private)
 Gi_Probe_Frame :: struct {
+	frame:          ^Frame,
+	// The boxes and the schedule as this frame places and takes them, and its update's count, which turns the rays and
+	// seeds their choices. commit_gi_probes keeps them.
+	levels:         [MAX_PROBE_LEVELS]Gi_Probe_Level,
+	schedule:       Probe_Schedule,
+	update:         u32,
 	grid:           Probe_Grid,
 	upload:         gpu.Upload,
 	jobs:           []u32,
@@ -539,7 +546,9 @@ probe_rotation :: proc(frame: u32) -> (rows: [3][4]f32) {
 // the probes that the boxes moved over, the trace, hit shading, the hits' light, their screen light and the update.
 // The screen light reads the prepass's depth and the lit scene of last frame, lit. It gives
 // the grid that the cascades read, or nil without the probes this frame: before their pipelines compile, or while the
-// frame has nothing to trace. Then the levels stay where they were, so no probe is left unreset.
+// frame has nothing to trace. Then the levels stay where they were, so no probe is left unreset. The boxes, the
+// schedule and the updates' count change only when the frame executes, so a frame that fails resets the same probes
+// again next frame.
 @(private)
 add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^Gi_Probe_Frame {
 	r := f.renderer
@@ -548,8 +557,7 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 		return nil
 	}
 	params := GI_PROBE_PARAMS[settings.level]
-	// The uploads and hit shading's turn come first: once the levels move, the reset must run, and the probes' hits must
-	// be shaded.
+	// The uploads and hit shading's turn come first, so a frame that cannot have them adds no pass.
 	jobs_upload, jobs_ok := platform.gpu_upload(int(params.budget) * 4, 16)
 	light_grid, light_grid_ok := light_grid_upload(f)
 	grid_upload, grid_ok := platform.gpu_upload(size_of(Probe_Grid), 16)
@@ -565,6 +573,8 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 	shared := &r.gi.probes
 	g := f.graph
 	pf := new(Gi_Probe_Frame, platform.frame_allocator)
+	pf.frame = f
+	pf.levels, pf.schedule, pf.update = p.levels, p.schedule, p.frame + 1
 	pf.radiance = import_texture(g, p.radiance, .Storage)
 	pf.irradiance = import_texture(g, p.irradiance, .Storage)
 	pf.irradiance_hit = import_texture(g, p.irradiance_hit, .Storage)
@@ -577,10 +587,10 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 	grid := &pf.grid
 	for l in 0 ..< int(params.levels) {
 		spacing := params.spacing + u32(l)
-		level := &p.levels[l]
+		level := &pf.levels[l]
 		delta := place_probe_level(level, f.view.position, spacing)
 		phase := probe_phase(level.min_cell)
-		mark_moved_probes(&p.schedule, l, phase, delta)
+		mark_moved_probes(&pf.schedule, l, phase, delta)
 		meters := f32(u32(1) << spacing)
 		min := probe_level_min(level.min_cell, f.view.position, spacing)
 		grid.levels[l] = {
@@ -594,12 +604,11 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 			},
 		}
 	}
-	pf.jobs = probe_jobs(&p.schedule, params.levels, int(params.budget), platform.frame_allocator)
+	pf.jobs = probe_jobs(&pf.schedule, params.levels, int(params.budget), platform.frame_allocator)
 	copy(jobs_upload.data, ([^]byte)(raw_data(pf.jobs))[:len(pf.jobs) * 4])
-	p.frame += 1
 	grid^ = {
 		levels             = grid.levels,
-		rotation           = probe_rotation(p.frame),
+		rotation           = probe_rotation(pf.update),
 		level_count        = params.levels,
 		radiance           = gpu.read_index(p.radiance),
 		irradiance         = gpu.read_index(p.irradiance),
@@ -628,7 +637,7 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 		states         = pf.states,
 		light_grid     = light_grid,
 		candidates     = params.candidates,
-		seed           = p.frame,
+		seed           = pf.update,
 		emitters       = f.emitters,
 		lit            = lit,
 		cache          = begin_gi_cache(f, settings.level),
@@ -700,7 +709,17 @@ add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^
 	write(g, pass, pf.states)
 	// The cache's cells are lit with the probes' newest hit irradiance, before the other clients read them.
 	add_cache_refresh(f, &pf.hit_light)
+	on_executed(g, commit_gi_probes, pf)
 	return pf
+}
+
+// commit_gi_probes keeps what the frame's probe passes did: the boxes moved and the probes that they moved over were
+// reset, the probes of the frame's jobs were updated, and the updates' count moved on.
+@(private = "file")
+commit_gi_probes :: proc(data: rawptr) {
+	pf := (^Gi_Probe_Frame)(data)
+	p := &pf.frame.state.gi.probes
+	p.levels, p.schedule, p.frame = pf.levels, pf.schedule, pf.update
 }
 
 // add_hit_light_passes lights a batch of hits after its hit shading, into a float4 for each ray in rays: the hits'

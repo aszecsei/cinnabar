@@ -131,7 +131,8 @@ add_restir_guide :: proc(rf: ^Gi_Restir_Frame, upload: gpu.Upload, run: Pass_Pro
 	g := f.graph
 	gf.guide = import_buffer(g, s.guide)
 	gf.accum = import_buffer(g, s.accum)
-	probes := &f.state.gi.probes
+	// This frame's boxes, which the state takes only once the frame executes.
+	probes := f.gi.probes
 	grid := &gf.grid
 	for l in 0 ..< int(levels) {
 		cell := probes.levels[l].min_cell

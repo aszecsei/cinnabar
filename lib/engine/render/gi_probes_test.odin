@@ -2,6 +2,7 @@ package render
 
 import "base:runtime"
 import "core:mem/virtual"
+import "core:slice"
 import "core:sync"
 import "core:testing"
 
@@ -22,6 +23,62 @@ pending_count :: proc(schedule: ^Probe_Schedule, level: int) -> (count: int) {
 	for word in schedule.pending[level] {
 		count += card(transmute(bit_set[0 ..< 64;u64])word)
 	}
+	return
+}
+
+// probe_test_frame begins a frame of the renderer's view at a camera, with what the probes' passes read: the exposure,
+// the prepass's depth, last frame's lit scene and the ray scene. Its graph is in frame memory.
+@(private = "file")
+probe_test_frame :: proc(
+	t: ^testing.T,
+	r: ^Renderer,
+	cache: ^Texture_Cache,
+	camera: ecs.World_Position,
+	exposure, instances: gpu.Buffer,
+	lit_texture: gpu.Texture,
+	lit_valid: bool,
+) -> (
+	f: ^Frame,
+	lit: History,
+) {
+	platform := r.platform
+	g := new(Graph, platform.frame_allocator)
+	g^ = begin(platform, cache)
+	f = new(Frame, platform.frame_allocator)
+	f^ = {
+		renderer = r,
+		state = &r.view,
+		graph = g,
+		size = {64, 32},
+		view = {position = camera},
+	}
+	f.lights = new(Light_Frame, platform.frame_allocator)
+	// The exposure, which the update reads to clamp the rays' light.
+	f.exposure = import_buffer(g, exposure)
+	// The prepass's depth, which the hits' light reads.
+	f.depth = create_texture(g, {size = f.size, format = DEPTH_FORMAT, label = "depth"})
+	prepass := add_render_pass(g, "prepass", proc(_: ^Pass_Context) {}, nil)
+	depth(g, prepass, f.depth, .Clear)
+	// Last frame's lit scene, as the history cache keeps it.
+	lit = {
+		previous = import_texture(g, lit_texture, .Storage),
+		valid    = lit_valid,
+	}
+	sf := new(Scene_Frame, platform.frame_allocator)
+	f.scene_frame = sf
+	sf.view_constants = make([]gpu.Upload, 1, platform.frame_allocator)
+	sf.view_constants[0], _ = platform.gpu_upload(
+		size_of(Frame_Constants),
+		gpu.PASS_CONSTANTS_ALIGN,
+	)
+	sf.instances = import_buffer(g, instances)
+	sf.hit_instances, _ = platform.gpu_upload(size_of(Hit_Instance), 16)
+	sf.hit_submeshes, _ = platform.gpu_upload(size_of(Hit_Submesh), 16)
+	sf.hit_instance_count = 1
+	// The fallback's bin, 0, in frame memory, as a slice literal's array would end with this call.
+	sf.hit_bins = make([]u32, 1, platform.frame_allocator)
+	testing.expect(t, request_ray_scene(f))
+	f.ray_scene.accel = import_accel(g, r.ray_scene.accel)
 	return
 }
 
@@ -223,41 +280,17 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 	for frame in 0 ..< 4 {
 		settings.level = frame < 3 ? .Ultra : .High
 		cache: Texture_Cache
-		g := begin(&platform, &cache)
-		f := new(Frame, platform.frame_allocator)
-		f^ = {
-			renderer = r,
-			state = &r.view,
-			graph = &g,
-			size = {64, 32},
-			view = {position = camera},
-		}
-		f.lights = new(Light_Frame, platform.frame_allocator)
-		// The exposure, which the update reads to clamp the rays' light.
-		f.exposure = import_buffer(&g, exposure)
-		// The prepass's depth, which the hits' light reads.
-		f.depth = create_texture(&g, {size = f.size, format = DEPTH_FORMAT, label = "depth"})
-		prepass := add_render_pass(&g, "prepass", proc(_: ^Pass_Context) {}, nil)
-		depth(&g, prepass, f.depth, .Clear)
-		// Last frame's lit scene, as the history cache keeps it.
-		lit := History {
-			previous = import_texture(&g, lit_texture, .Storage),
-			valid    = frame > 0,
-		}
-		sf := new(Scene_Frame, platform.frame_allocator)
-		f.scene_frame = sf
-		sf.view_constants = make([]gpu.Upload, 1, platform.frame_allocator)
-		sf.view_constants[0], _ = platform.gpu_upload(
-			size_of(Frame_Constants),
-			gpu.PASS_CONSTANTS_ALIGN,
+		f, lit := probe_test_frame(
+			t,
+			r,
+			&cache,
+			camera,
+			exposure,
+			instances,
+			lit_texture,
+			frame > 0,
 		)
-		sf.instances = import_buffer(&g, instances)
-		sf.hit_instances, _ = platform.gpu_upload(size_of(Hit_Instance), 16)
-		sf.hit_submeshes, _ = platform.gpu_upload(size_of(Hit_Submesh), 16)
-		sf.hit_instance_count = 1
-		sf.hit_bins = {0}
-		testing.expect(t, request_ray_scene(f))
-		f.ray_scene.accel = import_accel(&g, r.ray_scene.accel)
+		g := f.graph
 		pf := add_gi_probe_passes(f, settings, lit)
 		testing.expectf(t, pf != nil, "frame %d: no probes", frame)
 		if pf == nil {
@@ -265,9 +298,10 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 		}
 		params := GI_PROBE_PARAMS[settings.level]
 		testing.expect_value(t, len(pf.jobs), int(params.budget))
-		// The level's candidates reach the hits' light, and the probes' update count seeds their choices.
+		// The level's candidates reach the hits' light, and the probes' next update count seeds their choices. The
+		// state counts the update only once the frame executes.
 		testing.expect_value(t, pf.hit_light.candidates, params.candidates)
-		testing.expect_value(t, pf.hit_light.seed, r.view.gi.probes.frame)
+		testing.expect_value(t, pf.hit_light.seed, r.view.gi.probes.frame + 1)
 		// The radiance cache runs beside them; its slots are emptied in the first frame only, once it executed. A level
 		// without it keeps no slots.
 		radiance_cache := pf.hit_light.cache
@@ -306,16 +340,59 @@ the_probes_update_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T
 		ambient := g.passes[len(g.passes) - 1]
 		testing.expect(t, ambient.name == "fume ambient" && ambient.queue == .Compute)
 		// A pass on the graphics queue reads them, as the cascades do.
-		p := add_compute_pass(&g, "cascades", proc(_: ^Pass_Context) {}, nil)
-		read(&g, p, pf.radiance)
-		read(&g, p, pf.irradiance)
-		read(&g, p, pf.states)
-		read(&g, p, f.fumes.ambient)
-		keep_pass(&g, p)
-		testing.expectf(t, execute(&g), "frame %d did not execute", frame)
+		p := add_compute_pass(g, "cascades", proc(_: ^Pass_Context) {}, nil)
+		read(g, p, pf.radiance)
+		read(g, p, pf.irradiance)
+		read(g, p, pf.states)
+		read(g, p, f.fumes.ambient)
+		keep_pass(g, p)
+		testing.expectf(t, execute(g), "frame %d did not execute", frame)
+		testing.expect_value(t, r.view.gi.probes.frame, pf.hit_light.seed)
 		cache_destroy(&cache, &platform)
 		free_all(platform.frame_allocator)
 		camera = meters(10.5 + 4 * f64(frame + 1), 2, -3)
+	}
+
+	// A frame that fails leaves the boxes, the schedule and the update count as they were. The last frame placed the
+	// boxes at 22.5 m, so at 26.5 m the first level's box moves by 4 probes. The frame after the failed one moves it
+	// again, resets the same probes, and updates the same probes with the same rays.
+	{
+		cache: Texture_Cache
+		defer cache_destroy(&cache, &platform)
+		state := &r.view.gi.probes
+		levels, schedule, count := state.levels, state.schedule, state.frame
+		platform.gpu_submit = fail_submit
+		f, lit := probe_test_frame(t, r, &cache, camera, exposure, instances, lit_texture, true)
+		pf := add_gi_probe_passes(f, settings, lit)
+		testing.expect(t, pf != nil, "the frame that fails has no probes")
+		if pf == nil {
+			return
+		}
+		testing.expect_value(t, pf.grid.levels[0].delta, [4]i32{4, 0, 0, 0})
+		failed_levels, failed_rotation := pf.grid.levels, pf.grid.rotation
+		failed_jobs := slice.clone(pf.jobs, context.temp_allocator)
+		testing.expect(t, !execute(f.graph), "the frame executed with a submit that fails")
+		platform.gpu_submit = null.submit
+		testing.expect_value(t, state.levels, levels)
+		testing.expect(t, state.schedule == schedule, "the failed frame changed the schedule")
+		testing.expect_value(t, state.frame, count)
+		free_all(platform.frame_allocator)
+
+		f, lit = probe_test_frame(t, r, &cache, camera, exposure, instances, lit_texture, true)
+		pf = add_gi_probe_passes(f, settings, lit)
+		testing.expect(t, pf != nil, "the frame after the failed one has no probes")
+		if pf == nil {
+			return
+		}
+		testing.expect_value(t, pf.grid.levels, failed_levels)
+		testing.expect_value(t, pf.grid.rotation, failed_rotation)
+		testing.expect(
+			t,
+			slice.equal(pf.jobs, failed_jobs),
+			"the frame after the failed one updates other probes",
+		)
+		testing.expect(t, execute(f.graph), "the frame after the failed one did not execute")
+		free_all(platform.frame_allocator)
 	}
 
 	// Without their pipelines, the probes wait, and their levels stay where they were.
