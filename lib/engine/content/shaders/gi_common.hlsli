@@ -212,6 +212,13 @@ bool surface_at(int2 pixel, out float3 position, out float z) {
 	return depth > 0 && !view_model;
 }
 
+// previous_view_z is the view depth that a point relative to the camera had last frame, by this frame's near and far
+// planes. A history whose depth is not this one is of another surface. In an orthographic view clip w is always 1, so
+// the depth comes from clip_view_z.
+float previous_view_z(float3 p) {
+	return clip_view_z(constants.projection, mul(constants.previous, float4(p, 1)));
+}
+
 // probe_pixel is the pixel that a cascade's probe sits on: its tile's center, inside the screen.
 int2 probe_pixel(uint k, uint2 probe) {
 	uint spacing = cascade_spacing(k);

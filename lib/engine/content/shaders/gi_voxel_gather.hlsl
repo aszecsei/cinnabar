@@ -126,7 +126,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	if (constants.valid != 0) {
 		float2 uv = (float2(pixel) + 0.5) / float2(constants.size);
 		float2 previous_uv = uv - cn_texture(constants.velocity).Load(int3(pixel, 0)).rg;
-		float expected = mul(constants.previous, float4(position, 1)).w;
+		float expected = previous_view_z(position);
 		if (all(previous_uv == saturate(previous_uv))) {
 			int2 previous_pixel = min(int2(previous_uv * float2(constants.size)), int2(constants.size) - 1);
 			float4 history_diffuse = cn_texture(constants.history_diffuse).Load(int3(previous_pixel, 0));
