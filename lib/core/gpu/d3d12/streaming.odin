@@ -133,22 +133,16 @@ stream_buffer :: proc(buffer: gpu.Buffer, offset: u32, data: []byte) -> gpu.Tran
 		log.errorf("gpu: buffer stream: %v", err)
 		return {}
 	}
-	sync.guard(&dev.stream_mutex)
-	staging, ok := ring_staging(len(data))
-	if ok {
-		copy(staging.mapped, data)
-	} else {
-		// A buffer of the stream's own needs no lock until its copy is recorded, and its creation and its fill are slow.
-		sync.mutex_unlock(&dev.stream_mutex)
-		staging, ok = own_staging(len(data))
-		if ok {
-			copy(staging.mapped, data)
-		}
-		sync.mutex_lock(&dev.stream_mutex)
-		if !ok {
-			return {}
-		}
+	staging, ok := take_staging(len(data))
+	if !ok {
+		return {}
 	}
+	copy(staging.mapped, data)
+	// A range of the ring comes with the lock, and a buffer of the stream's own without it.
+	if staging.own {
+		sync.mutex_lock(&dev.stream_mutex)
+	}
+	defer sync.mutex_unlock(&dev.stream_mutex)
 	list := open_copy_list()
 	list->CopyBufferRegion(
 		entry.resource,
@@ -180,23 +174,16 @@ stream_texture :: proc(texture: gpu.Texture, data: []byte) -> gpu.Transfer {
 	total: u64
 	dev.device->GetCopyableFootprints(&resource_desc, 0, subresources, 0, nil, nil, nil, &total)
 
-	sync.guard(&dev.stream_mutex)
-	staging, ok := ring_staging(int(total))
-	if ok {
-		fill_texture_staging(staging.mapped, &resource_desc, subresources, data)
-	} else {
-		// A buffer of the stream's own needs no lock until its copies are recorded, and its creation and its fill are
-		// slow.
-		sync.mutex_unlock(&dev.stream_mutex)
-		staging, ok = own_staging(int(total))
-		if ok {
-			fill_texture_staging(staging.mapped, &resource_desc, subresources, data)
-		}
-		sync.mutex_lock(&dev.stream_mutex)
-		if !ok {
-			return {}
-		}
+	staging, ok := take_staging(int(total))
+	if !ok {
+		return {}
 	}
+	fill_texture_staging(staging.mapped, &resource_desc, subresources, data)
+	// A range of the ring comes with the lock, and a buffer of the stream's own without it.
+	if staging.own {
+		sync.mutex_lock(&dev.stream_mutex)
+	}
+	defer sync.mutex_unlock(&dev.stream_mutex)
 	list := open_copy_list()
 	offset: u64
 	for subresource in 0 ..< subresources {
@@ -354,21 +341,42 @@ wait_copy :: proc(value: u64) {
 	}
 }
 
-// ring_staging takes size bytes of the staging ring for the open batch. It returns false when the payload is over
-// STAGING_RING_PAYLOAD, or when the ring has no room after the complete batches give theirs back. The caller holds
-// stream_mutex, and fills the range and records its copies before it lets go, so the range belongs to the batch that
-// copies from it.
+// take_staging returns where size bytes of a stream wait for their copy. A range of the staging ring comes with
+// stream_mutex held: the stream fills it and records its copies before it lets go, so the range belongs to the batch that
+// copies from it. A buffer of the stream's own comes without the lock, because its creation and its fill are slow and
+// need none.
+@(private = "file")
+take_staging :: proc(size: int) -> (staging: Staging, ok: bool) {
+	if size <= STAGING_RING_PAYLOAD {
+		sync.mutex_lock(&dev.stream_mutex)
+		if staging, ok = ring_staging(size); ok {
+			return
+		}
+		sync.mutex_unlock(&dev.stream_mutex)
+	}
+	return own_staging(size)
+}
+
+// ring_staging takes size bytes of the staging ring for the open batch, or the batch that the stream opens. It returns
+// false when the ring has no room after the complete batches give theirs back. The caller holds stream_mutex.
 @(private = "file")
 ring_staging :: proc(size: int) -> (staging: Staging, ok: bool) {
-	if size > STAGING_RING_PAYLOAD {
-		return
-	}
 	align :: d3d.TEXTURE_DATA_PLACEMENT_ALIGNMENT
 	offset: u64
 	offset, ok = gpu.ring_alloc(&dev.staging_ring, u64(size), align)
 	if !ok {
 		gpu.ring_retire(&dev.staging_ring, dev.copy_fence->GetCompletedValue())
-		offset = gpu.ring_alloc(&dev.staging_ring, u64(size), align) or_return
+		offset, ok = gpu.ring_alloc(&dev.staging_ring, u64(size), align)
+	}
+	if !ok && !dev.copy_open {
+		// Opening a batch waits for the batch that last used its allocator, the oldest in flight, so a stream that opens
+		// one loses nothing when it waits for that batch first and takes back its ranges.
+		wait_copy(dev.copy_batches[dev.copy_batch].fence_value)
+		gpu.ring_retire(&dev.staging_ring, dev.copy_fence->GetCompletedValue())
+		offset, ok = gpu.ring_alloc(&dev.staging_ring, u64(size), align)
+	}
+	if !ok {
+		return
 	}
 	return {resource = dev.staging, offset = offset, mapped = dev.staging_bytes[offset:][:size]},
 		true
