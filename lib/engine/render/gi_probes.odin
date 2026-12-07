@@ -112,7 +112,7 @@ Gi_Probes :: struct {
 
 // Gi_Probe_State is one view's world probes between frames, in Gi_State: their textures and states, which are made for a
 // count of levels, and, as the last frame that executed left them, each level's box, which probes wait for an update,
-// and the updates' count (see commit_gi_probes).
+// and the updates' count (see commit_gi_probes). New storage clears the boxes and the schedule as it is made.
 Gi_Probe_State :: struct {
 	radiance:       gpu.Texture,
 	irradiance:     gpu.Texture,
@@ -548,7 +548,8 @@ probe_rotation :: proc(frame: u32) -> (rows: [3][4]f32) {
 // the grid that the cascades read, or nil without the probes this frame: before their pipelines compile, or while the
 // frame has nothing to trace. Then the levels stay where they were, so no probe is left unreset. The boxes, the
 // schedule and the updates' count change only when the frame executes, so a frame that fails resets the same probes
-// again next frame.
+// again next frame. New storage clears the boxes and the schedule as it is made, so every probe resets until a frame
+// executes.
 @(private)
 add_gi_probe_passes :: proc(f: ^Frame, settings: Gi_Settings, lit: History) -> ^Gi_Probe_Frame {
 	r := f.renderer
