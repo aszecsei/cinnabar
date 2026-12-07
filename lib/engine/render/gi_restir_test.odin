@@ -189,6 +189,7 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		// Whether a vendor's denoiser took the filter's place, and whether its history started again.
 		denoised: bool,
 		reset:    bool,
+		guide:    Restir_Guide,
 	}
 	run_frame :: proc(
 		t: ^testing.T,
@@ -256,6 +257,7 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		run.room = hit_shading_ready(f)
 		if f.gi.restir != nil {
 			run.ran, run.valid = true, f.gi.restir.grid.history_valid != 0
+			run.guide = f.gi.restir.guide.grid
 			if d := f.gi.restir.denoise; d != nil {
 				run.denoised, run.reset = true, d.reset
 			}
@@ -303,6 +305,12 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		testing.expect(t, run.room)
 		// The reservoirs are last frame's from the second frame on.
 		testing.expect_value(t, run.valid, frame > 0)
+		// The guide's keys are the world probes' boxes of this frame: with the camera at the origin, each level's first
+		// probe is half a box below it.
+		testing.expect_value(t, run.guide.level_count, GI_RESTIR_PARAMS[.Low].guide_levels)
+		for l in 0 ..< int(run.guide.level_count) {
+			testing.expect_value(t, run.guide.keys[l], [4]i32{-16, -8, -16, 0})
+		}
 		free_all(platform.frame_allocator)
 	}
 	testing.expect_value(t, r.view.gi.restir.frame, 3)
