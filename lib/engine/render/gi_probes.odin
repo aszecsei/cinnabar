@@ -190,6 +190,7 @@ Probe_Push :: struct {
 	emitter_count:     u32,
 	transmit:          u32,
 	transmit_valid:    u32,
+	normals:           u32,
 }
 
 #assert(size_of(Probe_Push) <= 128)
@@ -724,11 +725,11 @@ commit_gi_probes :: proc(data: rawptr) {
 }
 
 // add_hit_light_passes lights a batch of hits after its hit shading, into a float4 for each ray in rays: the hits'
-// light (gi_probe_light.hlsl), then, with a lit scene of last frame, the light there of the hits that the screen shows
-// and whose specular albedo is less than their diffuse albedo (gi_probe_screen.hlsl), in a pass of its own. The world
-// probes' rays, the split cascades' and the traced reflections' take their light so, and the radiance cache's cells. It
-// takes the batch that add_hit_shading shaded this frame, or the cache's refresh built, so it never reads old surfaces.
-// Both passes skip a hit that the cache resolved, which has its light already.
+// light (gi_probe_light.hlsl), then, with a lit scene of last frame, the light there of the hits that the screen shows,
+// on the side that the camera sees, and whose specular albedo is less than their diffuse albedo (gi_probe_screen.hlsl),
+// in a pass of its own. The world probes' rays, the split cascades' and the traced reflections' take their light so,
+// and the radiance cache's cells. It takes the batch that add_hit_shading shaded this frame, or the cache's refresh
+// built, so it never reads old surfaces. Both passes skip a hit that the cache resolved, which has its light already.
 @(private)
 add_hit_light_passes :: proc(
 	f: ^Frame,
@@ -795,6 +796,7 @@ add_hit_light_passes :: proc(
 		read(g, pass, hits)
 		read(g, pass, surfaces)
 		read(g, pass, f.depth)
+		read(g, pass, f.normals)
 		read(g, pass, inputs.lit.previous)
 		if shaded.transmit != 0 {
 			read(g, pass, shaded.transmit)
@@ -917,6 +919,7 @@ run_probe_pass :: proc(ctx: ^Pass_Context) {
 	}
 	if step.pass == .Screen {
 		push.depth = gpu.read_index(gpu_texture(g, f.depth))
+		push.normals = gpu.read_index(gpu_texture(g, f.normals))
 		if inputs.lit.valid {
 			push.lit = gpu.read_index(gpu_texture(g, inputs.lit.previous))
 		}

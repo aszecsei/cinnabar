@@ -137,7 +137,7 @@ void lookup(Cache_Grid grid, uint ray) {
 	// A hit that the screen shows takes the screen's light in the client's screen pass, unless its ray crossed glass.
 	float3 through = push.transmit_valid != 0 ? load_transmittance(push.transmit, ray) : 1;
 	float2 uv;
-	if (push.lit_valid != 0 && all(through >= 1) && screen_place(p, push.depth, uv)) {
+	if (push.lit_valid != 0 && all(through >= 1) && screen_place(p, facing, push.depth, push.normals, uv)) {
 		return;
 	}
 	uint bin = cache_normal_bin(facing);

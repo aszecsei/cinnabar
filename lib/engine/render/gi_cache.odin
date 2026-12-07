@@ -144,6 +144,7 @@ Cache_Push :: struct {
 	depth:          u32,
 	lit_valid:      u32,
 	translucency:   Translucency,
+	normals:        u32,
 }
 
 #assert(size_of(Cache_Push) <= 128)
@@ -610,6 +611,7 @@ add_cache_lookup :: proc(
 	}
 	if step.lit_valid {
 		read(g, p, f.depth)
+		read(g, p, f.normals)
 	}
 	read(g, p, f.scene_frame.instances)
 	declare_skinned_reads(f, p)
@@ -766,6 +768,7 @@ run_cache_pass :: proc(ctx: ^Pass_Context) {
 		}
 		if step.lit_valid {
 			push.depth = gpu.read_index(gpu_texture(g, f.depth))
+			push.normals = gpu.read_index(gpu_texture(g, f.normals))
 			push.lit_valid = 1
 		}
 	case .Capture:

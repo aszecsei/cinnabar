@@ -1,7 +1,7 @@
 // The world probes' screen light (see docs/rendering/global-illumination.md#world-probes): a thread for each ray, after
-// the hits' light. A hit of a front face that the screen shows, and whose light is mostly diffuse, takes its light from
-// last frame's lit scene instead (see gi_hit_screen.hlsli), so the probes see what the screen sees, unless the ray
-// crossed glass on its way. The lit scene holds the light that a surface sends toward the camera, which for a glossy or
+// the hits' light. A hit of a front face that the screen shows, on the side that the camera sees, and whose light is
+// mostly diffuse, takes its light from last frame's lit scene instead (see gi_hit_screen.hlsli), so the probes see what
+// the screen sees, unless the ray crossed glass on its way. The lit scene holds the light that a surface sends toward the camera, which for a glossy or
 // metallic surface is not what it sends back along the ray, so a hit whose specular albedo is more than its diffuse
 // albedo keeps its own light. A hit that the radiance cache resolved is not one that the screen shows (see
 // gi_cache.hlsl), and has no surface of its own.
@@ -31,7 +31,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		return;
 	}
 	float3 seen;
-	if ((hit_flags(s) & HIT_SURFACE_BACK) == 0 && screen_light(s.position - frame.camera_offset.xyz, push.depth, push.lit, frame_probe_grid().sampler_index, seen)) {
+	if ((hit_flags(s) & HIT_SURFACE_BACK) == 0 && screen_light(s.position - frame.camera_offset.xyz, hit_unpack_unit(s.geometric), push.depth, push.normals, push.lit, frame_probe_grid().sampler_index, seen)) {
 		cn_rw_buffer(push.rays).Store<float4>(ray * 16, float4(seen, hit.t));
 	}
 }

@@ -8,9 +8,10 @@
 
 // Matches Probe_Push in lib/engine/render/gi_probes.odin. light_grid is the frame's light grid, whose punctual lights the
 // hits pick from after the directional ones, candidates the lights that each hit weighs, and seed that of its choices.
-// depth is this frame's, and lit the global illumination's lit scene of last frame, when lit_valid. exposure is the
-// frame's, which the update reads. translucency is what the rays and the hits' shadow rays pass through glass by, with
-// the GI's emitters' table and pool, which the update takes their light out of the hits' irradiance with.
+// depth and normals are this frame's prepass's, and lit the global illumination's lit scene of last frame, when
+// lit_valid. exposure is the frame's, which the update reads. translucency is what the rays and the hits' shadow rays
+// pass through glass by, with the GI's emitters' table and pool, which the update takes their light out of the hits'
+// irradiance with.
 // emitter_samples are the GI's emitters' triangles, emitter_count of them, or 0 without them, which the hits sample.
 // transmit holds each ray's transmittance, the glass that it crossed, when transmit_valid is 1.
 struct Probe_Push {
@@ -37,6 +38,7 @@ struct Probe_Push {
 	uint emitter_count;
 	uint transmit;
 	uint transmit_valid;
+	uint normals;
 };
 #define MATERIAL_PUSH Probe_Push
 // No shading model: the hits need only the light loop's lookups.
