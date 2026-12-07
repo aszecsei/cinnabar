@@ -26,17 +26,24 @@ Fence_Ring :: struct {
 	count:    int,
 }
 
-// ring_alloc returns the offset of size bytes aligned to align, a power of two, or false when the ring has no room.
+// ring_alloc returns the offset of size bytes aligned to align, a power of two, or false when size is 0 or the ring has
+// no room.
 ring_alloc :: proc(r: ^Fence_Ring, size, align: u64) -> (offset: u64, ok: bool) {
 	assert(align > 0 && align & (align - 1) == 0, "gpu: a ring's alignment is a power of two")
+	if size == 0 || size > r.capacity {
+		return 0, false
+	}
+	// The comparisons subtract instead of adding, so a large size cannot overflow them.
 	pos := (r.head + align - 1) &~ (align - 1)
-	need := pos - r.head + size
-	if pos + size > r.capacity {
+	need: u64
+	if pos <= r.capacity - size {
+		need = pos - r.head + size
+	} else {
 		// The tail is too short. Start again at 0, and count the skipped tail as this frame's.
 		pos = 0
 		need = r.capacity - r.head + size
 	}
-	if r.used + need > r.capacity {
+	if need > r.capacity - r.used {
 		return 0, false
 	}
 	r.used += need
