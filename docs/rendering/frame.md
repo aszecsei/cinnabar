@@ -161,6 +161,7 @@ A split screen draws several views into one target, each into its own rect of it
 | Fog | The froxels use the clusters' even slices, and a ray through a tile is as long as its depth. |
 | Transparency | The moments' depth is even from the near to the far plane. The sorted items sort by their depth along the view, not by their distance. |
 | Ambient occlusion, screen cascades, compute sprites, particles | They rebuild positions and pixel sizes through `view_projection.hlsli`. |
+| Global illumination's histories | The screen cascades', the voxel cones' and ReSTIR GI's histories count while their stored view depth is near the depth that the pixel's point had last frame. `previous_view_z` in `gi_common.hlsli` gives that depth through `clip_view_z`, since a clip `w` of 1 is not a depth. |
 | Depth debug view | It shows the depth as it is: white at the near plane, black at the far plane. |
 
 - **What an orthographic view does not draw.** These take a perspective projection, so `limit_quality` and `apply_view_limits` change them for an orthographic view, and nothing else tests the projection to turn a feature off:

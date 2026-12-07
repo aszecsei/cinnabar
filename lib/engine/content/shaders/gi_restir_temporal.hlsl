@@ -86,7 +86,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 			int2 previous_pixel = min(int2(previous_uv * float2(constants.size)), int2(constants.size) - 1);
 			int2 previous_texel = min(previous_pixel / int2(g.tile), int2(g.reservoirs) - 1);
 			Restir_Reservoir previous = restir_load(push.sample_in, push.light_in, push.normal_in, previous_texel);
-			float expected = mul(constants.previous, float4(p, 1)).w;
+			float expected = previous_view_z(p);
 			previous.age += 1;
 			if (previous.M > 0 && previous.age < g.max_age && abs(previous.depth - expected) <= g.depth_tolerance * expected) {
 				if (!previous.infinite) {
