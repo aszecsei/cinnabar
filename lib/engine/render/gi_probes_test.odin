@@ -27,7 +27,7 @@ pending_count :: proc(schedule: ^Probe_Schedule, level: int) -> (count: int) {
 }
 
 // probe_test_frame begins a frame of the renderer's view at a camera, with what the probes' passes read: the exposure,
-// the prepass's depth, last frame's lit scene and the ray scene. Its graph is in frame memory.
+// the prepass's depth and normals, last frame's lit scene and the ray scene. Its graph is in frame memory.
 @(private = "file")
 probe_test_frame :: proc(
 	t: ^testing.T,
@@ -55,10 +55,12 @@ probe_test_frame :: proc(
 	f.lights = new(Light_Frame, platform.frame_allocator)
 	// The exposure, which the update reads to clamp the rays' light.
 	f.exposure = import_buffer(g, exposure)
-	// The prepass's depth, which the hits' light reads.
+	// The prepass's depth and normals, which the hits' screen light reads.
 	f.depth = create_texture(g, {size = f.size, format = DEPTH_FORMAT, label = "depth"})
+	f.normals = create_texture(g, {size = f.size, format = NORMAL_FORMAT, label = "normals"})
 	prepass := add_render_pass(g, "prepass", proc(_: ^Pass_Context) {}, nil)
 	depth(g, prepass, f.depth, .Clear)
+	color(g, prepass, f.normals, .Clear)
 	// Last frame's lit scene, as the history cache keeps it.
 	lit = {
 		previous = import_texture(g, lit_texture, .Storage),

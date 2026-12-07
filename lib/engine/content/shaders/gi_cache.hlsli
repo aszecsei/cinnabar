@@ -11,8 +11,9 @@
 
 // Matches Cache_Push in lib/engine/render/gi_cache.odin: the phase, the grid in a buffer at an offset, and for the lookup
 // and the capture, a client's rays: their hits, surfaces, light and cache words, the glass that each crossed when
-// transmit_valid is 1, and this frame's depth, when the client's screen pass runs, which lit_valid says. translucency is
-// the frame's hit table and the GI's emitters' table, which say a hit's submesh and whether it is listed.
+// transmit_valid is 1, and this frame's depth and normals, when the client's screen pass runs, which lit_valid says.
+// translucency is the frame's hit table and the GI's emitters' table, which say a hit's submesh and whether it is
+// listed.
 struct Cache_Push {
 	uint phase;
 	uint grid;
@@ -28,6 +29,7 @@ struct Cache_Push {
 	uint lit_valid;
 	// A nested struct starts on 16 bytes in a constant buffer: this one is at 48.
 	Translucency translucency;
+	uint normals;
 };
 
 // Match GI_CACHE_LEVELS, GI_CACHE_KEY_BITS, GI_CACHE_REACH, GI_CACHE_SLOT_SIZE, GI_CACHE_MEAN, GI_CACHE_BUCKETS,
