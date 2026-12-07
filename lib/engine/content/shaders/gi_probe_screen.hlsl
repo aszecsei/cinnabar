@@ -20,7 +20,8 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	if (hit_missed(hit) || hit_resolved(hit)) {
 		return;
 	}
-	// The lit scene behind glass holds the glass's blend already, so a ray that crossed glass keeps its hit's light.
+	// The light pass multiplied a ray's light by the glass that it crossed, which the screen's light, stored in its place,
+	// would drop, so a ray that crossed glass keeps its hit's light.
 	if (push.transmit_valid != 0 && any(load_transmittance(push.transmit, ray) < 1)) {
 		return;
 	}
