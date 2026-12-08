@@ -795,8 +795,8 @@ add_gi_emitter_passes :: proc(f: ^Frame) -> ^Gi_Emitter_Frame {
 		}
 	}
 	sf := f.scene_frame
-	instances := ([^]Hit_Instance)(raw_data(sf.hit_instances.data))[:sf.hit_instance_count]
-	submeshes := ([^]Hit_Submesh)(raw_data(sf.hit_submeshes.data))[:len(sf.hit_keys)]
+	instances := sf.hit_instance_records
+	submeshes := sf.hit_submesh_records[:len(sf.hit_keys)]
 	allocator := platform.frame_allocator
 	plan := plan_gi_emitters(
 		e,

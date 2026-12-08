@@ -32,8 +32,9 @@ MAX_MATERIAL_SLOTS :: 8
 #assert(MAX_MATERIAL_SLOTS == format.MESH_MAX_SLOTS)
 CULL_GROUP_SIZE :: 64
 // Each amplification group of the mesh shader path tests this many meshlets. Matches MESHLETS_PER_GROUP in
-// material_mesh.hlsli.
-MESHLETS_PER_GROUP :: 32
+// material_mesh.hlsli. A group costs more to launch than its tests do, so a group of 64 is faster than two of 32, and
+// one of 128 no faster than two of 64.
+MESHLETS_PER_GROUP :: 64
 // The instance sets' cells, which keep their visibility bits from frame to frame, are at most this many.
 MAX_INSTANCE_CELLS :: 1 << 18
 // The views' lists of visible instances hold at most this many, 128 MB. A set's list in a view that would pass it is
@@ -256,6 +257,13 @@ Frame_Constants :: struct {
 	// The reflection probes' cubes' irradiance (see reflection_probe_constants): the buffer's read index plus 1, and 0
 	// without the probes.
 	reflection_probe_irradiance:  u32,
+	// The camera's prepasses' occlusion culling at the meshlets (see Camera_Pass): last frame's pyramid's
+	// Occlusion_Constants, the buffer's read index plus 1, and 0 in every other view, and the phase,
+	// OCCLUSION_PHASE_EARLY or OCCLUSION_PHASE_LATE.
+	previous_occlusion:           u32,
+	previous_occlusion_offset:    u32,
+	occlusion_phase:              u32,
+	_:                            u32,
 }
 
 // Material_Push matches Material_Push in material_common.hlsli: the forward pass's textures that exist only once the
@@ -349,6 +357,8 @@ Mesh_Record :: struct {
 	// Where the vertices start in positions and attributes, which only a shader sets, for a meshlet of a page.
 	positions_offset:   u32,
 	attributes_offset:  u32,
+	// One more than the read index of the meshlets' order for instanced draws, 0 for none (see mesh_level_order).
+	meshlet_order:      u32,
 }
 
 // Each group of the scatter pass has this many threads, and each thread copies 16 bytes of a record. Matches
@@ -636,11 +646,11 @@ Cell_Range :: struct {
 	size_of(Instance_Record) == 128 &&
 	size_of(Cull_Item) == 80 &&
 	size_of(Draw_Record) == 32 &&
-	size_of(Mesh_Record) == 80,
+	size_of(Mesh_Record) == 84,
 )
 #assert(
 	size_of(Cull_View) == 128 &&
-	size_of(Frame_Constants) == 1008 &&
+	size_of(Frame_Constants) == 1024 &&
 	size_of(Cull_Constants) == 144,
 )
 #assert(size_of(Instance_Set_Record) == 112 && size_of(Instance_Cull_Constants) == 112)
@@ -735,107 +745,146 @@ Bin_Filter :: enum u8 {
 	Particles,
 }
 
+// Camera_Pass is which of the camera's opaque passes draws its view, for occlusion culling at the meshlets, which only
+// a frame that culls by occlusion has (see docs/rendering/gpu-scene.md#occlusion-culling). The late view has its own.
+Camera_Pass :: enum u8 {
+	// Every other pass, which tests no meshlet against a pyramid.
+	Other,
+	// The early prepass, which draws the meshlets that last frame's pyramid shows, when there is one.
+	Early,
+	// The late prepass, which draws the meshlets that last frame's pyramid hides and this frame's shows, after the late
+	// view, and draws nothing without last frame's pyramid.
+	Late,
+	// The forward pass, which draws the meshlets that this frame's pyramid shows.
+	Forward,
+}
+
+// camera_constants is each upload of the camera's Frame_Constants in a frame: its view's, and with occlusion culling the
+// late view's, which the forward pass shares, and its prepasses' (see Camera_Pass). A change to the camera's constants
+// after add_scene_passes, such as the world probes', is made to each.
+@(private)
+camera_constants :: proc(sf: ^Scene_Frame) -> (constants: [4]^Frame_Constants, count: int) {
+	uploads := [len(constants)]gpu.Upload {
+		VIEW_CAMERA < len(sf.view_constants) ? sf.view_constants[VIEW_CAMERA] : {},
+		sf.occluding && sf.late_view < len(sf.view_constants) ? sf.view_constants[sf.late_view] : {},
+		sf.camera_passes[.Early],
+		sf.camera_passes[.Late],
+	}
+	for u in uploads {
+		if u.data != nil {
+			constants[count] = (^Frame_Constants)(raw_data(u.data))
+			count += 1
+		}
+	}
+	return
+}
+
 // Scene_Frame is what one frame's GPU scene passes need, in frame memory.
 @(private)
 Scene_Frame :: struct {
-	items:              []Cull_Item,
+	items:                []Cull_Item,
 	// A material pipeline for each bin, and each bin's first draw and its count of items, within a view's draws.
-	bin_pipelines:      []int,
+	bin_pipelines:        []int,
 	// The pipeline that each bin draws with this frame: its own, or a substitute while its own compiles.
-	bin_draws:          []int,
+	bin_draws:            []int,
 	// The bins of impostors, which draw with their pipelines' impostor passes, and of mesh particles, which draw with
 	// vertex pulling.
-	bin_impostors:      []bool,
-	bin_particles:      []bool,
+	bin_impostors:        []bool,
+	bin_particles:        []bool,
 	// The bins of skinned entities, which draw with vertex pulling too.
-	bin_skinned:        []bool,
-	bin_offsets:        []u32,
-	bin_counts:         []u32,
+	bin_skinned:          []bool,
+	bin_offsets:          []u32,
+	bin_counts:           []u32,
 	// A texture of a material that the frame draws is not resident yet, so it samples its default.
-	waiting:            bool,
+	waiting:              bool,
 	// The draws of one view: the items, with each surface's reserved patches.
-	draws_per_view:     int,
+	draws_per_view:       int,
 	// The patch surfaces' records, and their upload.
-	surfaces:           []Surface_Record,
-	surface_upload:     gpu.Upload,
+	surfaces:             []Surface_Record,
+	surface_upload:       gpu.Upload,
 	// The particle ribbons, with their items, and their vertices once the ribbons' build writes them (see
 	// docs/rendering/particles.md#ribbons).
-	ribbons:            []Ribbon_Entry,
-	ribbon_vertices:    Buffer,
+	ribbons:              []Ribbon_Entry,
+	ribbon_vertices:      Buffer,
 	// The mesh particles' items, and their instances once the particles' update writes them (see
 	// docs/rendering/particles.md#mesh-particles).
-	mesh_particles:     []Mesh_Particle_Entry,
-	particle_instances: Buffer,
+	mesh_particles:       []Mesh_Particle_Entry,
+	particle_instances:   Buffer,
 	// The Instanced_Mesh_Renderers' sets and their upload, the frame's cells (a set's index each) and the count of the
 	// sets' instances (see docs/rendering/gpu-scene.md#instanced-meshes).
-	sets:               []Instance_Set_Record,
-	set_upload:         gpu.Upload,
-	job_upload:         gpu.Upload,
-	job_count:          int,
-	set_instances:      int,
+	sets:                 []Instance_Set_Record,
+	set_upload:           gpu.Upload,
+	job_upload:           gpu.Upload,
+	job_count:            int,
+	set_instances:        int,
 	// The constants of each phase of cull_instances.hlsl, for each Instance_Views, and its buffers.
-	instance_constants: [Instance_Views][3]gpu.Upload,
-	instance_bits:      Buffer,
-	instance_counters:  Buffer,
-	visible_instances:  Buffer,
+	instance_constants:   [Instance_Views][3]gpu.Upload,
+	instance_bits:        Buffer,
+	instance_counters:    Buffer,
+	visible_instances:    Buffer,
 	// Each group's first bin and the bin after its last.
-	groups:             [Bin_Group][2]int,
+	groups:               [Bin_Group][2]int,
 	// The camera, the view model, then each shadow view.
-	view_count:         int,
+	view_count:           int,
 	// With occlusion culling, the late view after them, and the views that have draws: the late view's too.
-	occluding:          bool,
-	late_view:          int,
-	draw_views:         int,
-	occlusion:          Occlusion_Frame,
+	occluding:            bool,
+	late_view:            int,
+	// The camera's constants in its passes that cull meshlets by occlusion, with nothing for the others (see Camera_Pass).
+	camera_passes:        [Camera_Pass]gpu.Upload,
+	draw_views:           int,
+	occlusion:            Occlusion_Frame,
 	// The camera's tally (see Cull_Stats).
-	stats:              Buffer,
+	stats:                Buffer,
 	// The instance sets' counters this frame, in words, which update_scene zeroes.
-	counter_words:      int,
+	counter_words:        int,
 	// The frame's changed records, and the scatter pass's constants, which name them and their slots in the upload ring.
-	slot_count:         int,
-	scatter:            gpu.Upload,
-	item_upload:        gpu.Upload,
-	mesh_upload:        gpu.Upload,
-	table_upload:       gpu.Upload,
-	bin_upload:         gpu.Upload,
-	zero_upload:        gpu.Upload,
+	slot_count:           int,
+	scatter:              gpu.Upload,
+	item_upload:          gpu.Upload,
+	mesh_upload:          gpu.Upload,
+	table_upload:         gpu.Upload,
+	bin_upload:           gpu.Upload,
+	zero_upload:          gpu.Upload,
 	// Each view's Frame_Constants.
-	view_constants:     []gpu.Upload,
-	cull_constants:     gpu.Upload,
+	view_constants:       []gpu.Upload,
+	cull_constants:       gpu.Upload,
 	// The culling's constants for a virtual shadow map's levels, which run after the page table is written.
-	virtual_cull:       gpu.Upload,
+	virtual_cull:         gpu.Upload,
 	// With the ray scene, the acceleration structure's instance of each mesh instance that casts shadows or has a
 	// surface (see docs/rendering/ray-scene.md#ray-scene), the hit table's records of each slot and of their submeshes,
 	// and the bins that its submeshes use.
-	accel_instances:    gpu.Upload,
-	accel_count:        int,
-	hit_instances:      gpu.Upload,
-	hit_submeshes:      gpu.Upload,
-	hit_instance_count: int,
-	hit_bins:           []u32,
+	accel_instances:      gpu.Upload,
+	accel_count:          int,
+	hit_instances:        gpu.Upload,
+	hit_submeshes:        gpu.Upload,
+	hit_instance_count:   int,
+	// The same records in frame memory, which the CPU reads: an upload is write-combined, and reads slowly.
+	hit_instance_records: []Hit_Instance,
+	hit_submesh_records:  []Hit_Submesh,
+	hit_bins:             []u32,
 	// Each hit_submeshes record's key, which the GI's emitters follow from frame to frame.
-	hit_keys:           []Hit_Entry_Key,
-	instances:          Buffer,
-	arguments:          Buffer,
-	mesh_arguments:     Buffer,
-	draws:              Buffer,
-	counts:             Buffer,
-	patches:            Buffer,
-	patch_counts:       Buffer,
+	hit_keys:             []Hit_Entry_Key,
+	instances:            Buffer,
+	arguments:            Buffer,
+	mesh_arguments:       Buffer,
+	draws:                Buffer,
+	counts:               Buffer,
+	patches:              Buffer,
+	patch_counts:         Buffer,
 	// The virtual shadow map's walk of the patches, which its levels cull: its buffers, 0 when the levels take the
 	// camera's patches, and its constants.
-	shadow_patches:     Buffer,
-	shadow_counts:      Buffer,
-	shadow_select:      gpu.Upload,
-	meshlet_select:     Meshlet_Select_Frame,
+	shadow_patches:       Buffer,
+	shadow_counts:        Buffer,
+	shadow_select:        gpu.Upload,
+	meshlet_select:       Meshlet_Select_Frame,
 	// The skinned entities' jobs this frame.
-	skin:               Skin_Frame,
+	skin:                 Skin_Frame,
 	// The slots that the view draws live over its shadow caches, and its dynamic shadow distance (see casters.odin).
-	live:               ^Live_Slots,
-	dynamic_distance:   f32,
+	live:                 ^Live_Slots,
+	dynamic_distance:     f32,
 	// What streaming changed of the casters since the frame before, which the virtual shadow map's cache drops (see
 	// stream_drops).
-	stream_drops:       []Stream_Drop,
+	stream_drops:         []Stream_Drop,
 }
 
 scene_init :: proc(s: ^Gpu_Scene, platform: ^core.Platform_API) {
@@ -1402,6 +1451,8 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 	if tracing {
 		sf.hit_instances, sf.hit_submeshes, sf.hit_instance_count =
 			hit_instance_upload, hit_submesh_upload, int(s.high)
+		sf.hit_instance_records, sf.hit_submesh_records =
+			hits.instances[:s.high], hits.submeshes[:]
 		sf.hit_keys = hits.keys[:]
 		// The fallback's bin is always dispatched: a hit of a submesh that has no record takes it too.
 		bins := make([dynamic]u32, r.platform.frame_allocator)
@@ -1628,6 +1679,12 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 	sf.occluding = has_items && occlusion_ready(f, f.no_occlusion)
 	sf.late_view = sf.view_count
 	sf.draw_views = sf.view_count + (sf.occluding ? 1 : 0)
+	// An upload that fails below drops the frame's items, and a frame that draws nothing culls nothing by occlusion: it
+	// adds no pass that reads a pyramid it may not have imported, and does not make a pyramid of nothing the one that
+	// the next frame tests against.
+	defer if len(sf.items) == 0 {
+		sf.occluding = false
+	}
 	ok: bool
 	if has_items {
 		ensure_draw_buffers(
@@ -1916,7 +1973,8 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		cull.occlusion, cull.occlusion_offset =
 			gpu.read_index(sf.occlusion.constants.buffer), sf.occlusion.constants.offset
 		// The late view's constants are the camera's, with the occlusion constants for its meshlets.
-		late := (^Frame_Constants)(raw_data(sf.view_constants[VIEW_CAMERA].data))^
+		camera := (^Frame_Constants)(raw_data(sf.view_constants[VIEW_CAMERA].data))^
+		late := camera
 		late.occlusion, late.occlusion_offset = cull.occlusion + 1, cull.occlusion_offset
 		sf.view_constants[sf.late_view], ok = platform.gpu_upload(
 			size_of(Frame_Constants),
@@ -1927,6 +1985,30 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 			return
 		}
 		(^Frame_Constants)(raw_data(sf.view_constants[sf.late_view].data))^ = late
+		// The forward pass draws the camera's view against the pyramid too: a meshlet behind the early prepass's depth
+		// is behind the depth that the prepasses leave, which its Equal test draws against.
+		sf.camera_passes[.Forward] = sf.view_constants[sf.late_view]
+		if previous, has := sf.occlusion.previous.?; has {
+			early := camera
+			early.previous_occlusion = gpu.read_index(previous.constants.buffer) + 1
+			early.previous_occlusion_offset = previous.constants.offset
+			early.occlusion_phase = OCCLUSION_PHASE_EARLY
+			redo := early
+			redo.occlusion, redo.occlusion_offset = late.occlusion, late.occlusion_offset
+			redo.occlusion_phase = OCCLUSION_PHASE_LATE
+			for pass in ([]Camera_Pass{.Early, .Late}) {
+				sf.camera_passes[pass], ok = platform.gpu_upload(
+					size_of(Frame_Constants),
+					gpu.PASS_CONSTANTS_ALIGN,
+				)
+				if !ok {
+					sf.items = nil
+					return
+				}
+				(^Frame_Constants)(raw_data(sf.camera_passes[pass].data))^ =
+					pass == .Early ? early : redo
+			}
+		}
 	}
 	if len(sf.sets) > 0 {
 		cull.instance_counters = gpu.read_index(s.instance_counters)
@@ -2635,7 +2717,7 @@ skinned_mesh_record :: proc(mesh: ^Resident_Mesh, instance: Skinned_Instance) ->
 	record.positions = gpu.read_index(instance.positions)
 	record.attributes = gpu.read_index(instance.attributes)
 	record.previous_positions = gpu.read_index(instance.previous)
-	record.impostor, record.impostor_size, record.meshlet_nodes = 0, 0, 0
+	record.impostor, record.impostor_size, record.meshlet_nodes, record.meshlet_order = 0, 0, 0, 0
 	return record
 }
 
@@ -2669,6 +2751,7 @@ mesh_record :: proc(mesh: ^Resident_Mesh) -> Mesh_Record {
 		impostor = mesh.impostor != {} ? gpu.read_index(mesh.impostor) : 0,
 		impostor_size = mesh.impostor_size,
 		meshlet_nodes = mesh.meshlet_nodes != {} ? gpu.read_index(mesh.meshlet_nodes) : 0,
+		meshlet_order = mesh.meshlet_order != {} ? gpu.read_index(mesh.meshlet_order) + 1 : 0,
 		impostor_sphere = {
 			mesh.bounds.center.x,
 			mesh.bounds.center.y,
@@ -3192,9 +3275,16 @@ draw_scene_view :: proc(
 	pass: format.Material_Pass,
 	group := Bin_Group.Opaque,
 	filter := Bin_Filter.All,
+	camera := Camera_Pass.Other,
 ) {
 	sf := f.scene_frame
 	if sf == nil || len(sf.items) == 0 || view >= sf.draw_views {
+		return
+	}
+	constants := sf.view_constants[view]
+	if view == VIEW_CAMERA && sf.camera_passes[camera].data != nil {
+		constants = sf.camera_passes[camera]
+	} else if camera == .Late {
 		return
 	}
 	g := f.graph
@@ -3240,13 +3330,17 @@ draw_scene_view :: proc(
 		if impostors {
 			pipelines[1] = p.pipelines[format.material_impostor_pass(pass)]
 		}
+		// The late prepass draws again only what the amplification shaders cull: the rest drew in the early one.
+		if camera == .Late && !mesh_path {
+			continue
+		}
 		first := u32(view * sf.draws_per_view) + sf.bin_offsets[bin]
 		for pipeline in pipelines {
 			if pipeline == {} {
 				continue
 			}
 			gpu.cmd_set_pipeline(cb, pipeline)
-			gpu.cmd_set_pass_constants(cb, sf.view_constants[view])
+			gpu.cmd_set_pass_constants(cb, constants)
 			if pushes {
 				gpu.cmd_push_constants(cb, &push)
 			}

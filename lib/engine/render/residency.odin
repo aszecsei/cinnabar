@@ -3,6 +3,7 @@ package render
 import "core:log"
 import "core:math"
 import "core:mem"
+import "core:slice"
 
 import "cinnabar:core"
 import "cinnabar:core/gpu"
@@ -71,11 +72,13 @@ Resident_Mesh :: struct {
 	submeshes:         [MAX_SUBMESHES]Resident_Submesh,
 	submesh_bounds:    [MAX_SUBMESHES]format.Mesh_Bounds,
 	// For instanced draws on the mesh shader path (see docs/rendering/gpu-scene.md#instanced-meshes): each submesh's
-	// first meshlet of each level bucket, from its first, at its last level for a bucket past it; and for each level
-	// below the last bucket's, the largest parent error of the mesh's meshlets there and how far their parents'
-	// spheres reach from the mesh's center, F32_MAX past the mesh's last level.
+	// first meshlet of each level bucket, from its first, and for each bucket below the last, the error that sends an
+	// instance to a later bucket and how far the meshlets' parents' spheres reach from the mesh's center. With
+	// meshlet_order, which mesh_level_order gives a mesh with trees, the buckets are in that order; without it, by the
+	// cooker's levels (see mesh_levels).
 	level_first:       [MAX_SUBMESHES][INSTANCE_LEVEL_BUCKETS]u32,
 	levels:            [INSTANCE_LEVEL_BUCKETS][2]f32,
+	meshlet_order:     gpu.Buffer,
 	// With Ray_Query, the bottom-level acceleration structure of every triangle, which the renderer builds the first
 	// frame after the mesh is ready and then compacts, and where it is in that (see
 	// docs/rendering/ray-scene.md#acceleration-structure).
@@ -367,8 +370,8 @@ Stale_Source :: struct {}
 Resident_Stream :: struct {
 	pending:        Resident_Resources,
 	version:        u32,
-	// A mesh's seven streams, its impostor and its skin, a texture's one, or an instance set's two.
-	transfers:      [9]gpu.Transfer,
+	// A mesh's eight streams, its impostor and its skin, a texture's one, or an instance set's two.
+	transfers:      [10]gpu.Transfer,
 	transfer_count: int,
 	// It streams in over a live mesh that was let go, which must not go on drawing if this does not come in.
 	released:       bool,
@@ -1504,6 +1507,23 @@ stream_mesh :: proc(
 			"meshlet nodes",
 		) or_return
 	}
+	m.meshlet_order = {}
+	if order, ordered := mesh_level_order(
+		m.submeshes[:m.submesh_count],
+		format.mesh_meshlet_nodes(data, blob),
+		format.mesh_pages(data, blob),
+		m.bounds.center,
+		r.platform.frame_allocator,
+	); ordered {
+		m.level_first, m.levels = order.level_first, order.levels
+		m.meshlet_order = stream_buffer(
+			r,
+			s,
+			slice.to_bytes(order.meshlets),
+			{},
+			"meshlet order",
+		) or_return
+	}
 	m.skin = {}
 	if .Skinned in blob.flags {
 		m.skin = stream_buffer(r, s, format.blob_bytes(data, blob.skin), {}, "mesh skin") or_return
@@ -1658,6 +1678,140 @@ mesh_levels :: proc(m: ^Resident_Mesh, meshlets: []format.Meshlet) {
 }
 
 #assert(INSTANCE_LEVEL_BUCKETS == format.MESH_LEVEL_BUCKETS)
+
+// Level_Order is the order that instanced draws test a mesh's meshlets in, and its level buckets there (see
+// mesh_level_order). meshlets has a meshlet's index at each place of each submesh's range of the mesh's meshlets.
+Level_Order :: struct {
+	meshlets:    []u32,
+	level_first: [MAX_SUBMESHES][INSTANCE_LEVEL_BUCKETS]u32,
+	levels:      [INSTANCE_LEVEL_BUCKETS][2]f32,
+}
+
+// A bucket's error is raised by this much, so that rounding in the cull pass, which projects it from the mesh's sphere,
+// cannot send an instance past a meshlet that the amplification shader, which projects each meshlet's own, would draw.
+LEVEL_ORDER_MARGIN :: 1.01
+
+// mesh_level_order orders each submesh's meshlets by their groups, the leaves of its trees: the meshlets of a group are
+// together, and share their parent's error, the leaf's, and the groups go from the smallest error to the largest, the
+// roots' F32_MAX. A meshlet draws only where its parent's error shows (see lod_selected in material_mesh.hlsli), so
+// where an error does not show from the nearest point that the parents' spheres reach, the meshlets that can draw are
+// those after the groups of that error or less. Bucket b starts after the groups of its error, which leaves at most
+// 1 / 2^b of the mesh's meshlets after it, and levels has, for each bucket below the last, the next one's error. The
+// cull pass puts an instance in the last bucket whose error does not show (see level_bucket in cull_instances.hlsl).
+// Unlike the cooker's levels, whose buckets start at a level, an outlier group does not keep every meshlet of its level
+// in the bucket. It fails for a mesh without trees, or whose leaves do not hold each of a submesh's meshlets once.
+mesh_level_order :: proc(
+	submeshes: []Resident_Submesh,
+	nodes: []format.Meshlet_Node,
+	pages: []format.Mesh_Page,
+	center: [3]f32,
+	allocator: mem.Allocator,
+) -> (
+	order: Level_Order,
+	ok: bool,
+) {
+	Group :: struct {
+		submesh: int,
+		first:   u32,
+		count:   u32,
+		error:   f32,
+	}
+	if len(nodes) == 0 || len(submeshes) > MAX_SUBMESHES {
+		return
+	}
+	meshlet_count: u64
+	for s in submeshes {
+		meshlet_count = max(meshlet_count, u64(s.first_meshlet) + u64(s.meshlet_count))
+	}
+	if meshlet_count == 0 || meshlet_count > u64(max(i32)) {
+		return
+	}
+	groups := make([dynamic]Group, context.temp_allocator)
+	held := make([]bool, int(meshlet_count), context.temp_allocator)
+	reach: f32
+	for s, i in submeshes {
+		if u64(s.first_node) + u64(s.node_count) > u64(len(nodes)) {
+			return
+		}
+		count: u32
+		for n in nodes[s.first_node:][:s.node_count] {
+			if n.count & format.MESHLET_NODE_LEAF == 0 {
+				continue
+			}
+			// A leaf's first is from its submesh's first meshlet, or in a paged mesh from its page's.
+			first := u64(s.first_meshlet) + u64(n.first)
+			if len(pages) > 0 {
+				if int(n.page) >= len(pages) {
+					return
+				}
+				first = u64(pages[n.page].first_meshlet) + u64(n.first)
+			}
+			leaf := Group{i, u32(first), n.count &~ format.MESHLET_NODE_LEAF, n.error}
+			if first < u64(s.first_meshlet) ||
+			   first + u64(leaf.count) > u64(s.first_meshlet) + u64(s.meshlet_count) {
+				return
+			}
+			for &h in held[first:][:leaf.count] {
+				if h {
+					return
+				}
+				h = true
+			}
+			count += leaf.count
+			append(&groups, leaf)
+			if n.error < max(f32) {
+				offset := n.center - center
+				reach = max(
+					reach,
+					math.sqrt(offset.x * offset.x + offset.y * offset.y + offset.z * offset.z) +
+					n.radius,
+				)
+			}
+		}
+		if count != s.meshlet_count {
+			return
+		}
+	}
+	slice.stable_sort_by(groups[:], proc(a, b: Group) -> bool {return a.error < b.error})
+	total: u32
+	for g in groups {
+		total += g.count
+	}
+	// Bucket b's error: the smallest that leaves at most total / 2^b meshlets in groups of a larger error.
+	errors: [INSTANCE_LEVEL_BUCKETS]f32
+	below: u32
+	next := 0
+	for b in 1 ..< INSTANCE_LEVEL_BUCKETS {
+		for next < len(groups) &&
+		    groups[next].error < max(f32) &&
+		    below < total - total >> uint(b) {
+			below += groups[next].count
+			next += 1
+		}
+		errors[b] = next > 0 ? groups[next - 1].error : 0
+	}
+	order.meshlets = make([]u32, int(meshlet_count), allocator)
+	at: [MAX_SUBMESHES]u32
+	for s, i in submeshes {
+		at[i] = s.first_meshlet
+	}
+	for g in groups {
+		for k in 0 ..< g.count {
+			order.meshlets[at[g.submesh]] = g.first + k
+			at[g.submesh] += 1
+		}
+		for b in 1 ..< INSTANCE_LEVEL_BUCKETS {
+			if g.error <= errors[b] {
+				order.level_first[g.submesh][b] += g.count
+			}
+		}
+	}
+	for b in 0 ..< INSTANCE_LEVEL_BUCKETS - 1 {
+		order.levels[b] = {errors[b + 1] * LEVEL_ORDER_MARGIN, reach}
+	}
+	order.levels[INSTANCE_LEVEL_BUCKETS - 1] = {max(f32), reach}
+	return order, true
+}
 
 // residency_enable_accels gives meshes acceleration structures from now on, and gives one to every mesh that is
 // resident already.
@@ -1871,6 +2025,9 @@ destroy_resources :: proc(r: ^Residency, resources: ^Resident_Resources) {
 		r.platform.gpu_destroy_buffer(v.meshlet_triangles)
 		if v.meshlet_nodes != {} {
 			r.platform.gpu_destroy_buffer(v.meshlet_nodes)
+		}
+		if v.meshlet_order != {} {
+			r.platform.gpu_destroy_buffer(v.meshlet_order)
 		}
 		if v.skin != {} {
 			r.platform.gpu_destroy_buffer(v.skin)

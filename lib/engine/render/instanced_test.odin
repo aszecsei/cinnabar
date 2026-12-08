@@ -1,5 +1,6 @@
 package render
 
+import "core:slice"
 import "core:testing"
 
 import format "cinnabar:engine/asset/format"
@@ -71,6 +72,89 @@ mesh_levels_bucket_each_submeshs_meshlets :: proc(t: ^testing.T) {
 		INSTANCE_LEVEL_BUCKETS - 1,
 	)
 	testing.expect_value(t, d.levels[INSTANCE_LEVEL_BUCKETS - 1][0], INSTANCE_LEVEL_BUCKETS)
+}
+
+// A mesh's meshlet order: each submesh's meshlets by their groups, the trees' leaves, from the smallest error to the
+// largest; bucket b starts after the groups that leave at most 1 / 2^b of the mesh's meshlets after them, and its
+// error is the next bucket's, with the margin; the reach leaves out the roots. A paged mesh's leaves count from their
+// pages, and a mesh without trees, or whose leaves do not hold each meshlet once, has no order.
+@(test)
+mesh_level_order_sorts_meshlets_by_their_groups :: proc(t: ^testing.T) {
+	leaf :: proc(
+		first, count: u32,
+		error: f32,
+		center: [3]f32 = {},
+		radius: f32 = 1,
+		page: u32 = 0,
+	) -> format.Meshlet_Node {
+		return {
+			center = center,
+			radius = radius,
+			error = error,
+			first = first,
+			count = count | format.MESHLET_NODE_LEAF,
+			page = page,
+		}
+	}
+	nodes := []format.Meshlet_Node {
+		// Submesh 0: a parent, which is not a group, and four groups.
+		{radius = 10, error = max(f32), first = 1, count = 4},
+		leaf(0, 4, 1, {3, 0, 0}),
+		leaf(4, 2, 4, {}, 2),
+		leaf(6, 1, 2, {0, 5, 0}),
+		leaf(7, 1, max(f32), {0, 100, 0}),
+		// Submesh 1: two groups.
+		leaf(0, 1, 3),
+		leaf(1, 1, max(f32)),
+	}
+	submeshes := []Resident_Submesh {
+		{first_meshlet = 0, meshlet_count = 8, first_node = 0, node_count = 5},
+		{first_meshlet = 8, meshlet_count = 2, first_node = 5, node_count = 2},
+	}
+	order, ok := mesh_level_order(submeshes, nodes, nil, {}, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(order.meshlets), 10)
+	testing.expect(t, slice.equal(order.meshlets, []u32{0, 1, 2, 3, 6, 4, 5, 7, 8, 9}))
+	// Of the 10 meshlets, bucket 1 leaves 5 after it, at error 2; bucket 2 leaves 2, at 4; and the roots stay.
+	testing.expect_value(
+		t,
+		order.level_first[0],
+		[INSTANCE_LEVEL_BUCKETS]u32{0, 5, 7, 7, 7, 7, 7, 7},
+	)
+	testing.expect_value(
+		t,
+		order.level_first[1],
+		[INSTANCE_LEVEL_BUCKETS]u32{0, 0, 1, 1, 1, 1, 1, 1},
+	)
+	margin := f32(LEVEL_ORDER_MARGIN)
+	testing.expect_value(t, order.levels[0], [2]f32{2 * margin, 6})
+	testing.expect_value(t, order.levels[1], [2]f32{4 * margin, 6})
+	testing.expect_value(t, order.levels[INSTANCE_LEVEL_BUCKETS - 2], [2]f32{4 * margin, 6})
+	testing.expect_value(t, order.levels[INSTANCE_LEVEL_BUCKETS - 1], [2]f32{max(f32), 6})
+
+	// A paged mesh's leaf counts from its page's first meshlet.
+	pages := []format.Mesh_Page{{first_meshlet = 0}, {first_meshlet = 2}}
+	paged_nodes := []format.Meshlet_Node{leaf(0, 1, 1, page = 1), leaf(0, 2, max(f32), page = 0)}
+	paged := []Resident_Submesh {
+		{first_meshlet = 0, meshlet_count = 3, first_node = 0, node_count = 2},
+	}
+	order, ok = mesh_level_order(paged, paged_nodes, pages, {}, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect(t, slice.equal(order.meshlets, []u32{2, 0, 1}))
+	testing.expect_value(t, order.level_first[0][1], 1)
+
+	// No trees, a meshlet in two leaves, and a meshlet in none.
+	_, ok = mesh_level_order(submeshes, nil, nil, {}, context.temp_allocator)
+	testing.expect(t, !ok)
+	twice := []format.Meshlet_Node{leaf(0, 2, 1), leaf(1, 2, max(f32))}
+	three := []Resident_Submesh {
+		{first_meshlet = 0, meshlet_count = 3, first_node = 0, node_count = 2},
+	}
+	_, ok = mesh_level_order(three, twice, nil, {}, context.temp_allocator)
+	testing.expect(t, !ok)
+	short := []format.Meshlet_Node{leaf(0, 1, 1), leaf(1, 1, max(f32))}
+	_, ok = mesh_level_order(three, short, nil, {}, context.temp_allocator)
+	testing.expect(t, !ok)
 }
 
 // A slot keeps its cells while its set's count of cells holds, so their visibility bits carry over; a freed range is

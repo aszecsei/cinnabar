@@ -1749,7 +1749,8 @@ gpu_objects :: proc(v: ^View_State) -> (textures, buffers: int) {
 	for &h in v.histories.entries {
 		textures += texture(h.textures[:])
 	}
-	textures += texture(v.occlusion.hzb[:])
+	textures += texture(v.occlusion.hzb[0][:])
+	textures += texture(v.occlusion.hzb[1][:])
 	textures += texture(
 		{
 			v.clouds.shadow_map,

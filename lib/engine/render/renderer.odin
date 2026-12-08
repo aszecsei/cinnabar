@@ -979,6 +979,7 @@ draw_view :: proc(
 				VIEW_CAMERA,
 				.Prepass,
 				filter = .No_Particles,
+				camera = .Early,
 			)
 		}, f)
 	color(&g, p, f.normals, .Clear)
@@ -986,6 +987,7 @@ draw_view :: proc(
 	color(&g, p, f.roughness, .Clear, {ROUGHNESS_NONE, 0, 0, 0})
 	depth(&g, p, f.depth, .Clear)
 	declare_scene_draws(f, p)
+	declare_pyramid_reads(f, p, .Early)
 	// With occlusion culling, that was the early view: the depth pyramid, the late view's culling and its prepass.
 	add_occlusion_passes(f)
 	add_cull_stats_copy(f)
@@ -1040,6 +1042,7 @@ draw_view :: proc(
 		desc.debug_view == .Circle_Of_Confusion
 	depth(&g, p, f.depth, .Load, store = keep_depth ? .Store : .Discard)
 	declare_scene_draws(f, p)
+	declare_pyramid_reads(f, p, .Forward)
 	declare_texture_feedback(&g, p, f.texture_pool)
 	declare_lighting(f, p, opaque = true)
 	declare_shading(f, p)
@@ -1250,7 +1253,7 @@ draw_world :: proc(ctx: ^Pass_Context) {
 	f := (^Frame)(ctx.data)
 	if ctx.piece == 0 {
 		draw_scene_view(f, ctx.cb, VIEW_VIEW_MODEL, .Forward)
-		draw_scene_view(f, ctx.cb, VIEW_CAMERA, .Forward)
+		draw_scene_view(f, ctx.cb, VIEW_CAMERA, .Forward, camera = .Forward)
 		if sf := f.scene_frame; sf != nil && sf.occluding {
 			draw_scene_view(f, ctx.cb, sf.late_view, .Forward)
 		}

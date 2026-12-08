@@ -16,3 +16,8 @@ mesh.default_material = 5a1c3e7f9b2d4f608a1c3e5f7a9b0c2d
 
 # The texel density of the editor's texture tools, in texels per meter: what new faces and Reset Scale map a texture at.
 mesh.texel_density = 256
+
+# The largest error, in pixels, that the mesh shader path's levels of detail may show, over any preset's (see
+# docs/rendering/quality.md#saved-quality): 1, High's, in place of Ultra's 0.5. In Jungle Ruins at 2560 x 1440 on an
+# RTX 5090, it draws the frame about 5 ms faster, and moves the ground cover's leaves by less than a pixel.
+quality.lod_error = 1

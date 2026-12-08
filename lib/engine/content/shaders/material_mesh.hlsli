@@ -18,7 +18,7 @@
 #define MESHLET_MAX_TRIANGLES 124
 #define MESHLET_THREADS 128
 // Matches MESHLETS_PER_GROUP in lib/engine/render/scene.odin.
-#define MESHLETS_PER_GROUP 32
+#define MESHLETS_PER_GROUP 64
 // Matches INSTANCE_GROUP_ROW and DRAW_INSTANCE_SHIFT in lib/engine/render/scene.odin: an instanced draw's groups have
 // its instances in rows of this many, and its draw record's flags have its count of instances above this bit.
 static const uint INSTANCE_GROUP_ROW = 32768;
@@ -92,7 +92,7 @@ bool cluster_visible(Meshlet c, Instance_Record instance, float bound, bool sour
 		return false;
 	}
 	if ((c.sphere.y >> 16) == MESHLET_RADIUS_INFINITE) {
-		return true;
+		return frame.occlusion_phase != OCCLUSION_PHASE_LATE;
 	}
 	float3 sphere_center = float3(f16tof32(c.sphere.x), f16tof32(c.sphere.x >> 16), f16tof32(c.sphere.y));
 	float3 center = transform_point(instance.rows, sphere_center) - frame.camera_offset.xyz;
@@ -118,7 +118,17 @@ bool cluster_visible(Meshlet c, Instance_Record instance, float bound, bool sour
 		}
 	}
 #endif
-	// The late view of occlusion culling tests each meshlet against the depth pyramid too.
+	// The camera's early prepass draws the meshlets that last frame's pyramid shows, where they were last frame, and the
+	// late prepass those that it hides. The same test in both, so between them they draw each meshlet once.
+	if (frame.occlusion_phase != 0) {
+		float3 previous = transform_point(instance.previous_rows, sphere_center) - frame.previous_camera_offset.xyz;
+		Occlusion_Constants last = load_occlusion(frame.previous_occlusion - 1, frame.previous_occlusion_offset);
+		if (sphere_occluded(last, previous, radius) == (frame.occlusion_phase == OCCLUSION_PHASE_EARLY)) {
+			return false;
+		}
+	}
+	// The late view of occlusion culling, the late prepass's camera and the forward pass test each meshlet against this
+	// frame's depth pyramid.
 	if (frame.occlusion != 0 && sphere_occluded(load_occlusion(frame.occlusion - 1, frame.occlusion_offset), center, radius)) {
 		return false;
 	}
@@ -164,6 +174,10 @@ void as_cluster(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 			meshlet = cn_buffer(frame.selected_meshlets).Load(meshlet * 4);
 		}
 		Mesh_Record m = load_mesh(d);
+		// An instanced draw's range is of its mesh's meshlets in their order for its level buckets.
+		if ((d.flags & DRAW_INSTANCES) != 0 && m.meshlet_order != 0) {
+			meshlet = cn_buffer(m.meshlet_order - 1).Load(meshlet * 4);
+		}
 		Meshlet c = (Meshlet)0;
 		bool present = true;
 		bool source_absent = false;
@@ -182,6 +196,7 @@ void as_cluster(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 		Instance_Record instance = load_instance(d);
 		for (uint k = 0; k < 3; k++) {
 			instance.rows[k] = cluster_payload.rows[k];
+			instance.previous_rows[k] = cluster_payload.previous_rows[k];
 		}
 		if (present && cluster_visible(c, instance, d.bound, source_absent)) {
 			uint slot;

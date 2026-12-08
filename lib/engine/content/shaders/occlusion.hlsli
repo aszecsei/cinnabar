@@ -10,6 +10,9 @@
 #define MAX_HZB_LEVELS 16
 static const uint VIEW_EARLY = 4;
 static const uint VIEW_LATE = 8;
+// Match OCCLUSION_PHASE_EARLY and OCCLUSION_PHASE_LATE in lib/engine/render/occlusion.odin.
+static const uint OCCLUSION_PHASE_EARLY = 1;
+static const uint OCCLUSION_PHASE_LATE = 2;
 
 // Matches Occlusion_Constants in lib/engine/render/occlusion.odin. view_projection is the camera's, without its
 // jitter, for positions relative to it. hzb are the pyramid's levels, the first half the depth's size, each the

@@ -350,13 +350,16 @@ add_gi_world_probes :: proc(f: ^Frame) {
 	gf.constants.probe_grid = gpu.read_index(gf.probes.upload.buffer)
 	gf.constants.probe_grid_offset = gf.probes.upload.offset
 	if sf := f.scene_frame; sf != nil {
-		for view in ([]int{VIEW_CAMERA, VIEW_VIEW_MODEL}) {
-			if view < len(sf.view_constants) && sf.view_constants[view].data != nil {
-				set_world_probe_constants(
-					(^Frame_Constants)(raw_data(sf.view_constants[view].data)),
-					gf.probes,
-				)
-			}
+		cameras, count := camera_constants(sf)
+		for c in cameras[:count] {
+			set_world_probe_constants(c, gf.probes)
+		}
+		if VIEW_VIEW_MODEL < len(sf.view_constants) &&
+		   sf.view_constants[VIEW_VIEW_MODEL].data != nil {
+			set_world_probe_constants(
+				(^Frame_Constants)(raw_data(sf.view_constants[VIEW_VIEW_MODEL].data)),
+				gf.probes,
+			)
 		}
 	}
 }

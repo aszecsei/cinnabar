@@ -855,13 +855,16 @@ mesh_pool_update :: proc(pool: ^Mesh_Pool, platform: ^core.Platform_API, assets:
 // Page_Load is one page that a frame decompresses and copies into the pool.
 @(private)
 Page_Load :: struct {
-	entry:  u32,
-	slot:   u32,
-	block:  []byte,
-	record: format.Mesh_Page,
-	stride: u32,
-	upload: gpu.Upload,
-	ok:     bool,
+	entry:   u32,
+	slot:    u32,
+	block:   []byte,
+	record:  format.Mesh_Page,
+	stride:  u32,
+	// The page as it decompresses, in frame memory. The upload is write-combined, which the decompression's copies of
+	// earlier output and the check read back slowly, so the page goes there in one copy once it is whole.
+	scratch: []byte,
+	upload:  gpu.Upload,
+	ok:      bool,
 }
 
 // Stream_Pages is what a frame's stream pages pass does, and what its commit makes of it.
@@ -977,12 +980,13 @@ prepare_stream_pages :: proc(
 				block = block,
 				record = record,
 				stride = mesh.stride,
+				scratch = make([]byte, record.size, platform.frame_allocator),
 				upload = upload,
 			},
 		)
 	}
 
-	// Decompressed on the job threads, each into the frame's upload memory, and checked there.
+	// Decompressed on the job threads, each into frame memory, checked there, and copied into the frame's upload memory.
 	if len(loads) > 0 {
 		list := make([]jobs.Job, len(loads), platform.frame_allocator)
 		for &load, i in loads {
@@ -1106,9 +1110,11 @@ mesh_pool_buffers :: proc(g: ^Graph, pool: ^Mesh_Pool) -> (frame: Mesh_Pool_Fram
 @(private = "file")
 decompress_page :: proc(data: rawptr) {
 	load := (^Page_Load)(data)
-	out := load.upload.data[:load.record.size]
-	if lz4.decompress(load.block, out) {
-		_, load.ok = format.mesh_page_view(out, load.record, load.stride)
+	if lz4.decompress(load.block, load.scratch) {
+		_, load.ok = format.mesh_page_view(load.scratch, load.record, load.stride)
+	}
+	if load.ok {
+		copy(load.upload.data[:load.record.size], load.scratch)
 	}
 }
 
