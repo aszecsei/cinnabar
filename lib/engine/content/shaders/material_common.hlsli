@@ -416,6 +416,9 @@ struct Mesh_Record {
 	// for a meshlet of a paged mesh, which load_cluster sets.
 	uint positions_offset;
 	uint attributes_offset;
+	// One more than the index of the meshlets in the order that an instanced draw's range is of, 0 for none (see
+	// mesh_level_order in lib/engine/render/residency.odin).
+	uint meshlet_order;
 };
 
 // Matches INSTANCE_TINTED in lib/engine/render/scene.odin.

@@ -164,6 +164,10 @@ void as_cluster(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 			meshlet = cn_buffer(frame.selected_meshlets).Load(meshlet * 4);
 		}
 		Mesh_Record m = load_mesh(d);
+		// An instanced draw's range is of its mesh's meshlets in their order for its level buckets.
+		if ((d.flags & DRAW_INSTANCES) != 0 && m.meshlet_order != 0) {
+			meshlet = cn_buffer(m.meshlet_order - 1).Load(meshlet * 4);
+		}
 		Meshlet c = (Meshlet)0;
 		bool present = true;
 		bool source_absent = false;

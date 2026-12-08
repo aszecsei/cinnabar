@@ -349,6 +349,8 @@ Mesh_Record :: struct {
 	// Where the vertices start in positions and attributes, which only a shader sets, for a meshlet of a page.
 	positions_offset:   u32,
 	attributes_offset:  u32,
+	// One more than the read index of the meshlets' order for instanced draws, 0 for none (see mesh_level_order).
+	meshlet_order:      u32,
 }
 
 // Each group of the scatter pass has this many threads, and each thread copies 16 bytes of a record. Matches
@@ -636,7 +638,7 @@ Cell_Range :: struct {
 	size_of(Instance_Record) == 128 &&
 	size_of(Cull_Item) == 80 &&
 	size_of(Draw_Record) == 32 &&
-	size_of(Mesh_Record) == 80,
+	size_of(Mesh_Record) == 84,
 )
 #assert(
 	size_of(Cull_View) == 128 &&
@@ -2674,6 +2676,7 @@ mesh_record :: proc(mesh: ^Resident_Mesh) -> Mesh_Record {
 		impostor = mesh.impostor != {} ? gpu.read_index(mesh.impostor) : 0,
 		impostor_size = mesh.impostor_size,
 		meshlet_nodes = mesh.meshlet_nodes != {} ? gpu.read_index(mesh.meshlet_nodes) : 0,
+		meshlet_order = mesh.meshlet_order != {} ? gpu.read_index(mesh.meshlet_order) + 1 : 0,
 		impostor_sphere = {
 			mesh.bounds.center.x,
 			mesh.bounds.center.y,

@@ -403,15 +403,17 @@ a_mesh_with_a_hierarchy_streams_its_nodes :: proc(t: ^testing.T) {
 	residency_init(r, &platform, &assets)
 	defer residency_destroy(r)
 
-	// The nodes are a seventh stream, which the mesh waits for as it waits for the rest.
+	// The nodes are a seventh stream, and the meshlets' order from their leaves an eighth, which the mesh waits for as
+	// it waits for the rest.
 	_, ready := resident_mesh(r, guid)
 	testing.expect(t, !ready)
-	testing.expect_value(t, fake.live_buffers, 7)
+	testing.expect_value(t, fake.live_buffers, 8)
 	fake.done_through = fake.next_transfer
 	residency_update(r)
 	mesh, now_ready := resident_mesh(r, guid)
 	testing.expect(t, now_ready)
 	testing.expect(t, mesh.meshlet_nodes != {})
+	testing.expect(t, mesh.meshlet_order != {})
 	testing.expect_value(t, mesh.submeshes[0].node_count, 1)
 	testing.expect_value(t, mesh.submeshes[0].root_count, 1)
 }

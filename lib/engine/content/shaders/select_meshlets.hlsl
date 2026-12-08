@@ -94,7 +94,7 @@ struct Instance_Record {
 };
 
 // Mesh_Record in lib/engine/render/scene.odin is this many bytes, with its meshlet nodes' index at this byte.
-static const uint MESH_RECORD_SIZE = 80;
+static const uint MESH_RECORD_SIZE = 84;
 static const uint MESH_RECORD_FLAGS = 16;
 static const uint MESH_RECORD_NODES = 40;
 static const uint MESH_RECORD_PAGES = 64;
