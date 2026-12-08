@@ -229,6 +229,13 @@ struct Frame_Constants {
 	// The reflection probes' cubes' irradiance (see material_reflections.hlsli): the buffer's read index plus 1, and 0
 	// without the probes.
 	uint reflection_probe_irradiance;
+	// The camera's prepasses' occlusion culling at the meshlets (see cluster_visible in material_mesh.hlsli): last
+	// frame's pyramid's Occlusion_Constants, the buffer's read index plus 1, and 0 in every other view, and the phase,
+	// OCCLUSION_PHASE_EARLY or OCCLUSION_PHASE_LATE.
+	uint previous_occlusion;
+	uint previous_occlusion_offset;
+	uint occlusion_phase;
+	uint padding_occlusion;
 };
 CN_PASS_CONSTANTS(Frame_Constants, frame);
 

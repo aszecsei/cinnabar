@@ -21,6 +21,10 @@ HZB_FORMAT :: gpu.Format.R32_Float
 // late view, which draws what the pyramid shows. Match occlusion.hlsli.
 VIEW_EARLY :: 4
 VIEW_LATE :: 8
+// Frame_Constants.occlusion_phase: the early prepass's, which draws the meshlets that last frame's pyramid shows, and
+// the late prepass's, which draws again those that it hides and this frame's pyramid shows. Match occlusion.hlsli.
+OCCLUSION_PHASE_EARLY :: 1
+OCCLUSION_PHASE_LATE :: 2
 
 // Occlusion_Constants matches Occlusion_Constants in occlusion.hlsli: what cull_draws.hlsl and cull_instances.hlsl
 // test with, in the upload ring.
@@ -74,10 +78,10 @@ Occlusion :: struct {
 	pipeline: Shader_Pipeline,
 }
 
-// Occlusion_State is one view's occlusion culling between frames, in View_State: the pyramid's levels, made again when the
-// view's size changes, each slot's bit of its last frame and of this one, which alternate, and each cell's bits.
+// Occlusion_State is one view's occlusion culling between frames, in View_State: its two pyramids' levels, made again
+// when the view's size changes, each slot's bit of its last frame and of this one, which alternate, and each cell's bits.
 Occlusion_State :: struct {
-	hzb:                [MAX_HZB_LEVELS]gpu.Texture,
+	hzb:                [2][MAX_HZB_LEVELS]gpu.Texture,
 	hzb_levels:         int,
 	hzb_size:           [2]u32,
 	slot_seen:          [2]gpu.Buffer,
@@ -87,6 +91,18 @@ Occlusion_State :: struct {
 	stats:              gpu.Buffer,
 	stats_ring:         Readback_Ring,
 	last_stats:         Cull_Stats,
+	// The pyramid that the last frame built, which the next frame's prepasses test meshlets against while it builds the
+	// other, and nil when neither has been built since they were made.
+	built:              Maybe(Built_Pyramid),
+}
+
+// Built_Pyramid is a frame's depth pyramid, for the next frame's prepasses: which of Occlusion_State.hzb it is, and the
+// constants it was built with. Both prepasses test against it, so it must not change between them: the next frame
+// builds the other. It becomes Occlusion_State.built once its frame has run (see commit_pyramid), so a frame that
+// fails leaves the last one's.
+Built_Pyramid :: struct {
+	index:     int,
+	constants: Occlusion_Constants,
 }
 
 // cull_stats is what the frame's own view's camera drew, a frame or two ago (see Cull_Stats).
@@ -152,6 +168,11 @@ ensure_cull_stats :: proc(r: ^Renderer, v: ^View_State) -> bool {
 @(private)
 Occlusion_Frame :: struct {
 	constants:      gpu.Upload,
+	// The last frame's pyramid's constants, when there is one (see Occlusion_State.built), and its levels.
+	previous:       Maybe(gpu.Upload),
+	previous_hzb:   [MAX_HZB_LEVELS]Texture,
+	// The pyramid that this frame builds, in hzb.
+	pyramid:        Built_Pyramid,
 	late_cull:      gpu.Upload,
 	hzb:            [MAX_HZB_LEVELS]Texture,
 	slot_seen:      Buffer,
@@ -172,8 +193,10 @@ occlusion_destroy :: proc(o: ^Occlusion, platform: ^core.Platform_API) {
 // occlusion_state_destroy frees a view's occlusion culling.
 @(private)
 occlusion_state_destroy :: proc(o: ^Occlusion_State, platform: ^core.Platform_API) {
-	for t in o.hzb[:o.hzb_levels] {
-		platform.gpu_destroy_texture(t)
+	for &pyramid in o.hzb {
+		for t in pyramid[:o.hzb_levels] {
+			platform.gpu_destroy_texture(t)
+		}
 	}
 	for b in ([]gpu.Buffer{o.slot_seen[0], o.slot_seen[1], o.cell_seen, o.stats}) {
 		platform.gpu_destroy_buffer(b)
@@ -197,21 +220,25 @@ occlusion_ready :: proc(f: ^Frame, disabled: bool) -> bool {
 	platform := r.platform
 	size := [2]u32{f.size.x / 2, f.size.y / 2}
 	if size != o.hzb_size || o.hzb_levels == 0 {
-		for t in o.hzb[:o.hzb_levels] {
-			platform.gpu_destroy_texture(t)
+		for &pyramid in o.hzb {
+			for t in pyramid[:o.hzb_levels] {
+				platform.gpu_destroy_texture(t)
+			}
 		}
-		o.hzb_size, o.hzb_levels = size, 0
+		o.hzb_size, o.hzb_levels, o.built = size, 0, nil
 		level_size := size
 		for o.hzb_levels < MAX_HZB_LEVELS {
-			o.hzb[o.hzb_levels] = platform.gpu_create_texture(
-				{
-					size = level_size,
-					format = HZB_FORMAT,
-					usage = {.Sampled, .Storage},
-					label = "depth pyramid",
-				},
-				nil,
-			)
+			for &pyramid in o.hzb {
+				pyramid[o.hzb_levels] = platform.gpu_create_texture(
+					{
+						size = level_size,
+						format = HZB_FORMAT,
+						usage = {.Sampled, .Storage},
+						label = "depth pyramid",
+					},
+					nil,
+				)
+			}
 			o.hzb_levels += 1
 			if level_size == {1, 1} {
 				break
@@ -249,6 +276,8 @@ occlusion_constants :: proc(f: ^Frame) -> bool {
 	g := f.graph
 	// The view's last frame wrote one of the slots' bits; this frame reads it and writes the other.
 	this := f.state.frames & 1
+	built, has_built := o.built.?
+	pyramid := has_built ? 1 - built.index : 0
 	c := Occlusion_Constants {
 		view_projection = f.view_projection,
 		hzb_size        = o.hzb_size,
@@ -260,7 +289,7 @@ occlusion_constants :: proc(f: ^Frame) -> bool {
 		// An orthographic view's w is 1 everywhere, and its near plane clips what is behind it.
 		near            = is_orthographic(f.view) ? 0 : view_near(f.view) * 0.5,
 	}
-	for t, i in o.hzb[:o.hzb_levels] {
+	for t, i in o.hzb[pyramid][:o.hzb_levels] {
 		c.hzb[i] = gpu.read_index(t)
 		of.hzb[i] = import_texture(g, t, .Storage)
 	}
@@ -269,10 +298,33 @@ occlusion_constants :: proc(f: ^Frame) -> bool {
 		return false
 	}
 	of.constants = upload
+	of.previous = nil
+	if has_built {
+		previous: gpu.Upload
+		previous, ok = upload_bytes(
+			r.platform,
+			slice.bytes_from_ptr(&built.constants, size_of(built.constants)),
+		)
+		if !ok {
+			return false
+		}
+		of.previous = previous
+		for t, i in o.hzb[built.index][:o.hzb_levels] {
+			of.previous_hzb[i] = import_texture(g, t, .Storage)
+		}
+	}
+	of.pyramid = Built_Pyramid{pyramid, c}
 	of.slot_seen = import_buffer(g, o.slot_seen[1 - this])
 	of.slot_seen_next = import_buffer(g, o.slot_seen[this])
 	of.cell_seen = import_buffer(g, o.cell_seen)
 	return true
+}
+
+// commit_pyramid makes the frame's pyramid the one that the next frame's prepasses test against.
+@(private = "file")
+commit_pyramid :: proc(data: rawptr) {
+	f := (^Frame)(data)
+	f.state.occlusion.built = f.scene_frame.occlusion.pyramid
 }
 
 // add_occlusion_passes adds what follows the early prepass: the depth pyramid from its depth, the instance sets'
@@ -297,6 +349,7 @@ add_occlusion_passes :: proc(f: ^Frame) {
 		read(g, p, level == 0 ? f.depth : of.hzb[level - 1])
 		write(g, p, of.hzb[level])
 	}
+	on_executed(g, commit_pyramid, f)
 	add_late_instance_passes(f)
 	p := add_compute_pass(g, "cull late draws", cull_late_draws, f)
 	read(g, p, sf.instances)
@@ -321,12 +374,42 @@ add_occlusion_passes :: proc(f: ^Frame) {
 	p = add_render_pass(g, "late prepass", proc(ctx: ^Pass_Context) {
 			f := (^Frame)(ctx.data)
 			draw_scene_view(f, ctx.cb, f.scene_frame.late_view, .Prepass, filter = .No_Particles)
+			draw_scene_view(
+				f,
+				ctx.cb,
+				VIEW_CAMERA,
+				.Prepass,
+				filter = .No_Particles,
+				camera = .Late,
+			)
 		}, f)
 	color(g, p, f.normals, .Load)
 	color(g, p, f.velocity, .Load)
 	color(g, p, f.roughness, .Load)
 	depth(g, p, f.depth, .Load)
 	declare_scene_draws(f, p)
+	declare_pyramid_reads(f, p, .Late)
+}
+
+// declare_pyramid_reads declares the pyramids that a camera pass's amplification shaders test meshlets against (see
+// Camera_Pass): last frame's in the prepasses, and this frame's in the late prepass and the forward pass.
+@(private)
+declare_pyramid_reads :: proc(f: ^Frame, p: Pass, camera: Camera_Pass) {
+	sf := f.scene_frame
+	if sf == nil || !sf.occluding {
+		return
+	}
+	levels := f.state.occlusion.hzb_levels
+	if (camera == .Early || camera == .Late) && sf.occlusion.previous != nil {
+		for t in sf.occlusion.previous_hzb[:levels] {
+			read(f.graph, p, t)
+		}
+	}
+	if camera == .Late || camera == .Forward {
+		for t in sf.occlusion.hzb[:levels] {
+			read(f.graph, p, t)
+		}
+	}
 }
 
 // Hzb_Step is a pyramid level's pass's data, in frame memory.
@@ -342,15 +425,16 @@ run_hzb_level :: proc(ctx: ^Pass_Context) {
 	f, level := step.frame, step.level
 	g := ctx.graph
 	o := &f.state.occlusion
+	hzb := &f.scene_frame.occlusion.hzb
 	push := Hzb_Push {
-		output = gpu.write_index(o.hzb[level]),
+		output = gpu.write_index(gpu_texture(g, hzb[level])),
 		size   = level_size(o.hzb_size, level),
 	}
 	if level == 0 {
 		push.source, push.source_size = gpu.read_index(gpu_texture(g, f.depth)), f.size
 	} else {
 		push.source, push.source_size =
-			gpu.read_index(o.hzb[level - 1]), level_size(o.hzb_size, level - 1)
+			gpu.read_index(gpu_texture(g, hzb[level - 1])), level_size(o.hzb_size, level - 1)
 	}
 	gpu.cmd_set_pipeline(ctx.cb, f.renderer.scene.occlusion.pipeline.pipeline)
 	gpu.cmd_push_constants(ctx.cb, &push)

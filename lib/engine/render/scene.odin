@@ -256,6 +256,13 @@ Frame_Constants :: struct {
 	// The reflection probes' cubes' irradiance (see reflection_probe_constants): the buffer's read index plus 1, and 0
 	// without the probes.
 	reflection_probe_irradiance:  u32,
+	// The camera's prepasses' occlusion culling at the meshlets (see Camera_Pass): last frame's pyramid's
+	// Occlusion_Constants, the buffer's read index plus 1, and 0 in every other view, and the phase,
+	// OCCLUSION_PHASE_EARLY or OCCLUSION_PHASE_LATE.
+	previous_occlusion:           u32,
+	previous_occlusion_offset:    u32,
+	occlusion_phase:              u32,
+	_:                            u32,
 }
 
 // Material_Push matches Material_Push in material_common.hlsli: the forward pass's textures that exist only once the
@@ -642,7 +649,7 @@ Cell_Range :: struct {
 )
 #assert(
 	size_of(Cull_View) == 128 &&
-	size_of(Frame_Constants) == 1008 &&
+	size_of(Frame_Constants) == 1024 &&
 	size_of(Cull_Constants) == 144,
 )
 #assert(size_of(Instance_Set_Record) == 112 && size_of(Instance_Cull_Constants) == 112)
@@ -737,6 +744,20 @@ Bin_Filter :: enum u8 {
 	Particles,
 }
 
+// Camera_Pass is which of the camera's opaque passes draws its view, for occlusion culling at the meshlets, which only
+// a frame that culls by occlusion has (see docs/rendering/gpu-scene.md#occlusion-culling). The late view has its own.
+Camera_Pass :: enum u8 {
+	// Every other pass, which tests no meshlet against a pyramid.
+	Other,
+	// The early prepass, which draws the meshlets that last frame's pyramid shows, when there is one.
+	Early,
+	// The late prepass, which draws the meshlets that last frame's pyramid hides and this frame's shows, after the late
+	// view, and draws nothing without last frame's pyramid.
+	Late,
+	// The forward pass, which draws the meshlets that this frame's pyramid shows.
+	Forward,
+}
+
 // Scene_Frame is what one frame's GPU scene passes need, in frame memory.
 @(private)
 Scene_Frame :: struct {
@@ -787,6 +808,8 @@ Scene_Frame :: struct {
 	// With occlusion culling, the late view after them, and the views that have draws: the late view's too.
 	occluding:            bool,
 	late_view:            int,
+	// The camera's constants in its passes that cull meshlets by occlusion, with nothing for the others (see Camera_Pass).
+	camera_passes:        [Camera_Pass]gpu.Upload,
 	draw_views:           int,
 	occlusion:            Occlusion_Frame,
 	// The camera's tally (see Cull_Stats).
@@ -1923,7 +1946,8 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		cull.occlusion, cull.occlusion_offset =
 			gpu.read_index(sf.occlusion.constants.buffer), sf.occlusion.constants.offset
 		// The late view's constants are the camera's, with the occlusion constants for its meshlets.
-		late := (^Frame_Constants)(raw_data(sf.view_constants[VIEW_CAMERA].data))^
+		camera := (^Frame_Constants)(raw_data(sf.view_constants[VIEW_CAMERA].data))^
+		late := camera
 		late.occlusion, late.occlusion_offset = cull.occlusion + 1, cull.occlusion_offset
 		sf.view_constants[sf.late_view], ok = platform.gpu_upload(
 			size_of(Frame_Constants),
@@ -1934,6 +1958,30 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 			return
 		}
 		(^Frame_Constants)(raw_data(sf.view_constants[sf.late_view].data))^ = late
+		// The forward pass draws the camera's view against the pyramid too: a meshlet behind the early prepass's depth
+		// is behind the depth that the prepasses leave, which its Equal test draws against.
+		sf.camera_passes[.Forward] = sf.view_constants[sf.late_view]
+		if previous, has := sf.occlusion.previous.?; has {
+			early := camera
+			early.previous_occlusion = gpu.read_index(previous.buffer) + 1
+			early.previous_occlusion_offset = previous.offset
+			early.occlusion_phase = OCCLUSION_PHASE_EARLY
+			redo := early
+			redo.occlusion, redo.occlusion_offset = late.occlusion, late.occlusion_offset
+			redo.occlusion_phase = OCCLUSION_PHASE_LATE
+			for pass in ([]Camera_Pass{.Early, .Late}) {
+				sf.camera_passes[pass], ok = platform.gpu_upload(
+					size_of(Frame_Constants),
+					gpu.PASS_CONSTANTS_ALIGN,
+				)
+				if !ok {
+					sf.items = nil
+					return
+				}
+				(^Frame_Constants)(raw_data(sf.camera_passes[pass].data))^ =
+					pass == .Early ? early : redo
+			}
+		}
 	}
 	if len(sf.sets) > 0 {
 		cull.instance_counters = gpu.read_index(s.instance_counters)
@@ -3200,9 +3248,16 @@ draw_scene_view :: proc(
 	pass: format.Material_Pass,
 	group := Bin_Group.Opaque,
 	filter := Bin_Filter.All,
+	camera := Camera_Pass.Other,
 ) {
 	sf := f.scene_frame
 	if sf == nil || len(sf.items) == 0 || view >= sf.draw_views {
+		return
+	}
+	constants := sf.view_constants[view]
+	if view == VIEW_CAMERA && sf.camera_passes[camera].data != nil {
+		constants = sf.camera_passes[camera]
+	} else if camera == .Late {
 		return
 	}
 	g := f.graph
@@ -3248,13 +3303,17 @@ draw_scene_view :: proc(
 		if impostors {
 			pipelines[1] = p.pipelines[format.material_impostor_pass(pass)]
 		}
+		// The late prepass draws again only what the amplification shaders cull: the rest drew in the early one.
+		if camera == .Late && !mesh_path {
+			continue
+		}
 		first := u32(view * sf.draws_per_view) + sf.bin_offsets[bin]
 		for pipeline in pipelines {
 			if pipeline == {} {
 				continue
 			}
 			gpu.cmd_set_pipeline(cb, pipeline)
-			gpu.cmd_set_pass_constants(cb, sf.view_constants[view])
+			gpu.cmd_set_pass_constants(cb, constants)
 			if pushes {
 				gpu.cmd_push_constants(cb, &push)
 			}
