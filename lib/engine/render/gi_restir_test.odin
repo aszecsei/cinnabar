@@ -45,14 +45,14 @@ the_restir_fit_keeps_every_view_within_a_hit_batch :: proc(t: ^testing.T) {
 		tile, _ := restir_fit(size, GI_RESTIR_PARAMS[.Ultra])
 		return tile
 	}
-	testing.expect_value(t, fit({2560, 1440}), [2]u32{1, 1})
-	testing.expect_value(t, fit({3840, 2160}), [2]u32{2, 1})
+	testing.expect_value(t, fit({2560, 1440}), [2]u32{2, 2})
+	testing.expect_value(t, fit({3840, 2160}), [2]u32{2, 2})
 	testing.expect_value(t, fit({7680, 4320}), [2]u32{4, 2})
-	// Ultra's reservoirs at 1080p: both halves of the history and the spatial pass's.
+	// Ultra's reservoirs at 1080p, one a tile of 2 x 2: both halves of the history and the spatial pass's.
 	testing.expect_value(
 		t,
 		restir_bytes({1920, 1080}, GI_RESTIR_PARAMS[.Ultra]),
-		1920 * 1080 * RESTIR_RESERVOIR_SIZE * 3,
+		960 * 540 * RESTIR_RESERVOIR_SIZE * 3,
 	)
 }
 
@@ -201,6 +201,7 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		cache: ^Texture_Cache,
 		instances, exposure: gpu.Buffer,
 		settings: Gi_Settings,
+		size := [2]u32{64, 32},
 	) -> (
 		run: Run,
 	) {
@@ -212,7 +213,7 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 			renderer = r,
 			state    = &r.view,
 			graph    = &g,
-			size     = {64, 32},
+			size     = size,
 		}
 		f.lights = new(Light_Frame, platform.frame_allocator)
 		f.depth = create_texture(&g, {size = f.size, format = DEPTH_FORMAT, label = "depth"})
@@ -333,16 +334,20 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 	}
 	testing.expect_value(t, r.view.gi.restir.frame, 3)
 
-	// Another level's reservoirs are of another size, and start over. Last frame's light is at the frame's size, and
-	// the forward pass still reads it.
+	// Every level's tile is 2 x 2, so another level's reservoirs are of the same size and go on, and the forward pass
+	// still reads last frame's light.
 	settings.level = .Ultra
 	run := run_frame(t, r, &cache, instances, exposure, settings)
-	testing.expect(t, run.ran && !run.valid && run.lag)
+	testing.expect(t, run.ran && run.valid && run.lag)
 	testing.expect_value(
 		t,
 		run.passes["gi restir filter"],
 		int(GI_RESTIR_PARAMS[.Ultra].filter_passes),
 	)
+	free_all(platform.frame_allocator)
+	// A frame of another size has reservoirs of another size, which start over, and no last frame's light to read.
+	run = run_frame(t, r, &cache, instances, exposure, settings, {96, 32})
+	testing.expect(t, run.ran && !run.valid && !run.lag)
 	free_all(platform.frame_allocator)
 
 	// A vendor's denoiser takes the filter's place, and its history goes on from each frame into the next.
