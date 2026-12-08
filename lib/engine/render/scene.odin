@@ -366,6 +366,9 @@ Mesh_Record :: struct {
 	attributes_offset:  u32,
 	// One more than the read index of the meshlets' order for instanced draws, 0 for none (see mesh_level_order).
 	meshlet_order:      u32,
+	// The mesh's box, whose outline the impostor's quad covers.
+	impostor_box_min:   [3]f32,
+	impostor_box_max:   [3]f32,
 }
 
 // Each group of the scatter pass has this many threads, and each thread copies 16 bytes of a record. Matches
@@ -653,7 +656,7 @@ Cell_Range :: struct {
 	size_of(Instance_Record) == 128 &&
 	size_of(Cull_Item) == 80 &&
 	size_of(Draw_Record) == 32 &&
-	size_of(Mesh_Record) == 84,
+	size_of(Mesh_Record) == 108,
 )
 #assert(
 	size_of(Cull_View) == 128 &&
@@ -2769,6 +2772,8 @@ mesh_record :: proc(mesh: ^Resident_Mesh) -> Mesh_Record {
 			mesh.bounds.center.z,
 			mesh.bounds.radius,
 		},
+		impostor_box_min = mesh.bounds.min,
+		impostor_box_max = mesh.bounds.max,
 	}
 }
 
