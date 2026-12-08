@@ -111,7 +111,8 @@ struct Frame_Constants {
 	// docs/rendering/gpu-scene.md#instanced-meshes).
 	uint visible_instances;
 	// The late view's occlusion constants in the upload ring, which its amplification shaders test each meshlet
-	// against (see occlusion.hlsli): the buffer's index plus 1, and 0 in every other view.
+	// against (see occlusion.hlsli), and its impostors' pixel shaders each pixel (see impostor_pyramid_depth in
+	// material_impostor.hlsli): the buffer's index plus 1, and 0 in every other view.
 	uint occlusion;
 	uint occlusion_offset;
 	// The meshlets that select_meshlets.hlsl picked, which a draw with DRAW_SELECTED reads.

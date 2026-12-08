@@ -225,18 +225,44 @@ bool impostor_surface(Impostor_Varyings i, float bias, out Impostor_Surface hit)
 	return true;
 }
 
-// The camera's passes write a depth no nearer than the quad's, which is in front of the sphere, so that the device tests
-// the quad's depth before it runs the pixel shader. The surface is behind the quad on the pixel's ray, but the steps
-// that find it may put it in front of the quad where a ray grazes the sphere, and the depth stays on the quad there.
+// The camera's passes write a depth no nearer than the quad's, which is in front of the sphere. The surface is behind
+// the quad on the pixel's ray, but the steps that find it may put it in front of the quad where a ray grazes the
+// sphere, and the depth stays on the quad there. The device still tests each pixel's depth after the shader, which
+// writes it, so the late prepass and the forward pass test the pixels themselves (see impostor_pyramid_depth).
 struct Impostor_Targets {
 	float4 color : SV_Target0;
 	uint id : SV_Target1;
 	float depth : SV_DepthLessEqual;
 };
 
+// impostor_pyramid_depth is the depth at a pixel that the late prepass's and the forward pass's depth test rejects
+// whatever is behind: these passes draw against this frame's depth pyramid, whose first level has the farthest depth of
+// the early prepass under each of its texels, and the depth that they test against is no farther. Since an impostor's
+// pixel shader writes its pixels' depth, the device tests them after the shader, so the shaders discard what the test
+// would reject: the quad's depth before the search, and the surface's after it (see
+// docs/rendering/gpu-scene.md#impostors). A pass without this frame's pyramid, such as the early prepass, gets 0, the
+// far plane, which no depth is behind.
+float impostor_pyramid_depth(float2 pixel) {
+	if (frame.occlusion == 0) {
+		return 0;
+	}
+	Occlusion_Constants o = load_occlusion(frame.occlusion - 1, frame.occlusion_offset);
+	uint2 texel = min(uint2(pixel) / 2, o.hzb_size - 1);
+	Texture2D<float4> pyramid = cn_texture(o.hzb[0]);
+	return pyramid.Load(int3(texel, 0)).r;
+}
+
 Impostor_Targets ps_impostor_forward(Impostor_Varyings i) {
+	float farthest = impostor_pyramid_depth(i.position.xy);
+	if (i.position.z < farthest) {
+		discard;
+	}
 	Impostor_Surface hit;
 	if (!impostor_surface(i, 0, hit)) {
+		discard;
+	}
+	float depth = min(hit.depth, i.position.z);
+	if (depth < farthest) {
 		discard;
 	}
 	Surface s = evaluate(hit.inputs);
@@ -246,7 +272,7 @@ Impostor_Targets ps_impostor_forward(Impostor_Varyings i) {
 	Impostor_Targets o;
 	o.color = float4(forward_color(hit.v, hit.inputs, s, 1), 1);
 	o.id = hit.v.id;
-	o.depth = min(hit.depth, i.position.z);
+	o.depth = depth;
 	return o;
 }
 
@@ -258,8 +284,16 @@ struct Impostor_Prepass_Targets {
 };
 
 Impostor_Prepass_Targets ps_impostor_prepass(Impostor_Varyings i) {
+	float farthest = impostor_pyramid_depth(i.position.xy);
+	if (i.position.z < farthest) {
+		discard;
+	}
 	Impostor_Surface hit;
 	if (!impostor_surface(i, 0, hit)) {
+		discard;
+	}
+	float depth = min(hit.depth, i.position.z);
+	if (depth < farthest) {
 		discard;
 	}
 	Surface s = evaluate(hit.inputs);
@@ -272,7 +306,7 @@ Impostor_Prepass_Targets ps_impostor_prepass(Impostor_Varyings i) {
 	float4 previous = mul(frame.previous_view_projection, float4(hit.previous, 1));
 	o.velocity = (current.xy / current.w - frame.jitter - previous.xy / previous.w) * float2(0.5, -0.5);
 	o.roughness = float2(shading_roughness(s), hit.v.untraced);
-	o.depth = min(hit.depth, i.position.z);
+	o.depth = depth;
 	return o;
 }
 

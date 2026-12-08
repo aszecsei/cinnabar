@@ -138,7 +138,8 @@ Frame_Constants :: struct {
 	// docs/rendering/gpu-scene.md#instanced-meshes).
 	visible_instances:            u32,
 	// The late view's Occlusion_Constants in the upload ring, which its amplification shaders test each meshlet
-	// against (see occlusion.odin): the buffer's read index plus 1, and 0 in every other view.
+	// against (see occlusion.odin), and its impostors' pixel shaders each pixel: the buffer's read index plus 1, and 0
+	// in every other view.
 	occlusion:                    u32,
 	occlusion_offset:             u32,
 	// The meshlets that select meshlets picked, which a draw with DRAW_SELECTED reads (see meshlet_select.odin).
@@ -745,8 +746,9 @@ Bin_Filter :: enum u8 {
 	Particles,
 }
 
-// Camera_Pass is which of the camera's opaque passes draws its view, for occlusion culling at the meshlets, which only
-// a frame that culls by occlusion has (see docs/rendering/gpu-scene.md#occlusion-culling). The late view has its own.
+// Camera_Pass is which of the camera's opaque passes draws its view, for occlusion culling at the meshlets and at the
+// impostors' pixels, which only a frame that culls by occlusion has (see
+// docs/rendering/gpu-scene.md#occlusion-culling). The late view has its own.
 Camera_Pass :: enum u8 {
 	// Every other pass, which tests no meshlet against a pyramid.
 	Other,
@@ -1972,7 +1974,8 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		}
 		cull.occlusion, cull.occlusion_offset =
 			gpu.read_index(sf.occlusion.constants.buffer), sf.occlusion.constants.offset
-		// The late view's constants are the camera's, with the occlusion constants for its meshlets.
+		// The late view's constants are the camera's, with the occlusion constants for its meshlets and its impostors'
+		// pixels.
 		camera := (^Frame_Constants)(raw_data(sf.view_constants[VIEW_CAMERA].data))^
 		late := camera
 		late.occlusion, late.occlusion_offset = cull.occlusion + 1, cull.occlusion_offset

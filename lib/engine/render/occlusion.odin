@@ -398,8 +398,9 @@ add_occlusion_passes :: proc(f: ^Frame) {
 	declare_pyramid_reads(f, p, .Late)
 }
 
-// declare_pyramid_reads declares the pyramids that a camera pass's amplification shaders test meshlets against (see
-// Camera_Pass): last frame's in the prepasses, and this frame's in the late prepass and the forward pass.
+// declare_pyramid_reads declares the pyramids that a camera pass tests against (see Camera_Pass): last frame's in the
+// prepasses, whose amplification shaders test meshlets against it, and this frame's in the late prepass and the forward
+// pass, whose amplification shaders test meshlets and whose impostors' pixel shaders test pixels against it.
 @(private)
 declare_pyramid_reads :: proc(f: ^Frame, p: Pass, camera: Camera_Pass) {
 	sf := f.scene_frame
