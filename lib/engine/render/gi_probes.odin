@@ -795,7 +795,7 @@ add_hit_light_passes :: proc(
 		)
 		read(g, pass, hits)
 		read(g, pass, surfaces)
-		read(g, pass, f.depth)
+		read_queue_depth(g, pass, f)
 		read(g, pass, f.normals)
 		read(g, pass, inputs.lit.previous)
 		if shaded.transmit != 0 {
@@ -918,7 +918,7 @@ run_probe_pass :: proc(ctx: ^Pass_Context) {
 		push.exposure = gpu.read_index(gpu_buffer(g, f.exposure))
 	}
 	if step.pass == .Screen {
-		push.depth = gpu.read_index(gpu_texture(g, f.depth))
+		push.depth, _ = queue_depth_indices(g, f)
 		push.normals = gpu.read_index(gpu_texture(g, f.normals))
 		if inputs.lit.valid {
 			push.lit = gpu.read_index(gpu_texture(g, inputs.lit.previous))

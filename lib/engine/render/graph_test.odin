@@ -939,6 +939,295 @@ compute_queue_reads_change_layouts_on_the_other_queue :: proc(t: ^testing.T) {
 }
 
 @(test)
+reads_on_both_queues_run_side_by_side :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	// The global illumination's shape: the compute queue reads the prepass's normals, and so does a graphics pass
+	// before the world pass, which reads the compute queue's light.
+	g := begin(&f.platform, &f.cache)
+	target := import_texture(&g, null.frame_target(), .Color)
+	normals := create_texture(&g, {size = SIZE, format = .RGBA16_Float, label = "normals"})
+	light := create_texture(&g, {size = SIZE, format = .R16_Float, label = "light"})
+	shadows := create_texture(&g, {size = SIZE, format = .R16_Float, label = "shadows"})
+	blurred := create_texture(&g, {size = SIZE, format = .RGBA16_Float, label = "blurred"})
+	p := add_render_pass(&g, "prepass", nothing)
+	color(&g, p, normals, .Clear)
+	p = add_compute_pass(&g, "light", nothing, queue = .Compute)
+	read(&g, p, normals)
+	write(&g, p, light)
+	p = add_compute_pass(&g, "shadow", nothing)
+	read(&g, p, normals)
+	write(&g, p, shadows)
+	p = add_render_pass(&g, "blur", nothing)
+	read(&g, p, shadows)
+	color(&g, p, blurred, .Clear)
+	p = add_render_pass(&g, "world", nothing)
+	read(&g, p, light)
+	read(&g, p, blurred)
+	color(&g, p, target, .Clear)
+
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	// The shadow pass does not wait for the compute queue's read, and the world pass starts its own submission, so only
+	// it waits for the light.
+	testing.expect_value(t, len(subs), 4)
+	if len(subs) != 4 {
+		return
+	}
+	queues := [4]gpu.Queue{.Graphics, .Compute, .Graphics, .Graphics}
+	waits := [4]gpu.Queues{{}, {.Graphics}, {}, {.Compute}}
+	for s, i in subs {
+		testing.expect_value(t, s.queue, queues[i])
+		testing.expect_value(t, s.wait_for, waits[i])
+	}
+	// The prepass leaves the normals readable after its work, so the shadow pass needs no barrier for them.
+	shadow := inspect(subs[2].buffers[:1], f.platform.frame_allocator)
+	for b in shadow.textures {
+		testing.expect(
+			t,
+			b.texture != gpu_texture(&g, normals),
+			"the shadow pass has a barrier for the normals",
+		)
+	}
+	// The blurred texture could take the normals' texture after the shadow pass, but the compute queue may still read
+	// them.
+	testing.expect(
+		t,
+		gpu_texture(&g, blurred) != gpu_texture(&g, normals),
+		"a texture took one that the compute queue may still read",
+	)
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+}
+
+@(test)
+a_change_waits_for_reads_on_the_other_queue :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	g := begin(&f.platform, &f.cache)
+	target := import_texture(&g, null.frame_target(), .Color)
+	normals := create_texture(&g, {size = SIZE, format = .RGBA16_Float, label = "normals"})
+	light := create_texture(&g, {size = SIZE, format = .R16_Float, label = "light"})
+	shadows := create_texture(&g, {size = SIZE, format = .R16_Float, label = "shadows"})
+	p := add_render_pass(&g, "prepass", nothing)
+	color(&g, p, normals, .Clear)
+	p = add_compute_pass(&g, "light", nothing, queue = .Compute)
+	read(&g, p, normals)
+	write(&g, p, light)
+	p = add_compute_pass(&g, "shadow", nothing)
+	read(&g, p, normals)
+	write(&g, p, shadows)
+	p = add_render_pass(&g, "decals", nothing)
+	read(&g, p, shadows)
+	color(&g, p, normals, .Load)
+	p = add_render_pass(&g, "world", nothing)
+	read(&g, p, light)
+	read(&g, p, normals)
+	color(&g, p, target, .Clear)
+
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	// The decals write the normals, so they wait for the compute queue's read of them.
+	testing.expect_value(t, len(subs), 4)
+	if len(subs) != 4 {
+		return
+	}
+	waits := [4]gpu.Queues{{}, {.Graphics}, {}, {.Compute}}
+	for s, i in subs {
+		testing.expect_value(t, s.wait_for, waits[i])
+	}
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+}
+
+@(test)
+a_queue_keeps_its_own_barriers_beside_the_other_queues_reads :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	counts := null.create_buffer({size = 64, usage = {.Storage}}, nil)
+	defer null.destroy_buffer(counts)
+	g := begin(&f.platform, &f.cache)
+	target := import_texture(&g, null.frame_target(), .Color)
+	buffer := import_buffer(&g, counts)
+	light := create_texture(&g, {size = SIZE, format = .R16_Float, label = "light"})
+	p := add_compute_pass(&g, "count", nothing)
+	write(&g, p, buffer)
+	p = add_compute_pass(&g, "light", nothing, queue = .Compute)
+	read(&g, p, buffer)
+	write(&g, p, light)
+	p = add_compute_pass(&g, "compact", nothing)
+	read(&g, p, buffer)
+	keep_pass(&g, p)
+	p = add_render_pass(&g, "world", nothing)
+	read(&g, p, light)
+	color(&g, p, target, .Clear)
+
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(subs), 4)
+	if len(subs) != 4 {
+		return
+	}
+	// The compact pass does not wait for the compute queue's read, but it waits for its own queue's write.
+	testing.expect_value(t, subs[2].wait_for, gpu.Queues{})
+	compact := inspect(subs[2].buffers[:1], f.platform.frame_allocator)
+	found := false
+	for b in compact.buffers {
+		if b.buffer == counts {
+			found = true
+			testing.expect(
+				t,
+				b.access_before & gpu.WRITE_ACCESSES != {},
+				"the barrier does not wait for the write",
+			)
+		}
+	}
+	testing.expect(t, found, "the compact pass has no barrier after the count pass's write")
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+}
+
+@(test)
+the_last_barriers_wait_alone_for_the_compute_queue :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	field := null.create_texture(
+		{size = SIZE, format = .RGBA16_Float, usage = {.Sampled, .Storage}, label = "field"},
+		nil,
+	)
+	defer null.destroy_texture(field)
+	g := begin(&f.platform, &f.cache)
+	target := import_texture(&g, null.frame_target(), .Color)
+	imported := import_texture(&g, field, .Storage)
+	p := add_compute_pass(&g, "sample", nothing, queue = .Compute)
+	read(&g, p, imported)
+	keep_pass(&g, p)
+	p = add_render_pass(&g, "draw", nothing)
+	color(&g, p, target, .Clear)
+
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	// The field returns to its resting layout after the compute queue's read, in a submission of its own, so the draw
+	// does not wait for the compute queue.
+	testing.expect_value(t, len(subs), 3)
+	if len(subs) != 3 {
+		return
+	}
+	queues := [3]gpu.Queue{.Compute, .Graphics, .Graphics}
+	waits := [3]gpu.Queues{{}, {}, {.Compute}}
+	for s, i in subs {
+		testing.expect_value(t, s.queue, queues[i])
+		testing.expect_value(t, s.wait_for, waits[i])
+	}
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+}
+
+@(test)
+last_frames_history_is_read_on_both_queues_side_by_side :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	// The compute queue reads last frame's history and writes this frame's, and the world pass reads last frame's too.
+	frame :: proc(f: ^Fixture) -> (g: Graph, h: History, temporal: Pass) {
+		g = begin(&f.platform, &f.cache)
+		target := import_texture(&g, null.frame_target(), .Color)
+		h = history_texture(&g, {size = SIZE, format = .RGBA16_Float, label = "light"})
+		temporal = add_compute_pass(&g, "temporal", nothing, queue = .Compute)
+		read(&g, temporal, h.previous)
+		write(&g, temporal, h.current)
+		p := add_render_pass(&g, "world", nothing)
+		read(&g, p, h.previous)
+		color(&g, p, target, .Clear)
+		return
+	}
+
+	g, h, _ := frame(&f)
+	testing.expect(t, !h.valid)
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	// Without a valid history, the first barriers discard the textures, which may be new.
+	if len(subs) > 0 && subs[0].queue == .Compute {
+		temporal := inspect(subs[0].buffers[:1], f.platform.frame_allocator)
+		found := 0
+		for b in temporal.textures {
+			if b.texture == gpu_texture(&g, h.previous) ||
+			   b.texture == gpu_texture(&g, h.current) {
+				testing.expect_value(t, b.layout_before, gpu.Texture_Layout.Undefined)
+				found += 1
+			}
+		}
+		testing.expect_value(t, found, 2)
+	} else {
+		testing.fail_now(t, "the compute queue's pass comes first")
+	}
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+	virtual.arena_free_all(&f.arena)
+	// A frame that executes writes the history, which the frame after it reads.
+	g, h, _ = frame(&f)
+	testing.expect(t, execute(&g))
+	null.end_frame()
+	virtual.arena_free_all(&f.arena)
+
+	g, h, _ = frame(&f)
+	testing.expect(t, h.valid)
+	subs, ok = record(&g)
+	testing.expect(t, ok)
+	// Last frame's history rests in the sampled layout, so neither read changes it, and the world pass does not wait.
+	// Only the last barriers, which return this frame's to the sampled layout, wait for the compute queue.
+	testing.expect_value(t, len(subs), 3)
+	if len(subs) != 3 {
+		return
+	}
+	queues := [3]gpu.Queue{.Compute, .Graphics, .Graphics}
+	waits := [3]gpu.Queues{{}, {}, {.Compute}}
+	for s, i in subs {
+		testing.expect_value(t, s.queue, queues[i])
+		testing.expect_value(t, s.wait_for, waits[i])
+	}
+	for i in 0 ..< 2 {
+		pass := inspect(subs[i].buffers[:1], f.platform.frame_allocator)
+		for b in pass.textures {
+			testing.expect(
+				t,
+				b.texture != gpu_texture(&g, h.previous),
+				"a pass has a barrier for last frame's history",
+			)
+		}
+	}
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+	virtual.arena_free_all(&f.arena)
+}
+
+@(test)
 history_textures_swap_every_frame_and_start_over_when_skipped_or_resized :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
 	f: Fixture

@@ -90,6 +90,8 @@ Renderer :: struct {
 	// The spatiotemporal blue noise that the ambient occlusion and the screen-space and traced reflections sample.
 	blue_noise:             Blue_Noise,
 	ao:                     Ao_Passes,
+	// The copy of the prepass's depth for the compute queue (see queue_depth.odin).
+	queue_depth:            Shader_Pipeline,
 	gi:                     Gi_Passes,
 	// The screen-space reflections (see screen_reflections.odin).
 	ssr:                    Screen_Reflections,
@@ -393,6 +395,9 @@ Frame :: struct {
 	scene:                    Texture,
 	ids:                      Texture,
 	depth:                    Texture,
+	// The prepass's depth and stencil for the compute queue's passes, or zero without the copy (see queue_depth.odin).
+	queue_depth:              Texture,
+	queue_stencil:            Texture,
 	normals:                  Texture,
 	velocity:                 Texture,
 	// Each pixel's roughness from the prepass, ROUGHNESS_NONE where it drew nothing.
@@ -579,6 +584,7 @@ renderer_init :: proc(
 	previews_init(&r.previews, r)
 	blue_noise_init(&r.blue_noise)
 	ao_init(&r.ao)
+	r.queue_depth = shader_pipeline(QUEUE_DEPTH_SHADER)
 	gi_init(&r.gi)
 	screen_reflections_init(&r.ssr)
 	traced_reflections_init(&r.rtr)
@@ -644,6 +650,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	ray_scene_destroy(&r.ray_scene, r.platform)
 	previews_destroy(&r.previews, r)
 	ao_destroy(&r.ao, r.platform)
+	destroy_shader_pipeline(&r.queue_depth, r.platform)
 	gi_destroy(&r.gi, r.platform)
 	screen_reflections_destroy(&r.ssr, r.platform)
 	traced_reflections_destroy(&r.rtr, r.platform)
@@ -998,6 +1005,8 @@ draw_view :: proc(
 	}
 	// The cloud shadow map first: the passes that light the world from here on read it.
 	add_cloud_shadow_passes(f)
+	// After the last pass that writes the depth, and before the first compute-queue pass that reads it.
+	add_queue_depth(f)
 	add_ao_passes(f, settings.ambient_occlusion)
 	// The emitters before every pass that lights hits, which samples them.
 	f.emitters = add_gi_emitter_passes(f)
@@ -1166,6 +1175,13 @@ sync_frame_pipelines :: proc(r: ^Renderer, mode: gpu.Output_Mode, sdr: bool) {
 	}
 	sync_post_pipelines(r, force)
 	sync_ao_pipelines(r, force)
+	sync_compute_pipeline(
+		&r.queue_depth,
+		r.platform,
+		r.residency.assets,
+		{label = "queue depth"},
+		force,
+	)
 	sync_gi_pipelines(r, force)
 	sync_screen_reflections(r, force)
 	sync_traced_reflections(r, force)

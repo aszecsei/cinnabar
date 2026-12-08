@@ -373,7 +373,7 @@ add_ssr_depth :: proc(f: ^Frame) {
 	}
 	sf.depth[0] = {f, true}
 	p := add_compute_pass(g, "reflections depth", run_ssr_depth, &sf.depth[0], queue = .Compute)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	for level in sf.levels[:5] {
 		write(g, p, level)
 	}
@@ -441,7 +441,7 @@ add_screen_reflection_lit :: proc(f: ^Frame) {
 @(private)
 declare_ssr_surface :: proc(f: ^Frame, p: Pass) {
 	g := f.graph
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, f.roughness)
 }
@@ -451,9 +451,7 @@ declare_ssr_surface :: proc(f: ^Frame, p: Pass) {
 ssr_constants :: proc(ctx: ^Pass_Context, f: ^Frame) -> Ssr_Constants {
 	g := ctx.graph
 	c := f.ssr.constants
-	depth := gpu_texture(g, f.depth)
-	c.depth = gpu.read_index(depth)
-	c.stencil = gpu.stencil_index(depth)
+	c.depth, c.stencil = queue_depth_indices(g, f)
 	c.normals = gpu.read_index(gpu_texture(g, f.normals))
 	c.roughness = gpu.read_index(gpu_texture(g, f.roughness))
 	c.sampler_index = gpu.sampler_index(f.renderer.post.sampler)
@@ -490,9 +488,7 @@ run_ssr_depth :: proc(ctx: ^Pass_Context) {
 	c.first = u32(d.first)
 	first, last := 0, 4
 	if d.first {
-		depth := gpu_texture(g, f.depth)
-		c.depth = gpu.read_index(depth)
-		c.stencil = gpu.stencil_index(depth)
+		c.depth, c.stencil = queue_depth_indices(g, f)
 	} else {
 		c.source = gpu.read_index(gpu_texture(g, sf.levels[4]))
 		first, last = 5, 8

@@ -194,9 +194,11 @@ Ao_Denoise_Push :: struct {
 }
 
 // Ao_Frame is what one view's ambient occlusion passes need, in frame memory: the camera's, in Frame.ao, or a
-// reflection probe capture's face's (see ao_face). depth, normals and marks are the view's prepass's, output is the
-// denoiser's result, which the view's forward pass reads, and queue and names are the passes' queue and names: the
-// depth's, the search's and the denoiser's. A view without marks has no untraced levels, and its reach is the radius.
+// reflection probe capture's face's (see ao_face). depth, normals and marks are the view's prepass's. The camera's
+// depth is the compute queue's copy when the frame has one, and stencil the copy of its stencil (see queue_depth.odin),
+// or zero to read the depth's own stencil plane. output is the denoiser's result, which the view's forward pass reads,
+// and queue and names are the passes' queue and names: the depth's, the search's and the denoiser's. A view without
+// marks has no untraced levels, and its reach is the radius.
 @(private)
 Ao_Frame :: struct {
 	frame:           ^Frame,
@@ -207,6 +209,7 @@ Ao_Frame :: struct {
 	queue:           gpu.Queue,
 	size:            [2]u32,
 	depth:           Texture,
+	stencil:         Texture,
 	normals:         Texture,
 	marks:           Texture,
 	levels:          [AO_DEPTH_LEVELS]Texture,
@@ -322,7 +325,8 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		names         = {"gtao depth", AO_SEARCH_LABELS[settings.technique], "gtao denoise"},
 		queue         = .Compute,
 		size          = f.size,
-		depth         = f.depth,
+		depth         = f.queue_depth != 0 ? f.queue_depth : f.depth,
+		stencil       = f.queue_stencil,
 		normals       = f.normals,
 		marks         = wanted.meters < radius ? f.roughness : 0,
 		denoise_count = temporal ? AO_DENOISE_PASSES_TEMPORAL : AO_DENOISE_PASSES,
@@ -394,7 +398,7 @@ ao_face :: proc(f: ^Frame, axes: [3][3]f32, size: u32, depth, normals: Texture) 
 	af.queue = .Graphics
 	af.names = {"reflection probe ao depth", "reflection probe ao", "reflection probe ao denoise"}
 	af.size = {size, size}
-	af.depth, af.normals, af.marks = depth, normals, 0
+	af.depth, af.stencil, af.normals, af.marks = depth, 0, normals, 0
 	af.untraced = {}
 	af.denoise_count = AO_DENOISE_PASSES
 	af.depth_constants.size = af.size
@@ -456,6 +460,9 @@ create_ao_textures :: proc(g: ^Graph, af: ^Ao_Frame) {
 add_ao_view_passes :: proc(g: ^Graph, af: ^Ao_Frame) {
 	p := add_compute_pass(g, af.names[0], run_ao_depth, af, queue = af.queue)
 	read(g, p, af.depth)
+	if af.stencil != 0 {
+		read(g, p, af.stencil)
+	}
 	for level in af.levels {
 		write(g, p, level)
 	}
@@ -500,7 +507,8 @@ run_ao_depth :: proc(ctx: ^Pass_Context) {
 	constants := af.depth_constants
 	depth := gpu_texture(g, af.depth)
 	constants.depth = gpu.read_index(depth)
-	constants.stencil = gpu.stencil_index(depth)
+	constants.stencil =
+		af.stencil != 0 ? gpu.read_index(gpu_texture(g, af.stencil)) | STENCIL_COPY : gpu.stencil_index(depth)
 	for level, i in af.levels {
 		index := gpu.write_index(gpu_texture(g, level))
 		if i < 4 {

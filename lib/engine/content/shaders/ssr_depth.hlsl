@@ -31,7 +31,7 @@ void cs_main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 		int2 at = min(p, last);
 		if (constants.first != 0) {
 			float depth = cn_texture(constants.depth).Load(int3(at, 0)).r;
-			bool view_model = (cn_stencil_texture(constants.stencil).Load(int3(at, 0)).g & VIEW_MODEL_STENCIL) != 0;
+			bool view_model = (load_stencil(constants.stencil, at) & VIEW_MODEL_STENCIL) != 0;
 			v[n] = view_model ? 0 : depth;
 			if (all(p == at)) {
 				store(0, uint2(p), v[n]);

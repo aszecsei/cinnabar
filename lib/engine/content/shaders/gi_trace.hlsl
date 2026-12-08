@@ -48,7 +48,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		}
 		int2 at = int2((ndc * float2(0.5, -0.5) + 0.5) * float2(constants.size));
 		float surface_depth = depth.Load(int3(at, 0)).r;
-		bool view_model = (cn_stencil_texture(constants.stencil).Load(int3(at, 0)).g & VIEW_MODEL_STENCIL) != 0;
+		bool view_model = (load_stencil(constants.stencil, at) & VIEW_MODEL_STENCIL) != 0;
 		if (surface_depth <= 0 || view_model) {
 			continue;
 		}

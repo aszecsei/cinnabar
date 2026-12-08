@@ -843,7 +843,7 @@ add_gi_split_passes :: proc(f: ^Frame) -> bool {
 		step(f, sf, .Allocate),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	write(g, p, sf.slots)
 	write(g, p, sf.index)
@@ -865,7 +865,7 @@ add_gi_split_passes :: proc(f: ^Frame) -> bool {
 		step(f, sf, .Trace),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read_accel(g, p, ray_scene_accel(f))
 	declare_translucency_reads(f, p)
@@ -892,7 +892,7 @@ add_gi_split_passes :: proc(f: ^Frame) -> bool {
 		step(f, sf, .Deposit),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, sf.hits)
 	read(g, p, sf.rays)
@@ -931,7 +931,7 @@ add_gi_split_passes :: proc(f: ^Frame) -> bool {
 		step(f, sf, .Gather),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, sf.index)
 	read(g, p, sf.slots)
