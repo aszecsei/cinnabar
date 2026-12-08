@@ -759,6 +759,31 @@ Camera_Pass :: enum u8 {
 	Forward,
 }
 
+// camera_constants is each upload of the camera's Frame_Constants in a frame: its view's, and with occlusion culling the
+// late view's, which the forward pass shares, and its prepasses' (see Camera_Pass). A change to the camera's constants
+// after add_scene_passes, such as the world probes', is made to each.
+@(private)
+camera_constants :: proc(
+	sf: ^Scene_Frame,
+) -> (
+	constants: [3 + len(Camera_Pass)]^Frame_Constants,
+	count: int,
+) {
+	uploads := [?]gpu.Upload {
+		VIEW_CAMERA < len(sf.view_constants) ? sf.view_constants[VIEW_CAMERA] : {},
+		sf.occluding && sf.late_view < len(sf.view_constants) ? sf.view_constants[sf.late_view] : {},
+		sf.camera_passes[.Early],
+		sf.camera_passes[.Late],
+	}
+	for u in uploads {
+		if u.data != nil {
+			constants[count] = (^Frame_Constants)(raw_data(u.data))
+			count += 1
+		}
+	}
+	return
+}
+
 // Scene_Frame is what one frame's GPU scene passes need, in frame memory.
 @(private)
 Scene_Frame :: struct {
@@ -1964,8 +1989,8 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		sf.camera_passes[.Forward] = sf.view_constants[sf.late_view]
 		if previous, has := sf.occlusion.previous.?; has {
 			early := camera
-			early.previous_occlusion = gpu.read_index(previous.buffer) + 1
-			early.previous_occlusion_offset = previous.offset
+			early.previous_occlusion = gpu.read_index(previous.constants.buffer) + 1
+			early.previous_occlusion_offset = previous.constants.offset
 			early.occlusion_phase = OCCLUSION_PHASE_EARLY
 			redo := early
 			redo.occlusion, redo.occlusion_offset = late.occlusion, late.occlusion_offset

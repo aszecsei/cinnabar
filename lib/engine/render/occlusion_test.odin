@@ -150,12 +150,13 @@ a_cameras_frames_build_its_two_pyramids_in_turn :: proc(t: ^testing.T) {
 			"frame %d: no occlusion culling",
 			i,
 		)
+		building, has_building := sf.occlusion.pyramid.?
 		testing.expectf(
 			t,
-			sf.occlusion.pyramid.index == step.builds,
+			has_building && building.index == step.builds,
 			"frame %d: builds pyramid %d, want %d",
 			i,
-			sf.occlusion.pyramid.index,
+			building.index,
 			step.builds,
 		)
 		before, has_before := o.built.?

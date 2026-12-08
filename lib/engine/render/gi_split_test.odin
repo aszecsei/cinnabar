@@ -424,12 +424,22 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		f.exposure = import_buffer(&g, exposure)
 		sf := new(Scene_Frame, platform.frame_allocator)
 		f.scene_frame = sf
-		// The camera's views: the camera's and the view model's.
-		sf.view_constants = make([]gpu.Upload, 2, platform.frame_allocator)
+		// The camera's views: the camera's, the view model's and the late view's, with the prepasses' copies of the
+		// camera's (see camera_constants).
+		sf.view_constants = make([]gpu.Upload, 3, platform.frame_allocator)
+		sf.occluding, sf.late_view = true, 2
 		for &c in sf.view_constants {
 			c, _ = platform.gpu_upload(size_of(Frame_Constants), gpu.PASS_CONSTANTS_ALIGN)
 			(^Frame_Constants)(raw_data(c.data))^ = {}
 		}
+		for pass in ([]Camera_Pass{.Early, .Late}) {
+			sf.camera_passes[pass], _ = platform.gpu_upload(
+				size_of(Frame_Constants),
+				gpu.PASS_CONSTANTS_ALIGN,
+			)
+			(^Frame_Constants)(raw_data(sf.camera_passes[pass].data))^ = {}
+		}
+		sf.camera_passes[.Forward] = sf.view_constants[sf.late_view]
 		sf.instances = import_buffer(&g, instances)
 		sf.hit_instances, _ = platform.gpu_upload(size_of(Hit_Instance), 16)
 		sf.hit_submeshes, _ = platform.gpu_upload(size_of(Hit_Submesh), 16)
@@ -458,8 +468,8 @@ the_split_cascades_run_on_the_compute_queue_and_pass_validation :: proc(t: ^test
 		}
 		add_gi_world_probes(f)
 		// The camera's views take the world probes that the frame updates, whose irradiance their transparent surfaces'
-		// reflection probes take.
-		for c in sf.view_constants {
+		// reflection probes take, and so does each copy of the camera's.
+		for c in ([]gpu.Upload{sf.view_constants[0], sf.view_constants[1], sf.view_constants[2], sf.camera_passes[.Early], sf.camera_passes[.Late]}) {
 			constants := (^Frame_Constants)(raw_data(c.data))
 			testing.expect_value(t, constants.world_probes, u32(f.gi.probes != nil))
 			if f.gi.probes != nil {

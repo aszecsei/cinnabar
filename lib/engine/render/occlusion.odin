@@ -168,16 +168,21 @@ ensure_cull_stats :: proc(r: ^Renderer, v: ^View_State) -> bool {
 @(private)
 Occlusion_Frame :: struct {
 	constants:      gpu.Upload,
-	// The last frame's pyramid's constants, when there is one (see Occlusion_State.built), and its levels.
-	previous:       Maybe(gpu.Upload),
-	previous_hzb:   [MAX_HZB_LEVELS]Texture,
-	// The pyramid that this frame builds, in hzb.
-	pyramid:        Built_Pyramid,
+	// The last frame's pyramid, when there is one (see Occlusion_State.built).
+	previous:       Maybe(Previous_Pyramid),
+	// The pyramid that this frame builds, in hzb, once its constants are uploaded.
+	pyramid:        Maybe(Built_Pyramid),
 	late_cull:      gpu.Upload,
 	hzb:            [MAX_HZB_LEVELS]Texture,
 	slot_seen:      Buffer,
 	slot_seen_next: Buffer,
 	cell_seen:      Buffer,
+}
+
+// Previous_Pyramid is the last frame's pyramid in a frame: its constants' upload and its levels.
+Previous_Pyramid :: struct {
+	constants: gpu.Upload,
+	hzb:       [MAX_HZB_LEVELS]Texture,
 }
 
 @(private)
@@ -300,18 +305,18 @@ occlusion_constants :: proc(f: ^Frame) -> bool {
 	of.constants = upload
 	of.previous = nil
 	if has_built {
-		previous: gpu.Upload
-		previous, ok = upload_bytes(
+		previous: Previous_Pyramid
+		previous.constants, ok = upload_bytes(
 			r.platform,
 			slice.bytes_from_ptr(&built.constants, size_of(built.constants)),
 		)
 		if !ok {
 			return false
 		}
-		of.previous = previous
 		for t, i in o.hzb[built.index][:o.hzb_levels] {
-			of.previous_hzb[i] = import_texture(g, t, .Storage)
+			previous.hzb[i] = import_texture(g, t, .Storage)
 		}
+		of.previous = previous
 	}
 	of.pyramid = Built_Pyramid{pyramid, c}
 	of.slot_seen = import_buffer(g, o.slot_seen[1 - this])
@@ -349,7 +354,9 @@ add_occlusion_passes :: proc(f: ^Frame) {
 		read(g, p, level == 0 ? f.depth : of.hzb[level - 1])
 		write(g, p, of.hzb[level])
 	}
-	on_executed(g, commit_pyramid, f)
+	if of.pyramid != nil {
+		on_executed(g, commit_pyramid, f)
+	}
 	add_late_instance_passes(f)
 	p := add_compute_pass(g, "cull late draws", cull_late_draws, f)
 	read(g, p, sf.instances)
@@ -400,8 +407,8 @@ declare_pyramid_reads :: proc(f: ^Frame, p: Pass, camera: Camera_Pass) {
 		return
 	}
 	levels := f.state.occlusion.hzb_levels
-	if (camera == .Early || camera == .Late) && sf.occlusion.previous != nil {
-		for t in sf.occlusion.previous_hzb[:levels] {
+	if previous, has := sf.occlusion.previous.?; has && (camera == .Early || camera == .Late) {
+		for t in previous.hzb[:levels] {
 			read(f.graph, p, t)
 		}
 	}
