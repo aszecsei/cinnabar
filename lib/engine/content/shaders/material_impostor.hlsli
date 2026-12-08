@@ -24,7 +24,9 @@ struct Impostor_Texel {
 };
 
 struct Impostor_Varyings {
-	float4 position : SV_Position;
+	// Centroid, as a pixel shader that writes a depth no nearer than the quad's needs (see Impostor_Targets): the same
+	// as the pixel's center in the single-sampled targets that the impostor draws into.
+	noperspective centroid float4 position : SV_Position;
 	// The point of the quad, relative to the camera.
 	float3 world : POSITION1;
 	nointerpolation uint draw : DRAW;
@@ -223,10 +225,13 @@ bool impostor_surface(Impostor_Varyings i, float bias, out Impostor_Surface hit)
 	return true;
 }
 
+// The camera's passes write a depth no nearer than the quad's, which is in front of the sphere, so that the device tests
+// the quad's depth before it runs the pixel shader. The surface is behind the quad on the pixel's ray, but the steps
+// that find it may put it in front of the quad where a ray grazes the sphere, and the depth stays on the quad there.
 struct Impostor_Targets {
 	float4 color : SV_Target0;
 	uint id : SV_Target1;
-	float depth : SV_Depth;
+	float depth : SV_DepthLessEqual;
 };
 
 Impostor_Targets ps_impostor_forward(Impostor_Varyings i) {
@@ -241,7 +246,7 @@ Impostor_Targets ps_impostor_forward(Impostor_Varyings i) {
 	Impostor_Targets o;
 	o.color = float4(forward_color(hit.v, hit.inputs, s, 1), 1);
 	o.id = hit.v.id;
-	o.depth = hit.depth;
+	o.depth = min(hit.depth, i.position.z);
 	return o;
 }
 
@@ -249,7 +254,7 @@ struct Impostor_Prepass_Targets {
 	float2 normal : SV_Target0;
 	float2 velocity : SV_Target1;
 	float2 roughness : SV_Target2;
-	float depth : SV_Depth;
+	float depth : SV_DepthLessEqual;
 };
 
 Impostor_Prepass_Targets ps_impostor_prepass(Impostor_Varyings i) {
@@ -267,7 +272,7 @@ Impostor_Prepass_Targets ps_impostor_prepass(Impostor_Varyings i) {
 	float4 previous = mul(frame.previous_view_projection, float4(hit.previous, 1));
 	o.velocity = (current.xy / current.w - frame.jitter - previous.xy / previous.w) * float2(0.5, -0.5);
 	o.roughness = float2(shading_roughness(s), hit.v.untraced);
-	o.depth = hit.depth;
+	o.depth = min(hit.depth, i.position.z);
 	return o;
 }
 
