@@ -1684,6 +1684,12 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 	sf.occluding = has_items && occlusion_ready(f, f.no_occlusion)
 	sf.late_view = sf.view_count
 	sf.draw_views = sf.view_count + (sf.occluding ? 1 : 0)
+	// An upload that fails below drops the frame's items, and a frame that draws nothing culls nothing by occlusion: it
+	// adds no pass that reads a pyramid it may not have imported, and does not make a pyramid of nothing the one that
+	// the next frame tests against.
+	defer if len(sf.items) == 0 {
+		sf.occluding = false
+	}
 	ok: bool
 	if has_items {
 		ensure_draw_buffers(

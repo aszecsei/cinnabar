@@ -237,13 +237,14 @@ resident_textures_are_created_as_their_blobs_say :: proc(t: ^testing.T) {
 }
 
 // mesh_bytes is a mesh blob of one triangle with vertex_count vertices, at the runtime's alignment, with a hierarchy
-// over its one meshlet when nodes, and a skin stream when skinned.
+// over its one meshlet when nodes, a skin stream when skinned, and an impostor of the smallest size when impostor.
 @(private)
 mesh_bytes :: proc(
 	guid: format.Guid,
 	vertex_count: u32,
 	nodes := false,
 	skinned := false,
+	impostor := false,
 ) -> []byte {
 	stride := int(format.mesh_attribute_stride({}))
 	indices := []u16{0, 1, 2}
@@ -271,6 +272,14 @@ mesh_bytes :: proc(
 		contents.meshlet_nodes = {
 			{radius = 1, error = max(f32), count = 1 | format.MESHLET_NODE_LEAF},
 		}
+	}
+	if impostor {
+		contents.impostor = make(
+			[]format.Impostor_Texel,
+			format.impostor_texels(format.IMPOSTOR_MIN_SIZE),
+			context.temp_allocator,
+		)
+		contents.impostor_size = format.IMPOSTOR_MIN_SIZE
 	}
 	written := format.mesh_write(contents, context.temp_allocator)
 	aligned, _ := mem.alloc_bytes(len(written), format.BLOB_ALIGN, context.temp_allocator)
@@ -696,6 +705,57 @@ a_skinned_mesh_streams_its_skin :: proc(t: ^testing.T) {
 	testing.expect(t, now_ready)
 	testing.expect(t, mesh.skin != {})
 	testing.expect(t, .Skinned in mesh.flags)
+}
+
+// The cooker bakes no impostor for a skinned mesh, but a blob may have both, and the format takes it.
+@(test)
+a_mesh_with_every_stream_streams_them_all :: proc(t: ^testing.T) {
+	fake: Fake_GPU
+	context.user_ptr = &fake
+	frame: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&frame) == nil)
+	defer virtual.arena_destroy(&frame)
+	platform := fake_platform(&frame)
+	dir, err := os.make_directory_temp("", "residency_test_*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	guid := format.guid_parse("c3e1a9f05b7d4e2681a4f6b8d0c2e4f6") or_else {}
+	buffer: [32]u8
+	testing.expect(
+		t,
+		os.write_entire_file(
+			fmt.tprintf("%s/%s.blob", dir, format.guid_format(guid, &buffer)),
+			mesh_bytes(guid, 3, nodes = true, skinned = true, impostor = true),
+		) ==
+		nil,
+	)
+	testing.expect(
+		t,
+		os.write_entire_file(
+			fmt.tprintf("%s/%s", dir, format.GENERATION_FILE),
+			transmute([]byte)string("1"),
+		) ==
+		nil,
+	)
+
+	assets: asset.Assets
+	asset.init(&assets, &platform, asset.loose_cache(dir))
+	defer asset.destroy(&assets)
+	r := new(Residency)
+	defer free(r)
+	residency_init(r, &platform, &assets)
+	defer residency_destroy(r)
+
+	// Eight streams, the skin and the impostor: ten transfers, which the mesh waits for as it waits for fewer.
+	_, ready := resident_mesh(r, guid)
+	testing.expect(t, !ready)
+	testing.expect_value(t, fake.live_buffers, 10)
+	testing.expect_value(t, (r.entries[0].stream.? or_else {}).transfer_count, 10)
+	fake.done_through = fake.next_transfer
+	residency_update(r)
+	mesh, now_ready := resident_mesh(r, guid)
+	testing.expect(t, now_ready)
+	testing.expect(t, mesh.meshlet_order != {} && mesh.skin != {} && mesh.impostor != {})
 }
 
 @(test)

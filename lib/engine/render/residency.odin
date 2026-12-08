@@ -370,8 +370,8 @@ Stale_Source :: struct {}
 Resident_Stream :: struct {
 	pending:        Resident_Resources,
 	version:        u32,
-	// A mesh's seven streams, its impostor and its skin, a texture's one, or an instance set's two.
-	transfers:      [9]gpu.Transfer,
+	// A mesh's eight streams, its impostor and its skin, a texture's one, or an instance set's two.
+	transfers:      [10]gpu.Transfer,
 	transfer_count: int,
 	// It streams in over a live mesh that was let go, which must not go on drawing if this does not come in.
 	released:       bool,
