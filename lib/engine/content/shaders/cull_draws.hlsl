@@ -136,7 +136,7 @@ struct Item {
 // Matches ID_ENTITY_BITS in lib/engine/render/renderer.odin.
 static const uint ID_ENTITY_BITS = 25;
 // Matches MESHLETS_PER_GROUP in lib/engine/render/scene.odin.
-static const uint MESHLETS_PER_GROUP = 32;
+static const uint MESHLETS_PER_GROUP = 64;
 // Match DRAW_INSTANCES, DRAW_INSTANCE_SHIFT, INSTANCE_LISTS, INSTANCE_GROUP_ROW and MAX_MESH_GROUPS in
 // lib/engine/render/scene.odin.
 static const uint DRAW_INSTANCES = 2;

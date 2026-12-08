@@ -32,8 +32,9 @@ MAX_MATERIAL_SLOTS :: 8
 #assert(MAX_MATERIAL_SLOTS == format.MESH_MAX_SLOTS)
 CULL_GROUP_SIZE :: 64
 // Each amplification group of the mesh shader path tests this many meshlets. Matches MESHLETS_PER_GROUP in
-// material_mesh.hlsli.
-MESHLETS_PER_GROUP :: 32
+// material_mesh.hlsli. A group costs more to launch than its tests do, so a group of 64 is faster than two of 32, and
+// one of 128 no faster than two of 64.
+MESHLETS_PER_GROUP :: 64
 // The instance sets' cells, which keep their visibility bits from frame to frame, are at most this many.
 MAX_INSTANCE_CELLS :: 1 << 18
 // The views' lists of visible instances hold at most this many, 128 MB. A set's list in a view that would pass it is

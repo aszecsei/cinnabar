@@ -18,7 +18,7 @@
 #define MESHLET_MAX_TRIANGLES 124
 #define MESHLET_THREADS 128
 // Matches MESHLETS_PER_GROUP in lib/engine/render/scene.odin.
-#define MESHLETS_PER_GROUP 32
+#define MESHLETS_PER_GROUP 64
 // Matches INSTANCE_GROUP_ROW and DRAW_INSTANCE_SHIFT in lib/engine/render/scene.odin: an instanced draw's groups have
 // its instances in rows of this many, and its draw record's flags have its count of instances above this bit.
 static const uint INSTANCE_GROUP_ROW = 32768;
