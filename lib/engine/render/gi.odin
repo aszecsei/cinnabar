@@ -180,6 +180,9 @@ Gi_Frame :: struct {
 	lit:        History,
 	diffuse:    History,
 	specular:   History,
+	// The diffuse light after a filter, when the frame filters it (ReSTIR GI's filter): Frame.gi_diffuse is its current,
+	// and the next frame's world pass reads its previous (see light_lag.odin).
+	filtered:   History,
 	// The scene that the lit pass keeps: later passes replace Frame.scene before the passes record.
 	scene:      Texture,
 	settings:   Gi_Settings,

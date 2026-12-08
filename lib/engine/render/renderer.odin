@@ -395,9 +395,13 @@ Frame :: struct {
 	scene:                    Texture,
 	ids:                      Texture,
 	depth:                    Texture,
-	// The prepass's depth and stencil for the compute queue's passes, or zero without the copy (see queue_depth.odin).
+	// The prepass's depth and stencil for the compute queue's passes, or zero without the copy, and last frame's copy of
+	// the depth, or zero without it (see queue_depth.odin).
 	queue_depth:              Texture,
 	queue_stencil:            Texture,
+	previous_depth:           Texture,
+	// The world pass reads last frame's global illumination and reflections (see light_lag.odin).
+	light_lag:                bool,
 	normals:                  Texture,
 	velocity:                 Texture,
 	// Each pixel's roughness from the prepass, ROUGHNESS_NONE where it drew nothing.
@@ -1007,13 +1011,16 @@ draw_view :: proc(
 	add_cloud_shadow_passes(f)
 	// After the last pass that writes the depth, and before the first compute-queue pass that reads it.
 	add_queue_depth(f)
-	add_ao_passes(f, settings.ambient_occlusion)
 	// The emitters before every pass that lights hits, which samples them.
 	f.emitters = add_gi_emitter_passes(f)
 	add_gi_world_probes(f)
 	add_fume_ambient_pass(f)
-	set_ao_reach(f, add_gi_passes(f))
+	technique := add_gi_passes(f)
 	add_screen_reflection_passes(f)
+	f.light_lag = lag_light(f)
+	// The ambient occlusion's queue depends on whether the world pass reads last frame's light.
+	add_ao_passes(f, settings.ambient_occlusion)
+	set_ao_reach(f, technique)
 	add_cluster_passes(f)
 	add_shadow_passes(f)
 	add_cloud_passes(f)

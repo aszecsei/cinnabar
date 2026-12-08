@@ -239,6 +239,7 @@ What they show:
 
 - **The frame's reflections:** `Frame.reflections` is an `RGBA16_Float` texture at the scene's size.
   - Its rgb is the specular light along the reflection, already filtered for the pixel's roughness, and pre-exposed. Its alpha is its weight.
+  - The forward pass reads last frame's reflections at the pixel's surface, where last frame's depth there is the surface's (see [Last frame's light](global-illumination.md#last-frames-light)).
   - The forward pass's specular light becomes `lerp(below, reflections.rgb, reflections.a)`. `below` is the probes over the GI or over the sky's cubemap. The ambient occlusion scales `below` only, because a hit on the screen is already occluded.
   - Only the camera's view reads it. `Frame_Constants.reflections` is 1 in the camera's constants and 0 in the constants of the view model, the probes' captures and the material previews. Transparent surfaces do not read it, because they have no prepass.
   - The [traced reflections](#ray-traced-reflections) write the same texture, with the same contract.

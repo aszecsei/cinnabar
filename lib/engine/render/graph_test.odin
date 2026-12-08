@@ -1094,6 +1094,57 @@ a_change_for_a_compute_queue_read_covers_the_graphics_queues_later_reads :: proc
 }
 
 @(test)
+a_compute_read_of_a_graphics_write_leaves_later_graphics_reads_alone :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	// The compute queue's depth: a graphics pass writes the copy in the storage layout, the compute queue reads it, and
+	// so does a graphics pass after, before the world pass, which reads nothing of the compute queue's. A pass after the
+	// world pass reads the compute queue's light.
+	g := begin(&f.platform, &f.cache)
+	target := import_texture(&g, null.frame_target(), .Color)
+	copy := create_texture(&g, {size = SIZE, format = .R32_Float, label = "copy"})
+	light := create_texture(&g, {size = SIZE, format = .R16_Float, label = "light"})
+	occlusion := create_texture(&g, {size = SIZE, format = .R16_Float, label = "occlusion"})
+	p := add_compute_pass(&g, "copy", nothing)
+	write(&g, p, copy)
+	p = add_compute_pass(&g, "light", nothing, queue = .Compute)
+	read(&g, p, copy)
+	write(&g, p, light)
+	p = add_compute_pass(&g, "occlusion", nothing)
+	read(&g, p, copy)
+	write(&g, p, occlusion)
+	p = add_render_pass(&g, "world", nothing)
+	read(&g, p, occlusion)
+	color(&g, p, target, .Clear)
+	p = add_render_pass(&g, "composite", nothing)
+	read(&g, p, light)
+	color(&g, p, target, .Load)
+
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	// The copy's pass changes the layout after its work, so the compute queue's read waits for it, the occlusion and
+	// the world pass wait for nothing, and the composite waits for the light. Before, the compute queue changed the
+	// layout, and the occlusion waited for it.
+	testing.expect_value(t, len(subs), 4)
+	if len(subs) != 4 {
+		return
+	}
+	queues := [4]gpu.Queue{.Graphics, .Compute, .Graphics, .Graphics}
+	waits := [4]gpu.Queues{{}, {.Graphics}, {}, {.Compute}}
+	for s, i in subs {
+		testing.expect_value(t, s.queue, queues[i])
+		testing.expect_value(t, s.wait_for, waits[i])
+	}
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+}
+
+@(test)
 a_change_waits_for_reads_on_the_other_queue :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
 	f: Fixture

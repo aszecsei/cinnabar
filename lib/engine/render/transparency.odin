@@ -221,6 +221,10 @@ declare_lighting :: proc(f: ^Frame, p: Pass, opaque: bool) {
 		read(g, p, f.gi_diffuse)
 		read(g, p, f.gi_specular)
 	}
+	if f.light_lag {
+		read(g, p, f.velocity)
+		read(g, p, f.previous_depth)
+	}
 	declare_sky_cube_reads(f, p)
 	declare_reflection_probe_reads(f, p)
 	if !opaque {

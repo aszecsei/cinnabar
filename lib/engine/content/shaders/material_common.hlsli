@@ -236,7 +236,9 @@ struct Frame_Constants {
 	uint previous_occlusion;
 	uint previous_occlusion_offset;
 	uint occlusion_phase;
-	uint padding_occlusion;
+	// Whether this view finds its surfaces in last frame's light when Material_Push has last frame's depth: the camera's
+	// does, and the view model, the probes' captures and the previews do not (see material_forward.hlsli).
+	uint light_lag;
 };
 CN_PASS_CONSTANTS(Frame_Constants, frame);
 
@@ -350,6 +352,10 @@ struct Material_Push {
 	uint reflections;
 	// The aerial perspective volume, read when Frame_Constants.aerial says so (see fog_at.hlsli).
 	uint aerial;
+	// When the frame reads last frame's global illumination and reflections, the prepass's velocities and last frame's
+	// depth, and otherwise 0 (see lag_light in material_forward.hlsli).
+	uint velocity;
+	uint previous_depth;
 };
 #define MATERIAL_PUSH Material_Push
 #define MATERIAL_SCREEN_SHADOWS 1

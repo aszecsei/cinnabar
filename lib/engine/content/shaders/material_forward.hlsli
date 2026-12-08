@@ -69,9 +69,59 @@ Indirect capture_indirect(float3 p, float3 normal, float3 reflected, float rough
 // The colors of the directional lights' cascades, and beyond the last.
 static const float3 CASCADE_COLORS[5] = {float3(1, 0.3, 0.3), float3(0.3, 1, 0.3), float3(0.3, 0.5, 1), float3(1, 1, 0.3), float3(0.4, 0.4, 0.4)};
 
-// pixel_diffuse is the diffuse light at a pixel with a normal n: the global illumination's there, or the ambient light.
-float3 pixel_diffuse(float2 pixel, float3 n) {
-	return frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(pixel, 0)).rgb : ambient_light(frame.ambient, n);
+// Matches LIGHT_LAG_DEPTH_TOLERANCE in lib/engine/render/light_lag.odin.
+static const float LIGHT_LAG_DEPTH_TOLERANCE = 0.1;
+
+// Light_Place is the texel where a pixel reads the global illumination's light and the reflections, and whether that
+// texel's light is its surface's.
+struct Light_Place {
+	int2 texel;
+	bool surface;
+};
+
+// light_place is where a pixel reads the global illumination's light and the reflections (see
+// docs/rendering/global-illumination.md#last-frames-light). A frame that reads this frame's light reads it at the
+// pixel. When it reads last frame's, the camera's view finds the pixel's surface there by the prepass's velocity: of
+// the 2x2 texels around that place, the one whose depth last frame was nearest the surface's, which is the surface's
+// within LIGHT_LAG_DEPTH_TOLERANCE of its view depth. Where none is, as where the surface was hidden last frame, the
+// nearest is a surface beside it, whose light is near enough for the one frame until the surface's own. A transparent
+// surface's velocity is the opaque surface's behind it, whose light the pixel has, so it takes the nearest texel. The
+// other views read last frame's light at their own pixel.
+Light_Place light_place(float2 pixel, float3 position) {
+	Light_Place place;
+	place.texel = int2(pixel);
+	place.surface = true;
+	if (push.previous_depth == 0 || frame.light_lag == 0) {
+		return place;
+	}
+	int2 size = int2(frame.screen_size);
+	float2 previous = pixel - cn_texture(push.velocity).Load(int3(pixel, 0)).rg * frame.screen_size;
+#if MATERIAL_TRANSPARENT
+	place.texel = clamp(int2(floor(previous)), 0, size - 1);
+#else
+	float4 clip = mul(frame.previous_view_projection, float4(position + frame.camera_offset.xyz - frame.previous_camera_offset.xyz, 1));
+	float expected = clip_view_z(frame.projection, clip);
+	int2 corner = int2(floor(previous - 0.5));
+	float nearest = 1e30;
+	[unroll]
+	for (uint k = 0; k < 4; k++) {
+		int2 texel = clamp(corner + int2(k & 1, k >> 1), 0, size - 1);
+		float depth = cn_texture(push.previous_depth).Load(int3(texel, 0)).r;
+		float error = depth > 0 ? abs(view_z(frame.projection, depth) - expected) : 1e30;
+		if (error < nearest) {
+			nearest = error;
+			place.texel = texel;
+		}
+	}
+	place.surface = nearest <= LIGHT_LAG_DEPTH_TOLERANCE * expected;
+#endif
+	return place;
+}
+
+// pixel_diffuse is the diffuse light at a pixel with a normal n: the global illumination's at its place, or the ambient
+// light.
+float3 pixel_diffuse(Light_Place place, float3 n) {
+	return frame.gi != 0 ? cn_texture(push.gi_diffuse).Load(int3(place.texel, 0)).rgb : ambient_light(frame.ambient, n);
 }
 
 // forward_color is a surface's shaded color: its emission, its lights' light and its indirect light, behind the air and
@@ -160,6 +210,7 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 #endif
 	float3 reflected = reflect(-p.view, p.normal);
 	float roughness = shading_roughness(s);
+	Light_Place place = light_place(i.position.xy, p.position);
 	Indirect indirect;
 	if (frame.capture != 0 && frame.gi == 0) {
 		indirect = capture_indirect(p.position, p.normal, reflected, roughness);
@@ -175,10 +226,10 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 		if (by_irradiance) {
 			indirect.diffuse = irradiance;
 		} else {
-			indirect.diffuse = pixel_diffuse(i.position.xy, p.normal);
+			indirect.diffuse = pixel_diffuse(place, p.normal);
 		}
 #else
-		indirect.diffuse = pixel_diffuse(i.position.xy, p.normal);
+		indirect.diffuse = pixel_diffuse(place, p.normal);
 		bool gi_specular = frame.gi != 0;
 		float3 irradiance = indirect.diffuse;
 		bool by_irradiance = frame.gi != 0;
@@ -188,7 +239,7 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 		float3 probes = reflection_probe_specular(p.position, i.position, p.normal, reflected, roughness, by_irradiance, irradiance, probe_weight, strongest);
 		if (gi_specular) {
 			float fade = 1 - smoothstep(frame.reflection_probe_rough_start, frame.reflection_probe_rough_end, roughness);
-			indirect.specular = probes * fade + cn_texture(push.gi_specular).Load(int3(i.position.xy, 0)).rgb * (1 - probe_weight * fade);
+			indirect.specular = probes * fade + cn_texture(push.gi_specular).Load(int3(place.texel, 0)).rgb * (1 - probe_weight * fade);
 		} else {
 			indirect.specular = probes + frame_sky_specular(reflected, roughness) * (1 - probe_weight);
 		}
@@ -198,9 +249,11 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 #if !MATERIAL_TRANSPARENT
 	// The screen-space or traced reflections in front of the rest, by their weight. They are pre-exposed and filtered for the
 	// roughness already, and a hit on the screen is occluded already, so the occlusion scales only what is below them.
-	if (frame.reflections != 0) {
-		float4 screen = load_screen(push.reflections, i.position.xy);
-		indirect.specular = lerp(indirect.specular, screen.rgb / max(frame_exposure(), 1e-10), saturate(screen.a));
+	// Last frame's are pre-exposed by last frame's exposure, and are left out where their texel is not the surface's.
+	if (frame.reflections != 0 && place.surface) {
+		float4 screen = load_screen(push.reflections, place.texel);
+		float exposure = push.previous_depth != 0 ? cn_buffer(frame.exposure).Load<float2>(0).y : frame_exposure();
+		indirect.specular = lerp(indirect.specular, screen.rgb / max(exposure, 1e-10), saturate(screen.a));
 	}
 #endif
 	if (!direct_only && !fog_only) {
