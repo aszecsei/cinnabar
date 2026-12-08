@@ -6,7 +6,7 @@ import "cinnabar:core/gpu"
 // prepass for the compute queue's passes (see docs/gpu/render-graph.md#render-graph). The world pass's depth attachment
 // is in a layout that the compute queue cannot read in, so without the copy, the world pass would wait for every
 // compute pass that reads the depth: the global illumination, the screen-space reflections, the ambient occlusion and
-// the clouds' march.
+// the clouds' march. The world pass's impostors read the copy too (see forward_scene_depth).
 QUEUE_DEPTH_SHADER :: #load("../content/shaders/queue_depth.hlsl.meta", string)
 
 // The read index of the stencil's copy carries this bit, so load_stencil in the shaders reads it as a copy. Match
@@ -66,12 +66,45 @@ add_queue_depth :: proc(f: ^Frame) {
 		g,
 		{size = f.size, format = .R32_Uint, label = "queue stencil"},
 	)
-	data := new(Queue_Depth_Pass, r.platform.frame_allocator)
-	data^ = {r.queue_depth.pipeline, f.depth, f.queue_depth, f.queue_stencil, f.size}
-	p := add_compute_pass(g, "queue depth", run_queue_depth, data)
-	read(g, p, f.depth)
-	write(g, p, f.queue_depth)
-	write(g, p, f.queue_stencil)
+	add_depth_copy(f, "queue depth", f.depth, f.queue_depth, f.queue_stencil, f.size)
+}
+
+// add_depth_copy adds a pass, named name, that copies a depth attachment of size and its stencil into copy, an
+// R32_Float texture, and stencil, an R32_Uint one. The caller makes sure of the copy's pipeline.
+@(private)
+add_depth_copy :: proc(f: ^Frame, name: string, depth, copy, stencil: Texture, size: [2]u32) {
+	g := f.graph
+	data := new(Queue_Depth_Pass, f.renderer.platform.frame_allocator)
+	data^ = {f.renderer.queue_depth.pipeline, depth, copy, stencil, size}
+	p := add_compute_pass(g, name, run_queue_depth, data)
+	read(g, p, depth)
+	write(g, p, copy)
+	write(g, p, stencil)
+}
+
+// draws_impostors is whether the frame has a bin of impostors, whose forward pass reads a copy of the depth that it
+// tests against (see forward_scene_depth).
+@(private)
+draws_impostors :: proc(f: ^Frame) -> bool {
+	sf := f.scene_frame
+	if sf == nil {
+		return false
+	}
+	for impostors in sf.bin_impostors {
+		if impostors {
+			return true
+		}
+	}
+	return false
+}
+
+// forward_scene_depth is the copy of the depth that the world pass's impostors read, or 0 when the frame draws none or
+// has no copy. The forward pass writes no depth of an impostor's pixel, so the device tests the quad's depth before the
+// pixel shader, and the shader keeps a pixel whose surface is at the depth that the prepass left (see
+// ps_impostor_forward in material_impostor.hlsli). A reflection probe's face reads a copy of its own depth.
+@(private)
+forward_scene_depth :: proc(f: ^Frame) -> Texture {
+	return draws_impostors(f) ? f.queue_depth : 0
 }
 
 @(private = "file")

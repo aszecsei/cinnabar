@@ -215,6 +215,9 @@ Reflection_Probe_Frame :: struct {
 	source:            Texture,
 	// What each face's forward pass reads for its indirect light, by face, once the passes are added, or nil for nothing.
 	face_light:        [6]Reflection_Probe_Face_Light,
+	// The copy of each face's depth that its impostors read, by face, once the passes are added, or 0 for none (see
+	// forward_scene_depth).
+	face_depth:        [6]Texture,
 }
 
 // Reflection_Probe_Face_Light is the textures that a capture's face reads for its indirect light (see
@@ -1452,6 +1455,19 @@ add_reflection_probe_passes :: proc(f: ^Frame) {
 		)
 		depth(g, p, step.depth, .Clear)
 		declare_scene_draws(f, p)
+		pf.face_depth[face] = 0
+		if draws_impostors(f) && pipeline_ready(platform, &f.renderer.queue_depth) {
+			copy := create_texture(
+				g,
+				{size = size, format = .R32_Float, label = "reflection probe depth copy"},
+			)
+			stencil := create_texture(
+				g,
+				{size = size, format = .R32_Uint, label = "reflection probe stencil copy"},
+			)
+			add_depth_copy(f, "reflection probe depth copy", step.depth, copy, stencil, size)
+			pf.face_depth[face] = copy
+		}
 		if voxels {
 			light := Reflection_Probe_Voxel_Light {
 				diffuse  = create_texture(
@@ -1553,6 +1569,9 @@ declare_reflection_probe_face_lighting :: proc(f: ^Frame, p: Pass, face: u32) {
 		}
 	}
 	declare_probe_reads(f, p)
+	if pf.face_depth[face] != 0 {
+		read(g, p, pf.face_depth[face])
+	}
 	switch light in pf.face_light[face] {
 	case Reflection_Probe_Voxel_Light:
 		read(g, p, light.diffuse)
@@ -1595,6 +1614,9 @@ reflection_probe_push :: proc(f: ^Frame, face: u32) -> Material_Push {
 			push.gi_specular = gpu.read_index(gpu_texture(f.graph, light.specular))
 		case Reflection_Probe_Occlusion:
 			push.ambient_occlusion = gpu.read_index(gpu_texture(f.graph, light.texture))
+		}
+		if pf.face_depth[face] != 0 {
+			push.scene_depth = gpu.read_index(gpu_texture(f.graph, pf.face_depth[face]))
 		}
 	}
 	return push

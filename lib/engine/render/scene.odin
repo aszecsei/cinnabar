@@ -296,6 +296,9 @@ Material_Push :: struct {
 	// depth, and otherwise 0 (see light_lag.odin).
 	velocity:          u32,
 	previous_depth:    u32,
+	// The copy of the depth that the prepass leaves, at which the forward pass's impostors keep their pixels, or 0 for
+	// none (see forward_scene_depth).
+	scene_depth:       u32,
 }
 
 // Draw_Record matches Draw_Record in material_common.hlsli. material is its block's offset in the material table.
@@ -3409,6 +3412,11 @@ material_push :: proc(f: ^Frame, pass: format.Material_Pass, group: Bin_Group) -
 	if f.light_lag {
 		push.velocity = gpu.read_index(gpu_texture(g, f.velocity))
 		push.previous_depth = gpu.read_index(gpu_texture(g, f.previous_depth))
+	}
+	if pass == .Forward {
+		if depth := forward_scene_depth(f); depth != 0 {
+			push.scene_depth = gpu.read_index(gpu_texture(g, depth))
+		}
 	}
 	if f.fog_volume != 0 {
 		push.fog = gpu.read_index(gpu_texture(g, f.fog_volume))

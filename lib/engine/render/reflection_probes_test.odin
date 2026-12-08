@@ -631,6 +631,7 @@ run_probe_frame :: proc(
 	gi: Maybe(Gi_Settings) = nil,
 	ao := false,
 	camera := ecs.World_Position{},
+	impostors := false,
 ) -> (
 	run: Probe_Run,
 ) {
@@ -674,10 +675,13 @@ run_probe_frame :: proc(
 	f.shadows.eyes = make([dynamic][4]f32, platform.frame_allocator)
 	f.shadows.viewports = make([dynamic][4]u32, platform.frame_allocator)
 	// With a scene, the frame has an item to draw, though its views draw none of it. scene is its draws' five buffers:
-	// the arguments, the mesh arguments, the counts, the draws and the instances.
+	// the arguments, the mesh arguments, the counts, the draws and the instances. With impostors, its bin is of
+	// impostors.
 	if scene != nil {
 		sf := new(Scene_Frame, platform.frame_allocator)
 		sf.items = make([]Cull_Item, 1, platform.frame_allocator)
+		sf.bin_impostors = make([]bool, 1, platform.frame_allocator)
+		sf.bin_impostors[0] = impostors
 		sf.arguments, sf.mesh_arguments = import_buffer(&g, scene[0]), import_buffer(&g, scene[1])
 		sf.counts, sf.draws, sf.instances =
 			import_buffer(&g, scene[2]), import_buffer(&g, scene[3]), import_buffer(&g, scene[4])
@@ -1102,6 +1106,85 @@ a_capture_takes_the_voxel_cones_or_its_own_ambient_occlusion :: proc(t: ^testing
 	)
 	testing.expect_value(t, run.face_ao, 0)
 	testing.expect(t, run.frame.face_light == {})
+}
+
+// A face of a frame that draws impostors copies its depth after its prepass, and its forward pass reads the copy, so the
+// graph keeps the copy: the impostors keep their pixels at it (see forward_scene_depth). A frame without impostors, or
+// without the copy's pipeline, copies nothing.
+@(test)
+a_capture_with_impostors_copies_each_faces_depth :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	testing.expect(t, jobs.init(2))
+	defer jobs.shutdown()
+	testing.expect(t, null.init(nil, {64, 32}))
+	defer null.shutdown()
+	platform := probe_platform(&arena)
+	w := new(ecs.World)
+	defer free(w)
+	testing.expect(t, ecs.init(w, &platform))
+	defer ecs.destroy(w)
+	ecs.register_engine_components(&w.registry)
+	register_components(&w.registry)
+	r := new(Renderer)
+	defer free(r)
+	r.platform = &platform
+	reflection_probes_init(&r.reflection_probes, r, w)
+	defer reflection_probes_destroy(&r.reflection_probes, r)
+	rp := &r.reflection_probes
+	for p in ([]^Shader_Pipeline{&rp.face, &rp.downsample, &rp.irradiance, &r.sky.cube.prefilter, &r.lights.pipeline}) {
+		p.pipeline = platform.gpu_create_compute_pipeline({compute = []byte{1}, label = "test"})
+	}
+	defer destroy_shader_pipeline(&r.sky.cube.prefilter, &platform)
+	defer destroy_shader_pipeline(&r.lights.pipeline, &platform)
+	defer destroy_shader_pipeline(&r.queue_depth, &platform)
+	cache: Texture_Cache
+	defer cache_destroy(&cache, &platform)
+	scene: [5]gpu.Buffer
+	for &b in scene {
+		b = platform.gpu_create_buffer(
+			{size = 256, usage = {.Storage, .Indirect}, label = "scene"},
+			nil,
+		)
+	}
+	defer for b in scene {
+		platform.gpu_destroy_buffer(b)
+	}
+	probe := ecs.spawn(w)
+	ecs.add(
+		w,
+		probe,
+		ecs.Transform{position = ecs.position_offset({}, {0, 1.5, 0}), rotation = 1, scale = 1},
+	)
+	ecs.add(w, probe, Reflection_Probe{extent = {3, 1.5, 4}})
+	medium := Reflection_Settings {
+		technique = .Probes,
+		level     = .Medium,
+	}
+
+	// Medium captures two faces a frame. Without the copy's pipeline, the faces copy nothing.
+	run := run_probe_frame(t, r, &cache, w, medium, scene[:], impostors = true)
+	testing.expect(t, run.frame.capturing)
+	testing.expect_value(t, run.passes["reflection probe face"], 2)
+	testing.expect_value(t, run.passes["reflection probe depth copy"], 0)
+	testing.expect_value(t, run.frame.face_depth[0], 0)
+	r.queue_depth.pipeline = platform.gpu_create_compute_pipeline(
+		{compute = []byte{1}, label = "test"},
+	)
+	run = run_probe_frame(t, r, &cache, w, medium, scene[:], impostors = true)
+	testing.expect(t, run.frame.capturing)
+	testing.expect_value(t, run.passes["reflection probe face"], 2)
+	testing.expect_value(t, run.passes["reflection probe depth copy"], 2)
+	testing.expect(t, run.frame.face_depth[2] != 0 && run.frame.face_depth[3] != 0)
+	testing.expect(t, run.frame.face_depth[2] != run.frame.face_depth[3])
+	// The last two faces, of a frame without impostors.
+	run = run_probe_frame(t, r, &cache, w, medium, scene[:])
+	testing.expect(t, run.frame.capturing)
+	testing.expect_value(t, run.passes["reflection probe face"], 2)
+	testing.expect_value(t, run.passes["reflection probe depth copy"], 0)
+	testing.expect_value(t, run.frame.face_depth[4], 0)
 }
 
 // An On_Load probe that captures while a mesh streams keeps a provisional capture. It does not capture again while

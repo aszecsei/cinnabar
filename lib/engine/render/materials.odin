@@ -646,10 +646,9 @@ make_pipelines :: proc(
 		impostor.cull = .None
 		descs[format.material_impostor_pass(pass)] = impostor
 	}
-	// The impostor's forward pass passes the depth that its prepass wrote, as Equal does, but in the direction of its
-	// pixels' depth, which is no nearer than the quad's. Its pixel shader writes that depth, so the device tests it
-	// after the shader, and the shader rejects the quad's hidden pixels itself (see impostor_pyramid_depth in
-	// material_impostor.hlsli).
+	// The impostor's forward pass writes no depth, so the device tests its quad's depth before the pixel shader, in the
+	// direction of its pixels' depth, which is no nearer than the quad's, and rejects the quad's hidden pixels. The shader
+	// keeps a pixel whose surface is at the depth that the prepass wrote, as Equal would (see ps_impostor_forward).
 	descs[.Impostor_Forward].depth_compare = .Greater_Equal
 	for &desc, pass in descs {
 		desc.vertex = format.material_code(data, blob, switches, pass, .Vertex)
