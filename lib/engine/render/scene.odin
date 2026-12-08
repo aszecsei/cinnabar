@@ -763,12 +763,7 @@ Camera_Pass :: enum u8 {
 // late view's, which the forward pass shares, and its prepasses' (see Camera_Pass). A change to the camera's constants
 // after add_scene_passes, such as the world probes', is made to each.
 @(private)
-camera_constants :: proc(
-	sf: ^Scene_Frame,
-) -> (
-	constants: [4]^Frame_Constants,
-	count: int,
-) {
+camera_constants :: proc(sf: ^Scene_Frame) -> (constants: [4]^Frame_Constants, count: int) {
 	uploads := [len(constants)]gpu.Upload {
 		VIEW_CAMERA < len(sf.view_constants) ? sf.view_constants[VIEW_CAMERA] : {},
 		sf.occluding && sf.late_view < len(sf.view_constants) ? sf.view_constants[sf.late_view] : {},
