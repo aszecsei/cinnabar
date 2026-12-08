@@ -986,7 +986,7 @@ prepare_stream_pages :: proc(
 		)
 	}
 
-	// Decompressed on the job threads, each into the frame's upload memory, and checked there.
+	// Decompressed on the job threads, each into frame memory, checked there, and copied into the frame's upload memory.
 	if len(loads) > 0 {
 		list := make([]jobs.Job, len(loads), platform.frame_allocator)
 		for &load, i in loads {

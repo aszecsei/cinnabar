@@ -766,10 +766,10 @@ Camera_Pass :: enum u8 {
 camera_constants :: proc(
 	sf: ^Scene_Frame,
 ) -> (
-	constants: [3 + len(Camera_Pass)]^Frame_Constants,
+	constants: [4]^Frame_Constants,
 	count: int,
 ) {
-	uploads := [?]gpu.Upload {
+	uploads := [len(constants)]gpu.Upload {
 		VIEW_CAMERA < len(sf.view_constants) ? sf.view_constants[VIEW_CAMERA] : {},
 		sf.occluding && sf.late_view < len(sf.view_constants) ? sf.view_constants[sf.late_view] : {},
 		sf.camera_passes[.Early],
@@ -2722,7 +2722,7 @@ skinned_mesh_record :: proc(mesh: ^Resident_Mesh, instance: Skinned_Instance) ->
 	record.positions = gpu.read_index(instance.positions)
 	record.attributes = gpu.read_index(instance.attributes)
 	record.previous_positions = gpu.read_index(instance.previous)
-	record.impostor, record.impostor_size, record.meshlet_nodes = 0, 0, 0
+	record.impostor, record.impostor_size, record.meshlet_nodes, record.meshlet_order = 0, 0, 0, 0
 	return record
 }
 
