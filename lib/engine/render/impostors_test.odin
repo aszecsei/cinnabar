@@ -173,6 +173,33 @@ impostors_take_bins_of_their_own_and_draw_with_the_impostor_passes :: proc(t: ^t
 	sf.arguments, sf.mesh_arguments = import_buffer(&g, buffers[0]), import_buffer(&g, buffers[1])
 	sf.counts, sf.draws, sf.instances =
 		import_buffer(&g, buffers[2]), import_buffer(&g, buffers[3]), import_buffer(&g, buffers[4])
+
+	// The camera's impostors draw in the early prepass without last frame's pyramid, and with it in the late prepass,
+	// which then draws the camera's view again (Scene_Frame.camera_passes).
+	sf.draw_views = 1
+	prepass_draws :: proc(f: ^Frame, camera: Camera_Pass) -> (draws: int) {
+		cb := gpu.command_buffer(f.renderer.platform.frame_allocator)
+		draw_scene_view(f, &cb, VIEW_CAMERA, .Prepass, camera = camera)
+		it := gpu.packet_iterator(cb)
+		for packet in gpu.next_packet(&it) {
+			if packet.kind == .Draw_Indirect {
+				draws += 1
+			}
+		}
+		return
+	}
+	testing.expect_value(t, prepass_draws(f, .Early), 1)
+	testing.expect_value(t, prepass_draws(f, .Late), 0)
+	for camera in ([]Camera_Pass{.Early, .Late}) {
+		sf.camera_passes[camera], _ = platform.gpu_upload(
+			size_of(Frame_Constants),
+			gpu.PASS_CONSTANTS_ALIGN,
+		)
+	}
+	testing.expect_value(t, prepass_draws(f, .Early), 0)
+	testing.expect_value(t, prepass_draws(f, .Late), 1)
+	sf.camera_passes = {}
+
 	normals := create_texture(&g, {size = f.size, format = NORMAL_FORMAT, label = "normals"})
 	velocity := create_texture(&g, {size = f.size, format = VELOCITY_FORMAT, label = "velocity"})
 	roughness := create_texture(
