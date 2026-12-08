@@ -71,6 +71,8 @@ static const float3 CASCADE_COLORS[5] = {float3(1, 0.3, 0.3), float3(0.3, 1, 0.3
 
 // Matches LIGHT_LAG_DEPTH_TOLERANCE in lib/engine/render/light_lag.odin.
 static const float LIGHT_LAG_DEPTH_TOLERANCE = 0.1;
+// The prepass clears the velocity to render.VELOCITY_NONE where it draws nothing; anything this large is that.
+static const float VELOCITY_NONE = 1000;
 
 // Light_Place is the texel where a pixel reads the global illumination's light and the reflections, and whether that
 // texel's light is its surface's.
@@ -85,8 +87,9 @@ struct Light_Place {
 // the 2x2 texels around that place, the one whose depth last frame was nearest the surface's, which is the surface's
 // within LIGHT_LAG_DEPTH_TOLERANCE of its view depth. Where none is, as where the surface was hidden last frame, the
 // nearest is a surface beside it, whose light is near enough for the one frame until the surface's own. A transparent
-// surface's velocity is the opaque surface's behind it, whose light the pixel has, so it takes the nearest texel. The
-// other views read last frame's light at their own pixel.
+// surface's velocity is the opaque surface's behind it, whose light the pixel has, so it takes the nearest texel. Where
+// the prepass drew nothing, as behind a transparent surface over the sky, and in the other views, a pixel reads last
+// frame's light at its own texel.
 Light_Place light_place(float2 pixel, float3 position) {
 	Light_Place place;
 	place.texel = int2(pixel);
@@ -94,8 +97,12 @@ Light_Place light_place(float2 pixel, float3 position) {
 	if (push.previous_depth == 0 || frame.light_lag == 0) {
 		return place;
 	}
+	float2 velocity = cn_texture(push.velocity).Load(int3(pixel, 0)).rg;
+	if (velocity.x >= VELOCITY_NONE) {
+		return place;
+	}
 	int2 size = int2(frame.screen_size);
-	float2 previous = pixel - cn_texture(push.velocity).Load(int3(pixel, 0)).rg * frame.screen_size;
+	float2 previous = pixel - velocity * frame.screen_size;
 #if MATERIAL_TRANSPARENT
 	place.texel = clamp(int2(floor(previous)), 0, size - 1);
 #else
