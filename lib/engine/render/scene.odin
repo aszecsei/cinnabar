@@ -738,104 +738,107 @@ Bin_Filter :: enum u8 {
 // Scene_Frame is what one frame's GPU scene passes need, in frame memory.
 @(private)
 Scene_Frame :: struct {
-	items:              []Cull_Item,
+	items:                []Cull_Item,
 	// A material pipeline for each bin, and each bin's first draw and its count of items, within a view's draws.
-	bin_pipelines:      []int,
+	bin_pipelines:        []int,
 	// The pipeline that each bin draws with this frame: its own, or a substitute while its own compiles.
-	bin_draws:          []int,
+	bin_draws:            []int,
 	// The bins of impostors, which draw with their pipelines' impostor passes, and of mesh particles, which draw with
 	// vertex pulling.
-	bin_impostors:      []bool,
-	bin_particles:      []bool,
+	bin_impostors:        []bool,
+	bin_particles:        []bool,
 	// The bins of skinned entities, which draw with vertex pulling too.
-	bin_skinned:        []bool,
-	bin_offsets:        []u32,
-	bin_counts:         []u32,
+	bin_skinned:          []bool,
+	bin_offsets:          []u32,
+	bin_counts:           []u32,
 	// A texture of a material that the frame draws is not resident yet, so it samples its default.
-	waiting:            bool,
+	waiting:              bool,
 	// The draws of one view: the items, with each surface's reserved patches.
-	draws_per_view:     int,
+	draws_per_view:       int,
 	// The patch surfaces' records, and their upload.
-	surfaces:           []Surface_Record,
-	surface_upload:     gpu.Upload,
+	surfaces:             []Surface_Record,
+	surface_upload:       gpu.Upload,
 	// The particle ribbons, with their items, and their vertices once the ribbons' build writes them (see
 	// docs/rendering/particles.md#ribbons).
-	ribbons:            []Ribbon_Entry,
-	ribbon_vertices:    Buffer,
+	ribbons:              []Ribbon_Entry,
+	ribbon_vertices:      Buffer,
 	// The mesh particles' items, and their instances once the particles' update writes them (see
 	// docs/rendering/particles.md#mesh-particles).
-	mesh_particles:     []Mesh_Particle_Entry,
-	particle_instances: Buffer,
+	mesh_particles:       []Mesh_Particle_Entry,
+	particle_instances:   Buffer,
 	// The Instanced_Mesh_Renderers' sets and their upload, the frame's cells (a set's index each) and the count of the
 	// sets' instances (see docs/rendering/gpu-scene.md#instanced-meshes).
-	sets:               []Instance_Set_Record,
-	set_upload:         gpu.Upload,
-	job_upload:         gpu.Upload,
-	job_count:          int,
-	set_instances:      int,
+	sets:                 []Instance_Set_Record,
+	set_upload:           gpu.Upload,
+	job_upload:           gpu.Upload,
+	job_count:            int,
+	set_instances:        int,
 	// The constants of each phase of cull_instances.hlsl, for each Instance_Views, and its buffers.
-	instance_constants: [Instance_Views][3]gpu.Upload,
-	instance_bits:      Buffer,
-	instance_counters:  Buffer,
-	visible_instances:  Buffer,
+	instance_constants:   [Instance_Views][3]gpu.Upload,
+	instance_bits:        Buffer,
+	instance_counters:    Buffer,
+	visible_instances:    Buffer,
 	// Each group's first bin and the bin after its last.
-	groups:             [Bin_Group][2]int,
+	groups:               [Bin_Group][2]int,
 	// The camera, the view model, then each shadow view.
-	view_count:         int,
+	view_count:           int,
 	// With occlusion culling, the late view after them, and the views that have draws: the late view's too.
-	occluding:          bool,
-	late_view:          int,
-	draw_views:         int,
-	occlusion:          Occlusion_Frame,
+	occluding:            bool,
+	late_view:            int,
+	draw_views:           int,
+	occlusion:            Occlusion_Frame,
 	// The camera's tally (see Cull_Stats).
-	stats:              Buffer,
+	stats:                Buffer,
 	// The instance sets' counters this frame, in words, which update_scene zeroes.
-	counter_words:      int,
+	counter_words:        int,
 	// The frame's changed records, and the scatter pass's constants, which name them and their slots in the upload ring.
-	slot_count:         int,
-	scatter:            gpu.Upload,
-	item_upload:        gpu.Upload,
-	mesh_upload:        gpu.Upload,
-	table_upload:       gpu.Upload,
-	bin_upload:         gpu.Upload,
-	zero_upload:        gpu.Upload,
+	slot_count:           int,
+	scatter:              gpu.Upload,
+	item_upload:          gpu.Upload,
+	mesh_upload:          gpu.Upload,
+	table_upload:         gpu.Upload,
+	bin_upload:           gpu.Upload,
+	zero_upload:          gpu.Upload,
 	// Each view's Frame_Constants.
-	view_constants:     []gpu.Upload,
-	cull_constants:     gpu.Upload,
+	view_constants:       []gpu.Upload,
+	cull_constants:       gpu.Upload,
 	// The culling's constants for a virtual shadow map's levels, which run after the page table is written.
-	virtual_cull:       gpu.Upload,
+	virtual_cull:         gpu.Upload,
 	// With the ray scene, the acceleration structure's instance of each mesh instance that casts shadows or has a
 	// surface (see docs/rendering/ray-scene.md#ray-scene), the hit table's records of each slot and of their submeshes,
 	// and the bins that its submeshes use.
-	accel_instances:    gpu.Upload,
-	accel_count:        int,
-	hit_instances:      gpu.Upload,
-	hit_submeshes:      gpu.Upload,
-	hit_instance_count: int,
-	hit_bins:           []u32,
+	accel_instances:      gpu.Upload,
+	accel_count:          int,
+	hit_instances:        gpu.Upload,
+	hit_submeshes:        gpu.Upload,
+	hit_instance_count:   int,
+	// The same records in frame memory, which the CPU reads: an upload is write-combined, and reads slowly.
+	hit_instance_records: []Hit_Instance,
+	hit_submesh_records:  []Hit_Submesh,
+	hit_bins:             []u32,
 	// Each hit_submeshes record's key, which the GI's emitters follow from frame to frame.
-	hit_keys:           []Hit_Entry_Key,
-	instances:          Buffer,
-	arguments:          Buffer,
-	mesh_arguments:     Buffer,
-	draws:              Buffer,
-	counts:             Buffer,
-	patches:            Buffer,
-	patch_counts:       Buffer,
+	hit_keys:             []Hit_Entry_Key,
+	instances:            Buffer,
+	arguments:            Buffer,
+	mesh_arguments:       Buffer,
+	draws:                Buffer,
+	counts:               Buffer,
+	patches:              Buffer,
+	patch_counts:         Buffer,
 	// The virtual shadow map's walk of the patches, which its levels cull: its buffers, 0 when the levels take the
 	// camera's patches, and its constants.
-	shadow_patches:     Buffer,
-	shadow_counts:      Buffer,
-	shadow_select:      gpu.Upload,
-	meshlet_select:     Meshlet_Select_Frame,
+	shadow_patches:       Buffer,
+	shadow_counts:        Buffer,
+	shadow_select:        gpu.Upload,
+	meshlet_select:       Meshlet_Select_Frame,
 	// The skinned entities' jobs this frame.
-	skin:               Skin_Frame,
+	skin:                 Skin_Frame,
 	// The slots that the view draws live over its shadow caches, and its dynamic shadow distance (see casters.odin).
-	live:               ^Live_Slots,
-	dynamic_distance:   f32,
+	live:                 ^Live_Slots,
+	dynamic_distance:     f32,
 	// What streaming changed of the casters since the frame before, which the virtual shadow map's cache drops (see
 	// stream_drops).
-	stream_drops:       []Stream_Drop,
+	stream_drops:         []Stream_Drop,
 }
 
 scene_init :: proc(s: ^Gpu_Scene, platform: ^core.Platform_API) {
@@ -1402,6 +1405,8 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 	if tracing {
 		sf.hit_instances, sf.hit_submeshes, sf.hit_instance_count =
 			hit_instance_upload, hit_submesh_upload, int(s.high)
+		sf.hit_instance_records, sf.hit_submesh_records =
+			hits.instances[:s.high], hits.submeshes[:]
 		sf.hit_keys = hits.keys[:]
 		// The fallback's bin is always dispatched: a hit of a submesh that has no record takes it too.
 		bins := make([dynamic]u32, r.platform.frame_allocator)

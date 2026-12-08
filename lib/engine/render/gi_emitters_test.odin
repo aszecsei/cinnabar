@@ -487,6 +487,7 @@ the_emitters_run_on_the_compute_queue_and_pass_validation :: proc(t: ^testing.T)
 		sf.hit_submeshes, _ = platform.gpu_upload(size_of(Hit_Submesh) * len(hit_submeshes), 16)
 		copy(sf.hit_submeshes.data, slice.to_bytes(hit_submeshes))
 		sf.hit_instance_count = len(hit_instances)
+		sf.hit_instance_records, sf.hit_submesh_records = hit_instances, hit_submeshes
 		sf.hit_bins = {0, 1}
 		sf.hit_keys = keys
 		testing.expect(t, request_ray_scene(f))
