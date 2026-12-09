@@ -1,10 +1,11 @@
 # The animation scene, which F7 in mygame cycles to: two of the Khronos Fox, skinned, on a white floor in the sun. The
 # near one plays fox.animation_graph, which its fox_walker behaviour sets the speed of and moves it by, and whose
 # footsteps it logs (see docs/animation/design.md#the-ecs); the far one runs, with an Animator that plays the run clip
-# alone. They face +x, so the camera sees them from the side. I plays the intro cutscene, which possesses the walking
-# fox and the running one, through the camera's intro_player behaviour (see docs/cinematics/scripts.md), and hides the
-# HUD while it plays. Positions are raw World_Position values in units of 2^-24 m. The editor writes this file; see
-# docs/editor/document-and-scenes.md#scenes.
+# alone. They face +x, so the camera sees them from the side. R knocks the walking fox over as a ragdoll, which gets up
+# again after a few seconds (see docs/physics/design.md#ragdolls); the floor's Collider, under the whole of its walk, is
+# what it falls onto. I plays the intro cutscene, which possesses the walking fox and the running one, through the
+# camera's intro_player behaviour (see docs/cinematics/scripts.md), and hides the HUD while it plays. Positions are raw
+# World_Position values in units of 2^-24 m. The editor writes this file; see docs/editor/document-and-scenes.md#scenes.
 scene 3
 
 entity 3e8a51c07d2b94f6
@@ -87,8 +88,9 @@ name = "Floor"
 component 1 Transform
 	position = [2516582400000000000, -838861, 0]
 	rotation = [0, 0, 0, 1]
-	scale = [8, 0.1, 8]
+	scale = [20, 0.1, 20]
 component 33 Mesh_Renderer
 	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
 	materials.0 = $a120bc6f08344b128690c05eac5a2125
 	cast_shadows = true
+component 65 Collider

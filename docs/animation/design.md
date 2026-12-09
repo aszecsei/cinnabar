@@ -141,6 +141,7 @@ A driven sample's root motion is reported in the same way, or is taken out of th
 |---|---|---|
 | `Animator` | 80 | `graph`, an animation graph; `clip`, a clip that plays without a graph; `speed`, which scales each tick; `loop`, for the clip without a graph; `playing`. The editor shows `state` and `time`, the base layer's current state's index and its clip's time. The instance is a field that scenes do not save and the inspector does not show. So is `driven`, the samples of a driver that holds it. |
 | `Root_Motion` | 81 | Written only by `animate`. `translation` and `yaw` are the last tick's; `frame_translation` and `frame_yaw` are the frame's ticks one after another. An entity with it has the root motion taken out of its pose; one without it keeps the motion in the pose. |
+| `Ragdoll` | 82 | Runtime only, and never saved: the ragdoll that `build_ragdoll` gives an Animator's entity, its parts' entities and joints, and whether it animates, simulates or blends back ([Physics: Ragdolls](../physics/design.md#ragdolls)). |
 
 The frame code calls the package around the ticks:
 
@@ -150,8 +151,9 @@ The frame code calls the package around the ticks:
 | `begin_frame` | Before the ticks | Clears the frame's events. |
 | `animate` | The `Fixed` system | Moves each playing Animator whose graph is ready by `dt` times `speed`, writes its `Root_Motion`, and records its events in its job's buffer. A stopped Animator, and a driven one with `hold`, holds its pose and keeps its triggers. An Animator spawned during the ticks waits for the next `prepare`. |
 | `end_frame` | At the end of the frame code, before `asset.poll` | Lets the frame's table go, since `poll` can free the blobs that it points into. Until the next `prepare`, an Animator has no graph, so a script that runs between frames, such as a main script that a reload starts or an editor's scene load, finds none. |
+| `tick_ragdolls` | In each tick, after the scripts' fixed step and before the physics tick | Poses each ragdoll's Animator at the tick and moves its parts to their joints, moves a blend on, or moves a simulating ragdoll's entity to where its parts lie ([Physics: Ragdolls](../physics/design.md#ragdolls)). |
 | `send_events` | After each tick's physics events | Sends the tick's events to behaviours (see [Events in the world](#events-in-the-world)). |
-| `present` | At render, after `asset.poll` | Loads the blobs again, since `poll` may have changed them, and gives each mask a weight for each of the skin's joints, which only a pose reads. It poses each Animator whose instance fits its graph's key, and blends its driven samples over the pose, into a `render.Skin_Pose` for `Frame_Desc.skins`. It runs in every mode, so a driven pose shows in the editor's Edit, where no ticks run. |
+| `present` | At render, after `asset.poll` | Loads the blobs again, since `poll` may have changed them, and gives each mask a weight for each of the skin's joints, which only a pose reads. It poses each Animator whose instance fits its graph's key, and blends its driven samples over the pose. A simulating ragdoll then gives its parts' joints the parts' poses, and a blend moves from them back toward this pose. The result is a `render.Skin_Pose` for `Frame_Desc.skins`. It runs in every mode, so a driven pose shows in the editor's Edit, where no ticks run. |
 
 **Gameplay sets parameters, and reads outputs.**
 - A `Fixed` system finds a parameter with `parameter(s, animator, name)` and sets it with `set_parameter` or `fire`. It finds a layer over the base with `layer(s, animator, name)` and sets its weight with `set_layer_weight`, which keeps it from 0 to 1. It writes `Animator`, so it does not run beside `animate`, and its registration order or `after` says which tick reads the value. The two systems never run at once.
@@ -201,7 +203,7 @@ A driver also reads the clips that it drives, without a token:
 
 ## Scripts
 
-`anim.register_scripts(r, &state)`, which the game's `Register_Proc` calls, defines the `Animation` library and exposes `Animator` and `Root_Motion` (read-only):
+`anim.register_scripts(r, &state)`, which the game's `Register_Proc` calls, defines the `Animation` library and the `Ragdoll` library ([Physics: Ragdolls](../physics/design.md#ragdolls)), and exposes `Animator` and `Root_Motion` (read-only):
 
 | Call | What it does |
 |---|---|
@@ -230,6 +232,7 @@ The sample's animation scene, which F7 cycles to, has two foxes:
   - It moves the fox along its facing by `speed` while the graph is in `move`.
   - It turns the `head` layer up while the fox moves, and down while it stands, by 2 a second, so the fox looks about with its head as it walks.
   - It logs the events.
+  - It builds the fox's ragdoll of 15 parts. R knocks the fox over, and it gets up again after three seconds or on R ([Physics: Ragdolls](../physics/design.md#ragdolls)).
 - **The Khronos Fox's clips are in place**, so the graph names no root motion joint: the behaviour, not the clips, moves the fox.
 - **The running fox** plays its clip without a graph.
 

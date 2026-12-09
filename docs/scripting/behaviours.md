@@ -135,6 +135,7 @@ for ecs.next_tick(&ticks) {
 	ecs.run_tick_systems(&ticks, s)
 	script.fixed_update(&s.scripts, &ticks, input)
 	ecs.update_transforms(&s.world)
+	anim.tick_ragdolls(&s.animation, &s.world)
 	physics.tick(&s.physics, &s.world)
 	physics.send_events(&s.physics, &s.world, &s.scripts)
 	script.fixed_events(&s.scripts)

@@ -13,6 +13,12 @@ output = Sdr
 # The audio buses besides Master. An Audio_Source's bus is 0 for Master, 1 for Music and 2 for Sfx.
 audio.buses = Music, Sfx
 
+# The physics layers, and the pairs of them that do not collide (see docs/physics/design.md#layers). The animation
+# scene's walking fox has its ragdoll's parts on Ragdoll, which ignores itself, so the parts that meet at a joint do not
+# push each other apart (see docs/physics/design.md#ragdolls).
+physics.layers = Default, Ragdoll
+physics.ignore = Ragdoll:Ragdoll
+
 # The tags that perceivers notice and perceivables carry, in order: a Perceivable's tag is an index into them (see
 # docs/ai/perception.md#tags). The guard scene's intruder is a Player, and its stones' knocks are Noises.
 perception.tags = Player, Noise

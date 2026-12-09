@@ -3,7 +3,9 @@
 The Fox from the Khronos glTF Sample Assets, unchanged: `Fox.gltf`, `Fox.bin` and `Texture.png`, from
 <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox>. The sample's animation scene plays its clips
 (see docs/content/kinds/skins-and-animations.md). `fox.animation_graph`, the walking fox's graph, and
-`guard.animation_graph`, the guard scene's fox's, are the sample's own (see docs/content/kinds/animation-graphs.md).
+`guard.animation_graph`, the guard scene's fox's, are the sample's own (see docs/content/kinds/animation-graphs.md). The
+walking fox's ragdoll names its joints, from `b_Hip_01` to the legs' second joints, in `scripts/fox_walker.luau` (see
+docs/physics/design.md#ragdolls).
 
 ## Credits and license
 

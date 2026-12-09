@@ -220,8 +220,8 @@ game_update :: proc(g: ^Game, host_dt: time.Duration, h: Hooks) -> (keep_running
 		// The cutscenes on the real clock move by the frame's real time, which the pause and the time scale do not change,
 		// and write their Fixed tracks before the ticks (see docs/cinematics/evaluation.md#the-clock).
 		cutscene.advance_real(&g.cutscenes, &g.world, dt)
-		// Each fixed tick runs the Fixed systems, the scripts' fixed step, the physics tick and the tick's events (see
-		// docs/physics/design.md#scripts-in-fixed-ticks).
+		// Each fixed tick runs the Fixed systems, the scripts' fixed step, the ragdolls' step, the physics tick and the
+		// tick's events (see docs/physics/design.md#scripts-in-fixed-ticks).
 		ticks := ecs.begin_ticks(&g.world, step)
 		physics.begin_frame(&g.physics)
 		anim.begin_frame(&g.animation)
@@ -229,6 +229,7 @@ game_update :: proc(g: ^Game, host_dt: time.Duration, h: Hooks) -> (keep_running
 			ecs.run_tick_systems(&ticks, g)
 			script.fixed_update(&g.scripts, &ticks, input)
 			ecs.update_transforms(&g.world)
+			anim.tick_ragdolls(&g.animation, &g.world)
 			physics.tick(&g.physics, &g.world)
 			physics.send_events(&g.physics, &g.world, &g.scripts)
 			anim.send_events(&g.animation, &g.world, &g.scripts)
