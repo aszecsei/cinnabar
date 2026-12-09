@@ -12,11 +12,12 @@
 #include "mesh_pages.hlsli"
 #include "occlusion.hlsli"
 
-// Match MESHLET_MAX_VERTICES and MESHLET_MAX_TRIANGLES in lib/engine/asset/format/mesh.odin. A mesh group's threads
-// each write a vertex and a triangle.
+// Match MESHLET_MAX_VERTICES and MESHLET_MAX_TRIANGLES in lib/engine/asset/format/mesh.odin. A mesh group is one
+// wave of the devices that it is tuned for, whose threads each write every MESHLET_THREADS-th vertex and triangle: a
+// meshlet drawn far away has few triangles, and a larger group would leave most of its threads idle.
 #define MESHLET_MAX_VERTICES 64
 #define MESHLET_MAX_TRIANGLES 124
-#define MESHLET_THREADS 128
+#define MESHLET_THREADS 32
 // Matches MESHLETS_PER_GROUP in lib/engine/render/scene.odin.
 #define MESHLETS_PER_GROUP 64
 // Matches INSTANCE_GROUP_ROW and DRAW_INSTANCE_SHIFT in lib/engine/render/scene.odin: an instanced draw's groups have

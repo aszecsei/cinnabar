@@ -37,11 +37,11 @@ void ms_forward(
 ) {
 	Cluster c = LOAD_CLUSTER(clusters, group);
 	SetMeshOutputCounts(c.vertex_count, c.triangle_count);
-	if (thread < c.vertex_count) {
-		vertices[thread] = vertex_varyings(cluster_vertex(c, thread));
+	for (uint v = thread; v < c.vertex_count; v += MESHLET_THREADS) {
+		vertices[v] = vertex_varyings(cluster_vertex(c, v));
 	}
-	if (thread < c.triangle_count) {
-		triangles[thread] = cluster_triangle(c, thread);
+	for (uint t = thread; t < c.triangle_count; t += MESHLET_THREADS) {
+		triangles[t] = cluster_triangle(c, t);
 	}
 }
 
