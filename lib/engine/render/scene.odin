@@ -3349,8 +3349,15 @@ draw_scene_view :: proc(
 		if impostors {
 			pipelines[1] = p.pipelines[format.material_impostor_pass(pass)]
 		}
-		// The late prepass draws again only what the amplification shaders cull: the rest drew in the early one.
-		if camera == .Late && !mesh_path {
+		// The camera's impostors draw in the late prepass when it draws the camera's view: it tests their pixels against
+		// this frame's depth pyramid before the search (see impostor_pyramid_depth), and the early prepass, which has
+		// none, would search behind every hidden pixel of their quads. Otherwise the late prepass draws again only what
+		// the amplification shaders cull: the rest drew in the early one.
+		late_impostors := impostors && view == VIEW_CAMERA && sf.camera_passes[.Late].data != nil
+		if camera == .Early && late_impostors {
+			continue
+		}
+		if camera == .Late && !mesh_path && !late_impostors {
 			continue
 		}
 		first := u32(view * sf.draws_per_view) + sf.bin_offsets[bin]
