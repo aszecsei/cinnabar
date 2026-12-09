@@ -1006,6 +1006,94 @@ reads_on_both_queues_run_side_by_side :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_change_for_a_compute_queue_read_covers_the_graphics_queues_later_reads :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	f: Fixture
+	setup(t, &f)
+	defer teardown(&f)
+
+	// The compute queue reads the prepass's normals and velocity. A render pass then reads the normals beside it, with
+	// no wait and no barrier, and an overlay draws into the velocity, which no graphics pass read since the prepass.
+	g := begin(&f.platform, &f.cache)
+	target := import_texture(&g, null.frame_target(), .Color)
+	normals := create_texture(&g, {size = SIZE, format = .RGBA16_Float, label = "normals"})
+	velocity := create_texture(&g, {size = SIZE, format = .RG16_Float, label = "velocity"})
+	light := create_texture(&g, {size = SIZE, format = .R16_Float, label = "light"})
+	shaded := create_texture(&g, {size = SIZE, format = .RGBA16_Float, label = "shaded"})
+	p := add_render_pass(&g, "prepass", nothing)
+	color(&g, p, normals, .Clear)
+	color(&g, p, velocity, .Clear)
+	p = add_compute_pass(&g, "light", nothing, queue = .Compute)
+	read(&g, p, normals)
+	read(&g, p, velocity)
+	write(&g, p, light)
+	p = add_render_pass(&g, "shade", nothing)
+	read(&g, p, normals)
+	color(&g, p, shaded, .Clear)
+	p = add_render_pass(&g, "overlay", nothing)
+	color(&g, p, velocity, .Load)
+	p = add_render_pass(&g, "world", nothing)
+	read(&g, p, light)
+	read(&g, p, shaded)
+	read(&g, p, velocity)
+	color(&g, p, target, .Clear)
+
+	subs, ok := record(&g)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(subs), 4)
+	if len(subs) != 4 {
+		return
+	}
+	queues := [4]gpu.Queue{.Graphics, .Compute, .Graphics, .Graphics}
+	waits := [4]gpu.Queues{{}, {.Graphics}, {}, {.Compute}}
+	for s, i in subs {
+		testing.expect_value(t, s.queue, queues[i])
+		testing.expect_value(t, s.wait_for, waits[i])
+	}
+	// The prepass's change for the compute queue is the last barrier before the shade pass's pixel shaders read the
+	// normals, so it holds them back too.
+	prepass := inspect(subs[0].buffers[:], f.platform.frame_allocator)
+	found := false
+	for b in prepass.textures {
+		if b.texture == gpu_texture(&g, normals) && b.layout_after == .Shader_Resource {
+			found = true
+			testing.expectf(
+				t,
+				.All in b.sync_after || gpu.Syncs{.Vertex_Shading, .Pixel_Shading} <= b.sync_after,
+				"the normals' change does not hold back the graphics queue's render passes: %v",
+				b.sync_after,
+			)
+		}
+	}
+	testing.expect(t, found, "the prepass does not change the normals for the compute queue")
+	shade := inspect(subs[2].buffers[:1], f.platform.frame_allocator)
+	for b in shade.textures {
+		testing.expect(
+			t,
+			b.texture != gpu_texture(&g, normals),
+			"the shade pass has a barrier for the normals",
+		)
+	}
+	// The overlay waits for the compute queue's read of the velocity, and no graphics pass accessed it since the
+	// prepass's change, so its barrier waits for no work on its own queue.
+	overlay := inspect(subs[3].buffers[:1], f.platform.frame_allocator)
+	found = false
+	for b in overlay.textures {
+		if b.texture == gpu_texture(&g, velocity) {
+			found = true
+			testing.expect_value(t, b.layout_before, gpu.Texture_Layout.Shader_Resource)
+			testing.expect_value(t, b.sync_before, gpu.Syncs{})
+			testing.expect_value(t, b.access_before, gpu.Accesses{})
+		}
+	}
+	testing.expect(t, found, "the overlay has no barrier for the velocity")
+	for s in subs {
+		testing.expect(t, null.submit(s.buffers[:], s.queue, s.wait_for))
+	}
+	null.end_frame()
+}
+
+@(test)
 a_change_waits_for_reads_on_the_other_queue :: proc(t: ^testing.T) {
 	sync.guard(&backend_lock)
 	f: Fixture

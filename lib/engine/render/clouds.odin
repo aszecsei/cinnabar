@@ -249,6 +249,8 @@ Cloud_Frame :: struct {
 	size:        [2]u32,
 	// "clouds history": RGBA16_Float at size, the clouds' light (not pre-exposed) and their transmittance in a.
 	history:     History,
+	// The depth that the march reads: the compute queue's copy (see queue_depth.odin), or the depth itself without one.
+	depth:       Texture,
 	// This frame's march, and its mean distance (x) with the block's scene depth (y), transients.
 	current:     Texture,
 	distance:    Texture,
@@ -908,8 +910,9 @@ add_cloud_passes :: proc(f: ^Frame) {
 		g,
 		{size = cf.size, format = CLOUD_DISTANCE_FORMAT, label = "clouds distance"},
 	)
+	cf.depth = f.queue_depth != 0 ? f.queue_depth : f.depth
 	p := add_compute_pass(g, "clouds march", run_cloud_march, f, queue = .Compute)
-	read(g, p, f.depth)
+	read(g, p, cf.depth)
 	read(g, p, cf.shape)
 	read(g, p, cf.detail)
 	read(g, p, cf.curl)
@@ -998,7 +1001,7 @@ run_cloud_march :: proc(ctx: ^Pass_Context) {
 	cf := f.clouds
 	g := ctx.graph
 	push := Cloud_Push {
-		depth    = gpu.read_index(gpu_texture(g, f.depth)),
+		depth    = gpu.read_index(gpu_texture(g, cf.depth)),
 		current  = gpu.write_index(gpu_texture(g, cf.current)),
 		distance = gpu.write_index(gpu_texture(g, cf.distance)),
 	}

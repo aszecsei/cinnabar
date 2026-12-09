@@ -5,7 +5,8 @@ import "cinnabar:core/gpu"
 // The compute queue's depth: a copy of the prepass's depth and stencil, which the graphics queue makes after the late
 // prepass for the compute queue's passes (see docs/gpu/render-graph.md#render-graph). The world pass's depth attachment
 // is in a layout that the compute queue cannot read in, so without the copy, the world pass would wait for every
-// compute pass that reads the depth: the global illumination, the screen-space reflections and the ambient occlusion.
+// compute pass that reads the depth: the global illumination, the screen-space reflections, the ambient occlusion and
+// the clouds' march.
 QUEUE_DEPTH_SHADER :: #load("../content/shaders/queue_depth.hlsl.meta", string)
 
 // The read index of the stencil's copy carries this bit, so load_stencil in the shaders reads it as a copy. Match

@@ -96,7 +96,7 @@ Past `far_distance`, the authored weather blends over as far again to a cumulus 
 |---|---|---|---|---|
 | `clouds noise` | Compute | — | The shape, the detail and the curl noise | Only while the noise is `Pending`: three dispatches of `clouds_noise.hlsl`, one for each texture. Its commit marks the noise `Ready`. |
 | `clouds shadow` | Compute | The shape noise, the weather map | The shadow map | Only with a light's record: the transmittance toward the sun at each texel of the map, after the prepass, before the passes that light the world. |
-| `clouds march` | Compute | The depth, the noise textures, the blue noise | `clouds current` and `clouds distance`, transients | The ray march, after the shadow maps and before the fog. |
+| `clouds march` | Compute | The compute queue's copy of the depth (see [Queues](../gpu/render-graph.md#render-graph)), the noise textures, the blue noise | `clouds current` and `clouds distance`, transients | The ray march, after the shadow maps and before the fog. |
 | `clouds temporal` | Compute | `clouds current`, `clouds distance`, the history's previous | The history's current | The reprojection and the blend. |
 | `clouds composite` | Graphics | The depth, the history's current, `clouds distance`, the exposure, the [aerial perspective](sky.md#aerial-perspective) volume | The scene | After the sky and before the fog over the background: a depth-aware upsample of the cloud buffer, then the air in front of the clouds, then `scene × T + light × exposure`, clamped to `CLOUD_MAX_SCENE` (60000). |
 

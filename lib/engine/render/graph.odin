@@ -303,6 +303,10 @@ import_texture :: proc(
 				node.resting == layout,
 				"render: a texture is imported twice with different resting uses",
 			)
+			assert(
+				node.sharing.layout == start,
+				"render: a texture is imported twice, with discard and without",
+			)
 			return Texture(i + 1)
 		}
 	}
@@ -788,6 +792,9 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 			   !compute_layout(s.layout) {
 				// The compute queue cannot leave this layout, as after a render pass, so the texture's last pass, on the
 				// graphics queue, changes it after its work (see share), and the wait for that queue orders the change.
+				// After a read, the graphics queue's later reads in the new layout wait for nothing and need no barrier
+				// (see transition), in the shaders of any kind of pass, so the change holds back all of its later work.
+				// After a write, they wait for the compute queue. The graphics queue has not accessed the texture since.
 				last := &g.passes[s.last]
 				if last.after == nil {
 					last.after = make([dynamic]gpu.Texture_Barrier, g.allocator)
@@ -798,14 +805,16 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 					gpu.Texture_Barrier {
 						node.texture,
 						before.sync,
-						use.state.sync,
+						use.writes ? use.state.sync : {.All},
 						before.access,
 						use.state.access,
 						before.layout,
 						use.state.layout,
 					},
 				)
-				s.states[.Graphics] = use.state
+				s.states[.Graphics] = {
+					layout = use.state.layout,
+				}
 			}
 			own := shared_use(&pass, pass_index, s, use)
 			if before, needed := transition(own, use.state); needed {
