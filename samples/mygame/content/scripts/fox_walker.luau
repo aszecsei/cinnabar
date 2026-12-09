@@ -15,8 +15,8 @@
 -- It also gives the fox a ragdoll (see docs/physics/design.md#ragdolls), whose bodies follow its bones while it walks.
 -- The rays look for the Default layer only, so they pass through those bodies. R knocks the fox over: the ragdoll
 -- simulates, the goals let go, and a knock to its chest the tick after topples it onto the floor. After a few seconds,
--- or on R again, the pose blends from where it lies back to the animation as the fox stands on the ground again, and it
--- walks on from there.
+-- or on R again, the pose blends from where it lies back to the animation, and it walks on from there. Over the blend,
+-- the fox moves to the ground's height from its lowest part's, where the ragdoll left it.
 local FoxWalker = Behaviour.define("FoxWalker", {
 	-- Meters a second at the top of a cycle, which the graph reaches its run at.
 	top_speed = Field.number(3),
@@ -77,6 +77,7 @@ function FoxWalker:start()
 	self.toggle = false
 	self.knocked = false
 	self.lying = 0
+	self.rising = 0
 	self.clock = 0
 	self.walked = 0
 	self.logged = 0
@@ -123,6 +124,7 @@ function FoxWalker:ragdoll(dt: number): string?
 		self.lying += dt
 		if toggle or self.lying > self.lie then
 			Ragdoll.blend(self.entity, self.get_up)
+			self.rising = 0
 		end
 	end
 	return Ragdoll.state(self.entity)
@@ -133,8 +135,11 @@ function FoxWalker:fixed_update(dt: number)
 	if ragdoll == "simulated" then
 		return
 	elseif ragdoll == "blending" then
-		-- Getting up, it stands on the ground, so the pose that it blends to has its feet there.
-		self:stand()
+		-- Getting up, it moves to the ground's height by a share of what is left of the way each tick, so it is there when
+		-- the blend ends and the pose that it lay in does not jump.
+		local left = math.max(self.get_up - self.rising, dt)
+		self.rising += dt
+		self:stand(dt / left)
 		self:look(1 - self.gaze)
 		return
 	end
@@ -167,14 +172,14 @@ function FoxWalker:fixed_update(dt: number)
 	self:look(1 - self.gaze)
 end
 
--- Puts the fox at the height of the ground under it, and each foot's goal on the ground under its paw. move and
--- teleport change the Transform at once, so the goals, which the fox's Transform takes to its model space, are where
--- the fox is now.
-function FoxWalker:stand()
+-- Puts the fox at the height of the ground under it, or a share of the way there, and each foot's goal on the ground
+-- under its paw. move and teleport change the Transform at once, so the goals, which the fox's Transform takes to its
+-- model space, are where the fox is now.
+function FoxWalker:stand(share: number?)
 	local transform = self.entity.transform
 	local ground = Physics.raycast(transform.position + ABOVE, DOWN, 2 * ABOVE.y, self.ground_layers)
 	if ground then
-		self.entity:move(vector.create(0, (ground.position - transform.position).y, 0))
+		self.entity:move(vector.create(0, (ground.position - transform.position).y * (share or 1), 0))
 	end
 	for _, foot in FEET do
 		local paw = transform.position + transform.right * foot.right + transform.forward * foot.forward + ABOVE

@@ -14,6 +14,8 @@ import "cinnabar:engine/script"
 BODY_SKIN :: "55555555555555555555555555555555"
 @(private = "file")
 STAND :: "66666666666666666666666666666666"
+@(private = "file")
+BODY_GRAPH :: "77777777777777777777777777777777"
 
 // The body skin's joints, at rest: a root at the feet, a hip 1 m above it, a spine and a head above the hip, and two
 // legs of a thigh, a shin and a foot below it. Each joint's rest pose is a translation from its parent.
@@ -336,6 +338,88 @@ a_ragdoll_poses_its_skin_and_blends_back_to_the_animation :: proc(t: ^testing.T)
 		t,
 		near_place(place(f, hip), entity_place + {0, 1, 0}),
 		"and the parts follow it again",
+	)
+}
+
+// An animated ragdoll's parts follow the pose that the tick solves the entity's inverse kinematics goals in, toward the
+// targets that gameplay gave it, so they are where presentation draws the joints. Here the head looks at a point 1 m
+// along x from it, which turns its +z a quarter about up, and its part turns with it; let go, it turns back.
+@(test)
+a_ragdolls_parts_follow_the_pose_that_inverse_kinematics_solves :: proc(t: ^testing.T) {
+	f := body_setup(t, .Null)
+	defer teardown(t, f)
+	write_blob(
+		t,
+		f,
+		BODY_GRAPH,
+		format.animation_graph_write(
+			{
+				guid = guid(BODY_GRAPH),
+				key = 13,
+				clips = {{name = "stand", clip = guid(STAND)}},
+				states = {
+					{
+						name = "stand",
+						motion = .Clip,
+						parameter = format.ANIMATION_GRAPH_NONE,
+						points = {{clip = 0}},
+						speed = 1,
+						loop = true,
+						enter_event = format.ANIMATION_GRAPH_NONE,
+						exit_event = format.ANIMATION_GRAPH_NONE,
+					},
+				},
+				ik = {
+					{
+						name = "gaze",
+						kind = .Look_At,
+						joints = {"Head", "", ""},
+						direction = {0, 0, 1},
+						limit = math.PI,
+					},
+				},
+			},
+			context.temp_allocator,
+		),
+	)
+	a := DEFAULT_ANIMATOR
+	a.graph = guid(BODY_GRAPH)
+	e := spawn(f, a)
+	ecs.add(&f.world, e, Ik_Targets{})
+	frame(f, 1)
+	parts := BODY_PARTS
+	err, at := build_ragdoll(&f.animation, &f.world, e, parts[:], PARTS_LAYER)
+	testing.expectf(t, err == .None, "the ragdoll builds: %v at %d", err, at)
+	head, spine := part_of(f, e, "Head"), part_of(f, e, "Spine")
+	rotation :: proc(f: ^Fixture, e: ecs.Entity) -> quaternion128 {
+		return ecs.get(&f.world, e, ecs.Transform).rotation
+	}
+
+	targets := ecs.get_write(&f.world, e, Ik_Targets)
+	set_ik_target(targets, 0, {1, 1.75, 0}, {})
+	set_ik_weight(targets, 0, 1)
+	frame(f, 1)
+	turn := linalg.quaternion_angle_axis_f32(math.PI / 2, {0, 1, 0})
+	testing.expectf(
+		t,
+		abs(linalg.dot(rotation(f, head), turn)) > 0.9999,
+		"the head's part turns as the head looks: %v",
+		rotation(f, head),
+	)
+	testing.expect(t, near_place(place(f, head), {0, 1.75, 0}), "and stays at the head")
+	testing.expect(
+		t,
+		abs(linalg.dot(rotation(f, spine), linalg.QUATERNIONF32_IDENTITY)) > 0.9999,
+		"the spine's part does not turn",
+	)
+
+	set_ik_weight(ecs.get_write(&f.world, e, Ik_Targets), 0, 0)
+	frame(f, 1)
+	testing.expectf(
+		t,
+		abs(linalg.dot(rotation(f, head), linalg.QUATERNIONF32_IDENTITY)) > 0.9999,
+		"let go, the head's part turns back: %v",
+		rotation(f, head),
 	)
 }
 
