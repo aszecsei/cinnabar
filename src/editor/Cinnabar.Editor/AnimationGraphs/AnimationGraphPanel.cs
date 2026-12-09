@@ -53,8 +53,8 @@ sealed class AnimationGraphPanel : ScrollViewer
     void Refresh()
     {
         var shown = string.Join("|", Graph.Params.Select(p => p.Name + " " + p.Type + " " + p.Default))
-            + "||" + string.Join("|", Graph.Clips.Select(c => c.Name + c.Guid + string.Join(",", c.Events)))
-            + "||" + Graph.Entry + "|" + Graph.RootMotion + "|" + string.Join(",", _editor.StateNames)
+            + "||" + string.Join("|", Graph.Clips.Select(c => c.Name + c.Guid + c.Reference + string.Join(",", c.Events)))
+            + "||" + Graph.Entry + "|" + Graph.RootMotion + "|" + string.Join(",", _editor.BaseStateNames)
             + "||" + string.Join("|", _editor.Problems.Where(p => p.Node == null).Select(p => p.Line + p.Text));
         if (shown == _shown)
         {
@@ -65,7 +65,8 @@ sealed class AnimationGraphPanel : ScrollViewer
         _content.Children.Add(_preview);
 
         _content.Children.Add(Heading("Graph"));
-        _content.Children.Add(Row("Entry", Choice(_editor.StateNames, Graph.Entry, _editor.SetEntry)));
+        // The entry is the base layer's: a state in another layer has its layer's entry.
+        _content.Children.Add(Row("Entry", Choice(_editor.BaseStateNames, Graph.Entry, _editor.SetEntry)));
         _content.Children.Add(Row("Root motion", ValueBox(Graph.RootMotion ?? "", "no joint", _editor.SetRootMotion)));
         AddProblems(_editor.Problems.Where(p => p.Node == null && Graph.BlockAt(p.Line) is SettingBlock));
 
@@ -179,6 +180,11 @@ sealed class AnimationGraphPanel : ScrollViewer
             new ValueSink(picked => _editor.SetClip(name, name, ClipStored(picked))));
         animation.Show(ClipShown(guid));
         panel.Children.Add(Row("Animation", animation.Control));
+        // Its reference and its events, which only the text edits.
+        if (c.Reference is { } reference)
+        {
+            panel.Children.Add(new TextBlock { Text = $"reference = {reference}", Classes = { "empty" }, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+        }
         foreach (var e in c.Events)
         {
             panel.Children.Add(new TextBlock { Text = e, Classes = { "empty" }, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });

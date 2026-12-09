@@ -1,0 +1,49 @@
+animation_graph 1
+# nodes: 5 1 6 7 20 21
+# A graph with layers over its base: one that overrides under a mask, and one that adds a clip's difference from
+# another. A block can come in any order, and a state's layer is a line of its node.
+entry = idle
+
+param look trigger
+
+clip survey = $00112233445566778899aabbccddeeff
+clip breathe = $ffeeddccbbaa99887766554433221100
+	reference = survey # its difference is from survey's first key
+	event 0.5 inhale
+
+mask head
+	joint "b_Spine02_03" 0.4
+	joint "b_Neck_04"
+
+node 5 state
+	name = gaze
+	layer = upper
+	motion = survey
+node 1 state
+	name = idle
+	motion = survey
+node 6 state
+	name = breath
+	layer = air
+	motion = breathe
+
+layer upper
+	entry = gaze
+	mask = head
+	weight = 0.5
+layer air
+	entry = breath
+	blend = additive
+
+node 7 state
+	name = stare
+	layer = upper
+	motion = survey
+node 20 transition
+	from = any
+	to = stare
+	when = look
+node 21 transition
+	from = stare
+	to = gaze
+	exit_time = 1

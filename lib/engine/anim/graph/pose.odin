@@ -135,11 +135,78 @@ resolve :: proc(sum: []Joint_Pose, total: f32, rest: []Joint_Pose) {
 		return
 	}
 	for &s, i in sum {
-		s.translation /= total
-		s.scale /= total
-		length := math.sqrt(linalg.dot(s.rotation, s.rotation))
-		s.rotation =
-			length > 1e-6 ? s.rotation * quaternion(real = 1 / length, imag = 0, jmag = 0, kmag = 0) : rest[i].rotation
+		s = average(s, total, rest[i].rotation)
+	}
+}
+
+// resolve_difference is resolve for a sum of differences of poses, whose total is above 0: where the rotations cancel,
+// the difference turns nothing.
+@(private)
+resolve_difference :: proc(sum: []Joint_Pose, total: f32) {
+	for &s in sum {
+		s = average(s, total, 1)
+	}
+}
+
+@(private = "file")
+average :: proc(s: Joint_Pose, total: f32, fallback: quaternion128) -> Joint_Pose {
+	length := math.sqrt(linalg.dot(s.rotation, s.rotation))
+	return {
+		s.translation / total,
+		length > 1e-6 ? s.rotation * quaternion(real = 1 / length, imag = 0, jmag = 0, kmag = 0) : fallback,
+		s.scale / total,
+	}
+}
+
+// difference turns a pose into its difference from a reference, which add_layer adds to another pose: its translation
+// less the reference's, its rotation after the reference's undone, and its scale over the reference's.
+difference :: proc(pose: []Joint_Pose, reference: []Joint_Pose) {
+	for &p, i in pose {
+		r := reference[i]
+		p.translation -= r.translation
+		p.rotation = linalg.normalize(conj(r.rotation) * p.rotation)
+		for &c, axis in p.scale {
+			c = c / r.scale[axis] if r.scale[axis] != 0 else 1
+		}
+	}
+}
+
+// mask_weight is a joint's weight in a mask, one for each joint, or 1 for every joint without one.
+@(private)
+mask_weight :: proc "contextless" (mask: []f32, joint: int) -> f32 {
+	if len(mask) == 0 {
+		return 1
+	}
+	return mask[joint] if joint < len(mask) else 0
+}
+
+// blend_layer moves each joint of a pose toward another's, by a weight times the joint's in a mask, or the weight alone
+// without one.
+blend_layer :: proc(pose: []Joint_Pose, over: []Joint_Pose, weight: f32, mask: []f32) {
+	for &p, i in pose {
+		a := weight * mask_weight(mask, i)
+		if a <= 0 {
+			continue
+		}
+		o := over[i]
+		p.translation = linalg.lerp(p.translation, o.translation, a)
+		p.rotation = linalg.normalize(linalg.quaternion_slerp_f32(p.rotation, o.rotation, a))
+		p.scale = linalg.lerp(p.scale, o.scale, a)
+	}
+}
+
+// add_layer adds a difference that difference made to each joint of a pose, by a weight times the joint's in a mask,
+// or the weight alone without one: a part of its move, its turn and its scale.
+add_layer :: proc(pose: []Joint_Pose, delta: []Joint_Pose, weight: f32, mask: []f32) {
+	for &p, i in pose {
+		a := weight * mask_weight(mask, i)
+		if a <= 0 {
+			continue
+		}
+		d := delta[i]
+		p.translation += d.translation * a
+		p.rotation = linalg.normalize(p.rotation * linalg.quaternion_slerp_f32(1, d.rotation, a))
+		p.scale *= linalg.lerp([3]f32{1, 1, 1}, d.scale, a)
 	}
 }
 

@@ -61,6 +61,7 @@ public sealed partial class AnimationGraphFileTests : IDisposable
     [InlineData("plain")]
     [InlineData("quirks")]
     [InlineData("mistakes")]
+    [InlineData("layers")]
     public void TheCooksFilesWriteBackAsTheyWereWithEveryLineEnding(string name)
     {
         var text = Corpus(name);
@@ -76,6 +77,7 @@ public sealed partial class AnimationGraphFileTests : IDisposable
     [InlineData("plain")]
     [InlineData("quirks")]
     [InlineData("mistakes")]
+    [InlineData("layers")]
     public void NodesAreTheOnesTheCookerReadsAndProblemsLinesFindThem(string name)
     {
         var text = Corpus(name);
@@ -110,6 +112,23 @@ public sealed partial class AnimationGraphFileTests : IDisposable
         Assert.Equal("a", file.Find(1)!.Get("motion"));
         Assert.Equal(["event 0.5 step \"a \\\" # b\" 1"], file.Clips.First().Events);
         Assert.Equal("00112233445566778899aabbccddeeff", file.Clips.First().Guid);
+    }
+
+    [Fact]
+    public void AClipsReferenceIsNoneOfItsEventsAndItsLayersAndMasksWriteBackAsTheyWere()
+    {
+        var file = Read(Corpus("layers"));
+        var breathe = file.Clips.Single(c => c.Name == "breathe");
+        Assert.Equal("survey", breathe.Reference);
+        Assert.Equal(["event 0.5 inhale"], breathe.Events);
+        Assert.Null(file.Clips.First().Reference);
+        // A state names its layer as a field, which the editor keeps as it does any other.
+        Assert.Equal("upper", file.Find(5)!.Get("layer"));
+
+        // A reference line without an = is no reference, but an event's line, which the cooker reports.
+        var bare = Read("animation_graph 1\nclip c = $00112233445566778899aabbccddeeff\n\treference\n").Clips.Single();
+        Assert.Null(bare.Reference);
+        Assert.Equal(["reference"], bare.Events);
     }
 
     [Fact]

@@ -99,7 +99,7 @@ handle_preview_message :: proc(e: ^Editor, message: link.Message) -> bool {
 			p := &e.session.previews[m.id]
 			if data := preview_graph_data(e, p); data != nil {
 				if blob, ok := format.animation_graph_view(data);
-				   ok && blob.header.key == p.play.instance.key {
+				   ok && anim_graph.fits(&p.play.instance, blob.header.key) {
 					set_instance_parameter(data, blob, &p.play.instance, m.name, m.value)
 				}
 			}
@@ -318,7 +318,7 @@ send_preview_views :: proc(e: ^Editor, out: ^[dynamic]byte, allocator: runtime.A
 			continue
 		}
 		blob, ok := format.animation_graph_view(data)
-		if !ok || blob.header.key != p.play.instance.key {
+		if !ok || !anim_graph.fits(&p.play.instance, blob.header.key) {
 			continue
 		}
 		view: link.Animator_View

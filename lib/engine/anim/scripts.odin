@@ -8,8 +8,9 @@ import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/ecs"
 import "cinnabar:engine/script"
 
-// The Animation library that scripts see (see docs/animation/design.md#scripts): an Animator's parameters by name, its
-// state, and its root motion in the world. A behaviour gets the graph's events as on_animation_event.
+// The Animation library that scripts see (see docs/animation/design.md#scripts): an Animator's parameters and its
+// layers' weights by name, its base layer's state, and its root motion in the world. A behaviour gets the graph's
+// events as on_animation_event.
 
 @(private = "file")
 REGISTRY_KEY :: "cinnabar.anim"
@@ -74,6 +75,21 @@ register_scripts :: proc(r: ^script.Runtime, s: ^State) {
 			}
 			return 1
 		}, "(entity: Entity) -> string?")
+	script.define(r, "Animation.set_layer_weight", proc(L: ^luau.State) -> c.int {
+			a := animator_arg(L, write = true)
+			name := luau.L_checkstring(L, 2)
+			weight := f32(luau.L_checknumber(L, 3))
+			s := state_of(L)
+			if _, ready := ready_graph(s, a); !ready {
+				return 0
+			}
+			index, ok := layer(s, a, string(name))
+			if !ok {
+				script.raise(L, fmt.tprintf("the entity's animation graph has no layer %s", name))
+			}
+			set_layer_weight(a, index, weight)
+			return 0
+		}, "(entity: Entity, layer: string, weight: number) -> ()")
 	script.define(r, "Animation.root_motion", proc(L: ^luau.State) -> c.int {
 			w := script.runtime_of(L).world
 			e := script.check_entity(L, 1)

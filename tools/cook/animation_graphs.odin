@@ -10,11 +10,12 @@ import "core:strings"
 import format "cinnabar:engine/asset/format"
 
 // Animation graphs are .animation_graph text files: parameters, the clips that the graph plays with the events at
-// their times, and nodes of a state machine, its states, blends and transitions (see
-// docs/content/kinds/animation-graphs.md#animation-graphs). The cooker parses one and writes an Animation_Graph blob.
-// It does not read the clips' blobs, so a marker past its clip's end and a root motion joint that the skin does not
-// have are found when the game loads the graph.
-ANIMATION_GRAPH_COOK_VERSION :: "animation graphs 1"
+// their times, the layers over the base state machine and the masks of joints that they blend on, and nodes of the
+// state machines, their states, blends and transitions (see docs/content/kinds/animation-graphs.md#animation-graphs).
+// The cooker parses one and writes an Animation_Graph blob. It does not read the clips' or the skin's blobs, so a marker
+// past its clip's end, and a root motion joint or a mask's joint that the skin does not have, are found when the game
+// loads the graph.
+ANIMATION_GRAPH_COOK_VERSION :: "animation graphs 2"
 
 // ANIMATION_GRAPH_TEMPLATE is a new graph's text: a speed parameter, and one state that plays a clip whose GUID the
 // author fills in.
@@ -91,9 +92,12 @@ Graph_Block_Kind :: enum {
 	State,
 	Blend,
 	Transition,
+	Layer,
+	Mask,
 }
 
-// Graph_Block is a clip or a node, with the lines indented under it.
+// Graph_Block is a clip, a layer, a mask or a node, with the lines indented under it. A mask's lines are its joints,
+// each keyed by its name, with its weight.
 @(private = "file")
 Graph_Block :: struct {
 	kind:  Graph_Block_Kind,
@@ -102,6 +106,10 @@ Graph_Block :: struct {
 	name:  string,
 	guid:  format.Guid,
 	lines: [dynamic]Graph_Line,
+	// A clip's index among the graph's, or a layer's in the blob, from 1, or -1 when it is not one of them.
+	index: int,
+	// How many lines are indented under it, whether they read or not.
+	body:  int,
 }
 
 @(private = "file")
@@ -112,10 +120,15 @@ Graph_Parse :: struct {
 	events:      [dynamic]format.Animation_Graph_Event_Contents,
 	states:      [dynamic]format.Animation_Graph_State_Contents,
 	transitions: [dynamic]format.Animation_Graph_Transition_Contents,
-	// Indices by name, and the line where each was named.
+	// The layers over the base, and their masks.
+	layers:      [dynamic]format.Animation_Graph_Layer_Contents,
+	masks:       [dynamic]format.Animation_Graph_Mask_Contents,
+	// Indices by name, and the line where each was named. A layer's index is the blob's, from 1 past the base.
 	parameter:   map[string]int,
 	clip:        map[string]int,
 	state:       map[string]int,
+	layer:       map[string]int,
+	mask:        map[string]int,
 	blocks:      [dynamic]Graph_Block,
 	// Each node's block, by its ID.
 	nodes:       map[int]int,
@@ -173,7 +186,11 @@ animation_graph_parse :: proc(
 		}
 		if indented {
 			if current < 0 {
-				problem(&p, line, "an indented line belongs to a `clip` or a `node`")
+				problem(
+					&p,
+					line,
+					"an indented line belongs to a `clip`, a `mask`, a `layer` or a `node`",
+				)
 				continue
 			}
 			block_line(&p, &p.blocks[current], trimmed, line)
@@ -187,6 +204,10 @@ animation_graph_parse :: proc(
 			current = clip_line(&p, trimmed[len("clip"):], line)
 		case "node":
 			current = node_line(&p, fields[1:], line)
+		case "layer":
+			current = named_line(&p, .Layer, fields[1:], line)
+		case "mask":
+			current = named_line(&p, .Mask, fields[1:], line)
 		case:
 			key, _, value := strings.partition(trimmed, "=")
 			key, value = strings.trim_space(key), strings.trim_space(value)
@@ -206,7 +227,7 @@ animation_graph_parse :: proc(
 				problem(
 					&p,
 					line,
-					"expected `param`, `clip`, `node`, `entry = <state>` or `root_motion = \"<joint>\"`",
+					"expected `param`, `clip`, `layer`, `mask`, `node`, `entry = <state>` or `root_motion = \"<joint>\"`",
 				)
 			}
 		}
@@ -219,8 +240,10 @@ animation_graph_parse :: proc(
 	entry := 0
 	if entry_line == 0 {
 		problem(&p, 1, "an animation graph has `entry = <state>`")
-	} else if i, known := p.state[entry_name]; known {
+	} else if i, known := p.state[entry_name]; known && p.states[i].layer == 0 {
 		entry = i
+	} else if known {
+		problem(&p, entry_line, "entry is a state of the base layer, one without a layer")
 	} else {
 		problem(&p, entry_line, "there is no state named %s", entry_name)
 	}
@@ -235,6 +258,8 @@ animation_graph_parse :: proc(
 		events      = p.events[:],
 		states      = p.states[:],
 		transitions = p.transitions[:],
+		layers      = p.layers[:],
+		masks       = p.masks[:],
 	}
 	slice.stable_sort_by(
 		found[:],
@@ -362,7 +387,22 @@ clip_line :: proc(p: ^Graph_Parse, rest: string, line: int) -> int {
 		problem(p, line, "a clip is `clip <name> = $<guid>`, an animation's GUID")
 		return -1
 	}
-	append(&p.blocks, Graph_Block{kind = .Clip, line = line, name = name, guid = v.guid})
+	append(
+		&p.blocks,
+		Graph_Block{kind = .Clip, line = line, name = name, guid = v.guid, index = -1},
+	)
+	return len(p.blocks) - 1
+}
+
+// named_line reads `layer <name>` or `mask <name>` and starts its block.
+@(private = "file")
+named_line :: proc(p: ^Graph_Parse, kind: Graph_Block_Kind, fields: []string, line: int) -> int {
+	if len(fields) != 1 || !is_identifier(fields[0]) {
+		word := "layer" if kind == .Layer else "mask"
+		problem(p, line, "a %s is `%s <name>`", word, word)
+		return -1
+	}
+	append(&p.blocks, Graph_Block{kind = kind, line = line, name = fields[0], index = -1})
 	return len(p.blocks) - 1
 }
 
@@ -391,29 +431,46 @@ node_line :: proc(p: ^Graph_Parse, fields: []string, line: int) -> int {
 		return -1
 	}
 	p.nodes[id] = len(p.blocks)
-	append(&p.blocks, Graph_Block{kind = kind, line = line, id = id})
+	append(&p.blocks, Graph_Block{kind = kind, line = line, id = id, index = -1})
 	return len(p.blocks) - 1
 }
 
-// block_line reads a line indented under a clip, `event <time> <name> [<argument>]...`, or under a node,
-// `<field> = <value>`, where an indexed field is `<field>.<index>`.
+// block_line reads a line indented under a clip, `event <time> <name> [<argument>]...` or `reference = <clip>`, under
+// a mask, `joint "<joint>" [<weight>]`, or under a layer or a node, `<field> = <value>`, where an indexed field is
+// `<field>.<index>`.
 @(private = "file")
 block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
-	if b.kind == .Clip {
-		event_line(p, b, text, line)
+	b.body += 1
+	switch b.kind {
+	case .Clip:
+		if key, equals, _ := strings.partition(text, "=");
+		   equals == "" || strings.trim_space(key) != "reference" {
+			event_line(p, b, text, line)
+			return
+		}
+	case .Mask:
+		joint_line(p, b, text, line)
 		return
+	case .State, .Blend, .Transition, .Layer:
+	}
+	what := "node"
+	#partial switch b.kind {
+	case .Clip:
+		what = "clip"
+	case .Layer:
+		what = "layer"
 	}
 	key, _, value := strings.partition(text, "=")
 	key, value = strings.trim_space(key), strings.trim_space(value)
 	base, _, index := strings.partition(key, ".")
 	if _, numbered := strconv.parse_uint(index);
 	   !is_identifier(base) || (index != "" && !numbered) {
-		problem(p, line, "a node's line is `<field> = <value>`")
+		problem(p, line, "a %s's line is `<field> = <value>`", what)
 		return
 	}
 	for l in b.lines {
 		if l.key == key {
-			problem(p, line, "the node sets %s twice", key)
+			problem(p, line, "the %s sets %s twice", what, key)
 			return
 		}
 	}
@@ -434,11 +491,53 @@ block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 event_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 	tokens, ok := split_tokens(text)
 	if !ok || len(tokens) < 3 || tokens[0] != "event" {
-		problem(p, line, "a clip's line is `event <time> <name> [<argument>]...`")
+		problem(
+			p,
+			line,
+			"a clip's line is `event <time> <name> [<argument>]...` or `reference = <clip>`",
+		)
 		return
 	}
 	// The event's line is its time, which resolve_graph puts in the clip.
 	append(&b.lines, Graph_Line{line = line, key = "event", text = text})
+}
+
+// joint_line reads a mask's `joint "<joint>" [<weight>]`, whose weight is from 0 to 1, and 1 without it.
+@(private = "file")
+joint_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
+	tokens, ok := split_tokens(text)
+	if !ok || len(tokens) < 2 || len(tokens) > 3 || tokens[0] != "joint" {
+		problem(p, line, "a mask's line is `joint \"<joint>\" [<weight>]`")
+		return
+	}
+	name, message := parse_graph_value(tokens[1])
+	if message != "" || name.kind != .Text || name.text == "" {
+		problem(p, line, "a mask's joint is its name in quotes")
+		return
+	}
+	weight: f32 = 1
+	if len(tokens) == 3 {
+		value, number := strconv.parse_f32(tokens[2])
+		if !number || !(value >= 0 && value <= 1) {
+			problem(p, line, "a joint's weight is a number from 0 to 1")
+			return
+		}
+		weight = value
+	}
+	for l in b.lines {
+		if l.key == name.text {
+			problem(p, line, "the mask names %s twice", name.text)
+			return
+		}
+	}
+	append(
+		&b.lines,
+		Graph_Line {
+			line = line,
+			key = name.text,
+			value = {kind = .Numbers, numbers = {0 = f64(weight)}, count = 1},
+		},
+	)
 }
 
 // split_tokens splits a line at its spaces, keeping a quoted string, with spaces in it, as one token.
@@ -475,7 +574,8 @@ split_tokens :: proc(text: string) -> (tokens: []string, ok: bool) {
 	return result[:], true
 }
 
-// resolve_graph turns the blocks into the graph's clips, states and transitions, now that every name is known.
+// resolve_graph turns the blocks into the graph's clips, masks, layers, states and transitions, now that every name is
+// known. It makes the states layer by layer, the base's first, so each layer's are together.
 @(private = "file")
 resolve_graph :: proc(p: ^Graph_Parse) {
 	for &b in p.blocks {
@@ -486,9 +586,13 @@ resolve_graph :: proc(p: ^Graph_Parse) {
 			problem(p, b.line, "another clip is named %s", b.name)
 			continue
 		}
+		b.index = len(p.clips)
 		p.clip[b.name] = len(p.clips)
 		markers := make([dynamic]format.Animation_Graph_Marker)
 		for l in b.lines {
+			if l.key != "event" {
+				continue
+			}
 			if marker, ok := resolve_event(p, l); ok {
 				append(&markers, marker)
 			}
@@ -506,10 +610,53 @@ resolve_graph :: proc(p: ^Graph_Parse) {
 			},
 		)
 	}
-	// States first, so that transitions find them by name.
 	for &b in p.blocks {
-		if b.kind == .State {
-			resolve_state(p, &b)
+		if b.kind == .Clip && b.index >= 0 {
+			if reference, line := word_field(p, &b, "reference"); line != 0 {
+				if i, known := p.clip[reference]; known {
+					p.clips[b.index].reference = u32(i)
+				} else {
+					problem(p, line, "there is no clip named %s", reference)
+				}
+			}
+		}
+	}
+	for &b in p.blocks {
+		if b.kind == .Mask {
+			resolve_mask(p, &b)
+		}
+	}
+	for &b in p.blocks {
+		if b.kind == .Layer {
+			resolve_layer(p, &b)
+		}
+	}
+	// States first, so that transitions find them by name, each in its layer's turn.
+	layers := make([]int, len(p.blocks))
+	for &b, i in p.blocks {
+		layers[i] = -1
+		if b.kind != .State {
+			continue
+		}
+		layer, line := word_field(p, &b, "layer")
+		if line == 0 {
+			layers[i] = 0
+		} else if index, known := p.layer[layer]; known {
+			layers[i] = index
+		} else {
+			problem(p, line, "there is no layer named %s", layer)
+		}
+	}
+	for layer in 0 ..= len(p.layers) {
+		for &b, i in p.blocks {
+			if layers[i] == layer {
+				resolve_state(p, &b, u32(layer))
+			}
+		}
+	}
+	for &b in p.blocks {
+		if b.kind == .Layer {
+			resolve_layer_entry(p, &b)
 		}
 	}
 	for &b in p.blocks {
@@ -597,13 +744,14 @@ find_line :: proc(b: ^Graph_Block, key: string) -> (Graph_Line, bool) {
 	return {}, false
 }
 
-// number_field reads a node's number at least 0, or gives the default without it.
+// number_field reads a node's number at least 0, and with most, at most that, or gives the default without it.
 @(private = "file")
 number_field :: proc(
 	p: ^Graph_Parse,
 	b: ^Graph_Block,
 	key: string,
 	default: f32,
+	most: Maybe(f64) = nil,
 ) -> (
 	value: f32,
 	set: bool,
@@ -612,8 +760,16 @@ number_field :: proc(
 	if !found {
 		return default, false
 	}
-	if l.value.kind != .Numbers || l.value.count != 1 || l.value.numbers[0] < 0 {
-		problem(p, l.line, "%s is a number from 0", key)
+	top, bounded := most.?
+	if l.value.kind != .Numbers ||
+	   l.value.count != 1 ||
+	   l.value.numbers[0] < 0 ||
+	   (bounded && !(l.value.numbers[0] <= top)) {
+		if bounded {
+			problem(p, l.line, "%s is a number from 0 to %v", key, top)
+		} else {
+			problem(p, l.line, "%s is a number from 0", key)
+		}
 		return default, false
 	}
 	return f32(l.value.numbers[0]), true
@@ -633,16 +789,125 @@ word_field :: proc(p: ^Graph_Parse, b: ^Graph_Block, key: string) -> (word: stri
 	return l.value.text, l.line
 }
 
+// resolve_mask reads a mask's joints, which joint_line has read.
 @(private = "file")
-resolve_state :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
+resolve_mask :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
+	if _, taken := p.mask[b.name]; taken {
+		problem(p, b.line, "another mask is named %s", b.name)
+		return
+	}
+	// Without a joint, it would weigh every joint 0, and its layers would change nothing. A joint's line that does not
+	// read is its own problem.
+	if b.body == 0 {
+		problem(p, b.line, "a mask names at least one joint: `joint \"<joint>\" [<weight>]`")
+	}
+	joints := make([]format.Animation_Graph_Mask_Joint_Contents, len(b.lines))
+	for l, i in b.lines {
+		joints[i] = {
+			name   = l.key,
+			weight = f32(l.value.numbers[0]),
+		}
+	}
+	p.mask[b.name] = len(p.masks)
+	append(&p.masks, format.Animation_Graph_Mask_Contents{name = b.name, joints = joints})
+}
+
+// resolve_layer reads a layer's blend, weight and mask. Its entry is read once the states are known.
+@(private = "file")
+resolve_layer :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
 	for l in b.lines {
 		switch l.key {
-		case "name", "motion", "speed", "loop", "enter_event", "exit_event", "position":
+		case "entry", "blend", "weight", "mask":
+		case:
+			problem(p, l.line, "a layer has an entry, a blend, a weight and a mask")
+		}
+	}
+	if _, taken := p.layer[b.name]; taken {
+		problem(p, b.line, "another layer is named %s", b.name)
+		return
+	}
+	for other in p.layers {
+		if format.animation_graph_hash(other.name) == format.animation_graph_hash(b.name) {
+			problem(
+				p,
+				b.line,
+				"the layers %s and %s have the same hash: rename one",
+				other.name,
+				b.name,
+			)
+			return
+		}
+	}
+	if len(p.layers) + 1 == format.MAX_ANIMATION_GRAPH_LAYERS {
+		problem(
+			p,
+			b.line,
+			"an animation graph has at most %d layers, the base among them",
+			format.MAX_ANIMATION_GRAPH_LAYERS,
+		)
+		return
+	}
+	layer := format.Animation_Graph_Layer_Contents {
+		name = b.name,
+		mask = format.ANIMATION_GRAPH_NONE,
+	}
+	if blend, line := word_field(p, b, "blend"); line != 0 {
+		switch blend {
+		case "override":
+		case "additive":
+			layer.blend = .Additive
+		case:
+			problem(p, line, "blend is override or additive")
+		}
+	}
+	layer.weight, _ = number_field(p, b, "weight", 1, most = 1)
+	if mask, line := word_field(p, b, "mask"); line != 0 {
+		if i, known := p.mask[mask]; known {
+			layer.mask = u32(i)
+		} else {
+			problem(p, line, "there is no mask named %s", mask)
+		}
+	}
+	append(&p.layers, layer)
+	b.index = len(p.layers)
+	p.layer[b.name] = b.index
+}
+
+// resolve_layer_entry reads a layer's entry, one of its own states.
+@(private = "file")
+resolve_layer_entry :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
+	if b.index < 0 {
+		return
+	}
+	if _, found := find_line(b, "entry"); !found {
+		problem(p, b.line, "a layer has `entry = <state>`")
+		return
+	}
+	entry, line := word_field(p, b, "entry")
+	if line == 0 {
+		return
+	}
+	state, found := p.state[entry]
+	switch {
+	case !found:
+		problem(p, line, "there is no state named %s", entry)
+	case p.states[state].layer != u32(b.index):
+		problem(p, line, "%s is not a state of the layer %s", entry, b.name)
+	case:
+		p.layers[b.index - 1].entry = u32(state)
+	}
+}
+
+@(private = "file")
+resolve_state :: proc(p: ^Graph_Parse, b: ^Graph_Block, layer: u32) {
+	for l in b.lines {
+		switch l.key {
+		case "name", "motion", "speed", "loop", "enter_event", "exit_event", "layer", "position":
 		case:
 			problem(
 				p,
 				l.line,
-				"a state has a name, a motion, a speed, loop, an enter_event and an exit_event",
+				"a state has a name, a motion, a speed, loop, an enter_event, an exit_event and a layer",
 			)
 		}
 	}
@@ -677,6 +942,7 @@ resolve_state :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
 	}
 	state := format.Animation_Graph_State_Contents {
 		name        = name,
+		layer       = layer,
 		parameter   = format.ANIMATION_GRAPH_NONE,
 		enter_event = format.ANIMATION_GRAPH_NONE,
 		exit_event  = format.ANIMATION_GRAPH_NONE,
@@ -843,6 +1109,10 @@ resolve_transition :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
 	}
 	if from == to {
 		problem(p, b.line, "a transition goes to another state")
+		return
+	}
+	if t.from != format.ANIMATION_GRAPH_NONE && p.states[t.from].layer != p.states[t.to].layer {
+		problem(p, to_line, "a transition stays in its layer: %s is in another", to)
 		return
 	}
 	exit_time, has_exit := number_field(p, b, "exit_time", -1)

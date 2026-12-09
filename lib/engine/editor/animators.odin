@@ -34,7 +34,7 @@ animator_graph :: proc(
 	h := asset.find(e.assets, a.graph) or_return
 	data = asset.data(e.assets, h) or_return
 	blob = format.animation_graph_view(data) or_return
-	return data, blob, blob.header.key == a.instance.key
+	return data, blob, anim_graph.fits(&a.instance, blob.header.key)
 }
 
 // animator_view is what an entity's Animator plays: empty but for the entity without one, or before its graph is ready.
@@ -60,7 +60,8 @@ animator_view :: proc(
 	return
 }
 
-// instance_view is what an instance of a graph plays, by the nodes of the graph's text and its parameters' names.
+// instance_view is what an instance of a graph plays, by the nodes of the graph's text and its parameters' names: its
+// base layer's state, fade and transition.
 @(private)
 instance_view :: proc(
 	data: []byte,
@@ -71,16 +72,17 @@ instance_view :: proc(
 	allocator: runtime.Allocator,
 ) {
 	states := format.animation_graph_states(data, blob)
-	if int(inst.state) >= len(states) {
+	base := &inst.layers[0]
+	if int(base.state) >= len(states) {
 		return
 	}
 	view.graph = ([16]u8)(graph)
-	view.state = states[inst.state].node
-	if inst.source != anim_graph.NONE && int(inst.source) < len(states) {
-		view.source = states[inst.source].node
+	view.state = states[base.state].node
+	if base.source != anim_graph.NONE && int(base.source) < len(states) {
+		view.source = states[base.source].node
 	}
-	view.transition = inst.transition
-	view.fade, view.fade_duration, view.progress = inst.fade, inst.fade_duration, inst.progress
+	view.transition = base.transition
+	view.fade, view.fade_duration, view.progress = base.fade, base.fade_duration, base.progress
 	parameters := format.animation_graph_parameters(data, blob)
 	view.parameters = make([]link.Animator_Parameter, len(parameters), allocator)
 	for p, i in parameters {

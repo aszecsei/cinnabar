@@ -368,6 +368,34 @@ public sealed class AnimationGraphEditorTests : IDisposable
     }
 
     [Fact]
+    public void TheEntryAndATransitionsEndsOfferTheStatesOfTheirLayer()
+    {
+        var (shell, editor) = Open(Graph + """
+
+            node 30 state
+            	name = gaze
+            	layer = head
+            	motion = walk
+            node 31 state
+            	name = glance
+            	layer = head
+            	motion = walk
+            layer head
+            	entry = gaze
+
+            """.ReplaceLineEndings("\n"));
+        using var _ = shell;
+
+        Assert.DoesNotContain("gaze", editor.BaseStateNames);
+        Assert.Contains("idle", editor.BaseStateNames);
+        Assert.Equal(["gaze", "glance"], editor.StatesBeside("glance"));
+        Assert.Equal(editor.BaseStateNames, editor.StatesBeside("idle"));
+        // From any state, or from one that is no state's, every state is offered.
+        Assert.Equal(editor.StateNames, editor.StatesBeside("any"));
+        Assert.Equal(editor.StateNames, editor.StatesBeside(null));
+    }
+
+    [Fact]
     public void RenamesReachWhatReadsTheName()
     {
         var (shell, editor) = Open();
@@ -401,6 +429,70 @@ public sealed class AnimationGraphEditorTests : IDisposable
         Assert.Equal("scan", editor.Document.Graph.Find(10)!.Get("input.0"));
         Assert.False(editor.SetClip("scan", "walk", Survey));
         Assert.Contains("\tevent 0.5 footstep \"left\"\n", editor.Document.Text);
+    }
+
+    [Fact]
+    public void AClipsNewNameReachesTheReferencesThatNameIt()
+    {
+        var (shell, editor) = Open(Graph
+            .Replace($"clip survey = ${Survey}\n", $"clip survey = ${Survey}\n\treference = survey\n")
+            .Replace("\tevent 0.5 footstep \"left\"\n", "\tevent 0.5 footstep \"left\"\n\treference = survey # the pose it adds to\n"));
+        using var _ = shell;
+
+        Assert.True(editor.SetClip("survey", "scan", Survey));
+        var clips = editor.Document.Graph.Clips;
+        // Another clip's reference and the clip's own both follow it, and a line keeps its comment.
+        Assert.Equal(["scan", "scan"], clips.Select(c => c.Reference));
+        Assert.Contains("\treference = scan # the pose it adds to\n", editor.Document.Text);
+        Assert.Single(editor.Document.History);
+    }
+
+    [Fact]
+    public void ATransitionStaysInItsLayerAndIsTriedAmongItsLayersTransitions()
+    {
+        var (shell, editor) = Open(Graph + """
+
+            node 30 state
+            	name = gaze
+            	layer = head
+            	motion = walk
+            node 31 state
+            	name = glance
+            	layer = head
+            	motion = walk
+            node 32 transition
+            	from = any
+            	to = glance
+            	when = look
+            node 33 transition
+            	from = any
+            	to = nowhere
+            	when = look
+            node 34 transition
+            	from = any
+            	to = idle
+            	when = look
+            layer head
+            	entry = gaze
+
+            """.ReplaceLineEndings("\n"));
+        using var _ = shell;
+
+        // A drag between two layers' states adds nothing, and one within a layer adds a transition.
+        Assert.False(editor.InOneLayer(1, 30));
+        Assert.Null(editor.AddTransition(1, 30));
+        Assert.True(editor.InOneLayer(30, 31));
+        Assert.NotNull(editor.AddTransition(30, 31));
+        // From any state, the graph tries a transition among those to its layer's states, so Earlier and Later keep to
+        // them. One to a name that no state has is tried among none.
+        Assert.Equal([23, 34], editor.Siblings(34).Select(n => n.Id));
+        Assert.Equal([32], editor.Siblings(32).Select(n => n.Id));
+        Assert.Equal([33], editor.Siblings(33).Select(n => n.Id));
+        var before = editor.Document.History.Count;
+        editor.MoveTransition(32, -1);
+        Assert.Equal(before, editor.Document.History.Count);
+        editor.MoveTransition(34, -1);
+        Assert.Equal([34, 23], editor.Siblings(34).Select(n => n.Id));
     }
 
     [Fact]

@@ -130,6 +130,28 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
     /// <summary>The states' names, in the file's order.</summary>
     public IEnumerable<string> StateNames => File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.State).Select(n => n.Get("name")).OfType<string>();
 
+    /// <summary>The base layer's states' names, those without a <c>layer</c>, in the file's order: the graph's entry is one of them.</summary>
+    public IEnumerable<string> BaseStateNames => StatesIn(null);
+
+    /// <summary>
+    /// The names of the states in the layer of the state named <paramref name="state"/>, which a transition from or to it
+    /// stays in, or every state's when no state has that name.
+    /// </summary>
+    public IEnumerable<string> StatesBeside(string? state) =>
+        File.Nodes.FirstOrDefault(n => n.Kind == AnimationGraphNodeKind.State && state != null && n.Get("name") == state) is { } node
+            ? StatesIn(node.Get("layer"))
+            : StateNames;
+
+    IEnumerable<string> StatesIn(string? layer) =>
+        File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.State && n.Get("layer") == layer).Select(n => n.Get("name")).OfType<string>();
+
+    /// <summary>Whether two nodes are in one layer, which a transition between two states keeps to.</summary>
+    public bool InOneLayer(int a, int b) => File.Find(a)?.Get("layer") == File.Find(b)?.Get("layer");
+
+    /// <summary>The state named <paramref name="name"/>, or null when no state has it.</summary>
+    AnimationGraphNode? StateNamed(string? name) =>
+        name == null ? null : File.Nodes.FirstOrDefault(n => n.Kind == AnimationGraphNodeKind.State && n.Get("name") == name);
+
     string FreeName(string stem, IEnumerable<string> taken)
     {
         var names = taken.ToHashSet();
@@ -180,10 +202,13 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
         return id;
     }
 
-    /// <summary>Adds a transition between two states, selected, which leaves when the from state has played once. It returns null without two named states.</summary>
+    /// <summary>
+    /// Adds a transition between two states, selected, which leaves when the from state has played once. It returns null
+    /// without two named states in one layer.
+    /// </summary>
     public int? AddTransition(int from, int to)
     {
-        if (from == to || File.Find(from)?.Get("name") is not { } fromName || File.Find(to)?.Get("name") is not { } toName)
+        if (from == to || File.Find(from)?.Get("name") is not { } fromName || File.Find(to)?.Get("name") is not { } toName || !InOneLayer(from, to))
         {
             return null;
         }
@@ -355,14 +380,31 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
             }
         });
 
-    /// <summary>The transitions that the graph tries in turn with this one: those with its from, in the file's order.</summary>
+    /// <summary>
+    /// The transitions that the graph tries in turn with this one, in the file's order: those with its from, or for one
+    /// from any state, those from any state to its to's layer. One from any state to a name that no state has is alone.
+    /// </summary>
     public IReadOnlyList<AnimationGraphNode> Siblings(int id)
     {
-        var from = File.Find(id)?.Get("from");
-        return [.. File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.Transition && n.Get("from") == from)];
+        if (File.Find(id) is not { } transition)
+        {
+            return [];
+        }
+        var from = transition.Get("from");
+        if (from != "any")
+        {
+            return [.. File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.Transition && n.Get("from") == from)];
+        }
+        if (StateNamed(transition.Get("to")) is not { } to)
+        {
+            return [transition];
+        }
+        var layer = to.Get("layer");
+        return [.. File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.Transition && n.Get("from") == "any"
+            && StateNamed(n.Get("to")) is { } other && other.Get("layer") == layer)];
     }
 
-    /// <summary>Tries a transition one earlier or one later among those with its from: their order in the file is the graph's.</summary>
+    /// <summary>Tries a transition one earlier or one later among its <see cref="Siblings"/>: their order in the file is the graph's.</summary>
     public void MoveTransition(int id, int by)
     {
         var siblings = Siblings(id);
@@ -515,7 +557,10 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
         return name;
     }
 
-    /// <summary>Changes a clip. A new name also renames it in the states and the blends that play it. It returns false for a name that it cannot have.</summary>
+    /// <summary>
+    /// Changes a clip. A new name also renames it in the states and the blends that play it and the clips whose reference
+    /// it is. It returns false for a name that it cannot have.
+    /// </summary>
     public bool SetClip(string name, string newName, string guid)
     {
         if (newName != name && (!MaterialFile.IsIdentifier(newName) || File.Clips.Any(c => c.Name == newName)))
@@ -532,6 +577,10 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
             if (newName == name)
             {
                 return;
+            }
+            foreach (var other in g.Clips.Where(c => c.Reference == name))
+            {
+                other.SetReference(newName);
             }
             foreach (var node in g.Nodes)
             {

@@ -2,7 +2,8 @@ animation_graph 1
 # The animation scene's walking fox (see docs/content/kinds/animation-graphs.md). It looks about while it stands, walks
 # and runs by its speed in meters a second, and stops to look about once on the look trigger. The Fox's clips are in
 # place, so the graph names no root motion joint: fox_walker.luau moves the fox by its speed. The footsteps are when
-# each hind foot is lowest.
+# each hind foot is lowest. Over the base, the head layer plays the look about on the fox's neck and head, and partly
+# on its upper spine, but not on its front legs, so it looks about while it walks; fox_walker.luau sets its weight.
 entry = idle
 
 param speed float 0
@@ -15,6 +16,17 @@ clip walk = $dea303d3f0374a9e56b0bb58f4a85315
 clip run = $cf6a8cd8cc1591bd3e6e09437d5754a1
 	event 0.02 footstep "left"
 	event 0.15 footstep "right"
+
+mask head
+	joint "b_Spine02_03" 0.4
+	joint "b_RightUpperArm_06" 0
+	joint "b_LeftUpperArm_09" 0
+	joint "b_Neck_04"
+
+layer head
+	entry = gaze
+	mask = head
+	weight = 0
 
 node 1 state
 	position = [0, 0]
@@ -32,6 +44,11 @@ node 3 state
 	loop = false
 	enter_event = looking
 	exit_event = looked
+node 4 state
+	position = [0, 400]
+	name = gaze
+	layer = head
+	motion = survey
 
 node 10 blend_1d
 	position = [408, -175]

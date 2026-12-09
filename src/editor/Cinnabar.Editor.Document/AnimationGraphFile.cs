@@ -20,7 +20,10 @@ public sealed class AnimationGraphParam : LineBlock
     public string? Default => Fields.Length > 3 ? Fields[3] : null;
 }
 
-/// <summary>A <c>clip &lt;name&gt; = $&lt;guid&gt;</c> line and the lines of its events.</summary>
+/// <summary>
+/// A <c>clip &lt;name&gt; = $&lt;guid&gt;</c> line and the lines under it: its events, and a <c>reference = &lt;clip&gt;</c>
+/// line, which names the clip that an additive layer takes the clip's difference from.
+/// </summary>
 public sealed class AnimationGraphClip : LineBlock
 {
     public string Name => Lines[0].Key["clip".Length..].Trim();
@@ -28,8 +31,19 @@ public sealed class AnimationGraphClip : LineBlock
     /// <summary>The GUID in lower case, without its <c>$</c>.</summary>
     public string Guid => Lines[0].Value[1..].ToLowerInvariant();
 
-    /// <summary>Its events' lines, as the file has them.</summary>
-    public IEnumerable<string> Events => Lines.Skip(1).Where(l => !l.IsBlank).Select(l => l.Code);
+    /// <summary>Its events' lines, as the file has them: every line under it but its reference, as the cooker reads them.</summary>
+    public IEnumerable<string> Events => Body.Where(l => !IsReference(l)).Select(l => l.Code);
+
+    /// <summary>The clip that its <c>reference</c> line names, or null without one. The cooker reports a second one.</summary>
+    public string? Reference => Body.FirstOrDefault(IsReference)?.Value;
+
+    /// <summary>Names another clip in its <c>reference</c> line, if it has one.</summary>
+    public void SetReference(string clip) => Body.FirstOrDefault(IsReference)?.SetValue(clip);
+
+    IEnumerable<TextLine> Body => Lines.Skip(1).Where(l => !l.IsBlank);
+
+    // A line without an = is an event's to the cooker, which reports it.
+    static bool IsReference(TextLine line) => line.Code.Contains('=') && line.Key == "reference";
 }
 
 /// <summary>A <c>node &lt;id&gt; &lt;kind&gt;</c> line and the lines of its fields.</summary>
