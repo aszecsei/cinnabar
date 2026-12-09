@@ -83,10 +83,40 @@ float3x3 inverse3(float3x3 m) {
 	return transpose(float3x3(r0, r1, r2)) / dot(m[0], r0);
 }
 
-// impostor_vertex is a corner of the quad: in front of the sphere, toward the view, as wide as the sphere, so it covers
-// the sphere's outline from a point outside it. It finds what the quad's pixels share, so that they only search: the
-// ray through the corner in the sphere's space, and the three frames nearest the direction that the sphere is seen
-// from, and their weights, which are the same at each corner.
+// impostor_outline is the part of the quad's square that the mesh's box covers, seen from the view: where the rays to
+// the box's corners meet the quad's plane, in units of the sphere's radius from the quad's center, as the least and the
+// greatest on the quad's two axes. A corner may be outside the sphere, past which the atlas sees nothing, so the
+// outline stays in the square, and it is the whole square when a corner is not in front of the view's eye.
+float4 impostor_outline(Mesh_Record m, Instance_Record instance, float3 plane, float3 direction, float3 right, float3 up, float radius) {
+	float2 least = 1;
+	float2 greatest = -1;
+	for (uint k = 0; k < 8; k++) {
+		float3 corner = float3(
+			(k & 1) != 0 ? m.impostor_box_max.x : m.impostor_box_min.x,
+			(k & 2) != 0 ? m.impostor_box_max.y : m.impostor_box_min.y,
+			(k & 4) != 0 ? m.impostor_box_max.z : m.impostor_box_min.z);
+		float3 p = transform_point(instance.rows, corner) - frame.camera_offset.xyz;
+		if (frame.cull_eye.w != 0) {
+			float3 eye = frame.cull_eye.xyz;
+			float along = dot(p - eye, direction);
+			if (along > -1e-4) {
+				return float4(-1, -1, 1, 1);
+			}
+			p = eye + (p - eye) * (dot(plane - eye, direction) / along);
+		}
+		float2 at = float2(dot(p - plane, right), dot(p - plane, up)) / radius;
+		least = min(least, at);
+		greatest = max(greatest, at);
+	}
+	return clamp(float4(least, greatest), -1, 1);
+}
+
+// impostor_vertex is a corner of the quad: in front of the sphere, toward the view, around the outline of the mesh's
+// box in the sphere's square (see impostor_outline), so it covers the mesh from a point outside the sphere. A pixel
+// takes one of three frames that look from near the view's direction, whose surface can be a little outside the
+// outline, so the quad is two texels wider on each side. It finds what the quad's pixels share, so that they only
+// search: the ray through the corner in the sphere's space, and the three frames nearest the direction that the sphere
+// is seen from, and their weights, which are the same at each corner.
 Impostor_Varyings impostor_vertex(uint vertex_id, uint instance_id) {
 	Draw_Record d = load_draw();
 	Mesh_Record m = load_mesh(d);
@@ -100,6 +130,11 @@ Impostor_Varyings impostor_vertex(uint vertex_id, uint instance_id) {
 	float3 right, up;
 	impostor_basis(direction, right, up);
 	float2 corner = IMPOSTOR_CORNERS[vertex_id];
+	float4 outline = impostor_outline(m, instance, center + direction * radius, direction, right, up, radius);
+	// A frame is impostor_size texels across the sphere's diameter, so two texels are 4 / impostor_size radii.
+	float pad = 4.0 / m.impostor_size;
+	outline = clamp(outline + float4(-pad, -pad, pad, pad), -1, 1);
+	corner = float2(corner.x < 0 ? outline.x : outline.z, corner.y < 0 ? outline.y : outline.w);
 	float3 world = center + (right * corner.x + up * corner.y + direction) * radius;
 	Impostor_Varyings o;
 	o.position = clip_position(world);

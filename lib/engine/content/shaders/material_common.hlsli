@@ -397,11 +397,12 @@ struct Draw_Record {
 };
 
 // Matches Mesh_Record in lib/engine/render/scene.odin. meshlet_nodes is the trees over the meshlets' groups, which
-// select_meshlets.hlsl walks. impostor is the impostor's atlas, impostor_size a frame's side in texels, and
-// impostor_sphere the sphere in the mesh's space that the atlas's frames see (see material_impostor.hlsli). A skinned
-// entity's record (MESH_SKINNED) is its own: positions and attributes are the posed copies that skin_meshes.hlsl
-// wrote this frame, and previous_positions is last frame's posed positions, which the velocities take (see
-// docs/rendering/gpu-scene.md#skinned-meshes).
+// select_meshlets.hlsl walks. impostor is the impostor's atlas, impostor_size a frame's side in texels,
+// impostor_sphere the sphere in the mesh's space that the atlas's frames see, and impostor_box_min and
+// impostor_box_max the mesh's box in its space, whose outline the impostor's quad covers (see material_impostor.hlsli).
+// A skinned entity's record (MESH_SKINNED) is its own: positions and attributes are the posed copies that
+// skin_meshes.hlsl wrote this frame, and previous_positions is last frame's posed positions, which the velocities take
+// (see docs/rendering/gpu-scene.md#skinned-meshes).
 static const uint MESH_INDEX32 = 1;
 static const uint MESH_UV1 = 2;
 static const uint MESH_COLOR = 4;
@@ -433,6 +434,8 @@ struct Mesh_Record {
 	// One more than the index of the meshlets in the order that an instanced draw's range is of, 0 for none (see
 	// mesh_level_order in lib/engine/render/residency.odin).
 	uint meshlet_order;
+	float3 impostor_box_min;
+	float3 impostor_box_max;
 };
 
 // Matches INSTANCE_TINTED in lib/engine/render/scene.odin.
