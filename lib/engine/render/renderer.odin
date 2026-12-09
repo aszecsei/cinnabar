@@ -1059,6 +1059,9 @@ draw_view :: proc(
 	depth(&g, p, f.depth, .Load, store = keep_depth ? .Store : .Discard)
 	declare_scene_draws(f, p)
 	declare_pyramid_reads(f, p, .Forward)
+	if scene_depth := forward_scene_depth(f); scene_depth != 0 {
+		read(&g, p, scene_depth)
+	}
 	declare_texture_feedback(&g, p, f.texture_pool)
 	declare_lighting(f, p, opaque = true)
 	declare_shading(f, p)

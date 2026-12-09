@@ -356,6 +356,9 @@ struct Material_Push {
 	// depth, and otherwise 0 (see light_place in material_forward.hlsli).
 	uint velocity;
 	uint previous_depth;
+	// The copy of the depth that the prepass leaves, at which the forward pass's impostors keep their pixels, or 0 for
+	// none (see ps_impostor_forward in material_impostor.hlsli).
+	uint scene_depth;
 };
 #define MATERIAL_PUSH Material_Push
 #define MATERIAL_SCREEN_SHADOWS 1
