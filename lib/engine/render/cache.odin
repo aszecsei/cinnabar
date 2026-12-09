@@ -10,7 +10,9 @@ import "cinnabar:core/gpu"
 // create_transients): about 40 for a frame at 1080p at Ultra, and about 56 while it captures a reflection probe's six
 // faces. Each extra view (see docs/rendering/frame.md#views) draws the full pipeline and takes as many of its own.
 MAX_CACHED_TEXTURES :: 400
-MAX_HISTORY_TEXTURES :: 16
+// The histories of one view (see history_texture): the renderer's own are 16 at Ultra with every feature on, and a
+// game's post effects add theirs. One that a view stopped using holds its place for CACHE_LIFETIME frames.
+MAX_HISTORY_TEXTURES :: 32
 // A cached texture or history is destroyed after this many frames without use.
 CACHE_LIFETIME :: 8
 
