@@ -81,19 +81,26 @@ struct Light_Place {
 	bool surface;
 };
 
+// pixel_place is a pixel's own texel, where a frame that reads this frame's light reads it.
+Light_Place pixel_place(float2 pixel) {
+	Light_Place place;
+	place.texel = int2(pixel);
+	place.surface = true;
+	return place;
+}
+
 // light_place is where a pixel reads the global illumination's light and the reflections (see
 // docs/rendering/global-illumination.md#last-frames-light). A frame that reads this frame's light reads it at the
 // pixel. When it reads last frame's, the camera's view finds the pixel's surface there by the prepass's velocity: of
 // the 2x2 texels around that place, the one whose depth last frame was nearest the surface's, which is the surface's
 // within LIGHT_LAG_DEPTH_TOLERANCE of its view depth. Where none is, as where the surface was hidden last frame, the
-// nearest is a surface beside it, whose light is near enough for the one frame until the surface's own. A transparent
-// surface's velocity is the opaque surface's behind it, whose light the pixel has, so it takes the nearest texel. Where
-// the prepass drew nothing, as behind a transparent surface over the sky, and in the other views, a pixel reads last
-// frame's light at its own texel.
+// nearest is a surface beside it, whose light is near enough for the one frame until the surface's own. A place off the
+// screen, as after a turn, has none of the surface's: its texels are the screen's edge, whose depth a floor or a wall
+// that goes on past it can match. A transparent surface's velocity is the opaque surface's behind it, whose light the
+// pixel has, so it takes the nearest texel. Where the prepass drew nothing, as behind a transparent surface over the
+// sky, and in the other views, a pixel reads last frame's light at its own texel.
 Light_Place light_place(float2 pixel, float3 position) {
-	Light_Place place;
-	place.texel = int2(pixel);
-	place.surface = true;
+	Light_Place place = pixel_place(pixel);
 	if (push.previous_depth == 0 || frame.light_lag == 0) {
 		return place;
 	}
@@ -120,7 +127,8 @@ Light_Place light_place(float2 pixel, float3 position) {
 			place.texel = texel;
 		}
 	}
-	place.surface = nearest <= LIGHT_LAG_DEPTH_TOLERANCE * expected;
+	bool on_screen = all(previous >= 0) && all(previous < frame.screen_size);
+	place.surface = on_screen && nearest <= LIGHT_LAG_DEPTH_TOLERANCE * expected;
 #endif
 	return place;
 }
@@ -217,7 +225,13 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 #endif
 	float3 reflected = reflect(-p.view, p.normal);
 	float roughness = shading_roughness(s);
+	// A transparent surface reads its place only for the global illumination's diffuse light, where no world probe
+	// answers, and finds it only there, as finding it loads the velocity.
+#if MATERIAL_TRANSPARENT
+	Light_Place place = pixel_place(i.position.xy);
+#else
 	Light_Place place = light_place(i.position.xy, p.position);
+#endif
 	Indirect indirect;
 	if (frame.capture != 0 && frame.gi == 0) {
 		indirect = capture_indirect(p.position, p.normal, reflected, roughness);
@@ -233,6 +247,9 @@ float3 forward_color(Varyings i, Material_Inputs inputs, Surface s, float scatte
 		if (by_irradiance) {
 			indirect.diffuse = irradiance;
 		} else {
+			if (frame.gi != 0) {
+				place = light_place(i.position.xy, p.position);
+			}
 			indirect.diffuse = pixel_diffuse(place, p.normal);
 		}
 #else
