@@ -555,8 +555,10 @@ a_layer_blends_by_its_mask_on_the_skin_and_the_weight_that_gameplay_sets :: proc
 	if !ready {
 		return
 	}
-	// The mask names Root, the skin's one joint, at half its weight.
-	testing.expect(t, len(r.graph.masks) == 1 && near(r.graph.masks[0][0], 0.5))
+	// The mask names Root, the skin's one joint, at half its weight, which only a graph loaded to pose has.
+	testing.expect(t, len(r.graph.masks) == 0, "the ticks read no mask")
+	posed := load_graph(&f.animation, animator, f.platform.frame_allocator, masks = true)
+	testing.expect(t, len(posed.graph.masks) == 1 && near(posed.graph.masks[0][0], 0.5))
 	// At its weight of 0, the layer adds nothing to idle, which stands at the origin.
 	poses := present(&f.animation, &f.world, f.platform.frame_allocator)
 	testing.expect(t, len(poses) == 1 && near(poses[0].palette[0][2][3], 0))

@@ -131,8 +131,8 @@ Graph :: struct {
 	data:                 []byte,
 	blob:                 ^format.Animation_Graph_Blob,
 	clips:                []Clip,
-	// Each of the blob's masks' weights, one for each joint of the skin, which the caller makes with mask_weights. A
-	// layer whose mask is not here poses nothing.
+	// Each of the blob's masks' weights, one for each joint of the skin, which the caller makes with mask_weights for
+	// present; a tick reads none. A layer whose mask is not here, or has no weights, poses nothing.
 	masks:                [][]f32,
 	// Without a blob: whether the clip loops.
 	loop:                 bool,
@@ -699,7 +699,7 @@ present :: proc(
 		r := layer_of(g, i)
 		mask: []f32
 		if r.mask != format.ANIMATION_GRAPH_NONE {
-			if int(r.mask) >= len(g.masks) {
+			if int(r.mask) >= len(g.masks) || len(g.masks[r.mask]) == 0 {
 				continue
 			}
 			mask = g.masks[r.mask]

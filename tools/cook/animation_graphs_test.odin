@@ -370,6 +370,40 @@ animation_graph_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 }
 
 @(test)
+animation_graph_problems_say_what_a_line_can_be :: proc(t: ^testing.T) {
+	HEAD :: "animation_graph 1\nentry = a\nclip c = $00112233445566778899aabbccddeeff\nnode 1 state\n\tname = a\n\tmotion = c\n"
+	UP :: "node 9 state\n\tname = u\n\tlayer = up\n\tmotion = c\nlayer up\n\tentry = u\n"
+	cases := []struct {
+		text:    string,
+		line:    int,
+		message: string,
+	} {
+		{
+			HEAD + "param f float\n\tsize = 2\n",
+			8,
+			"an indented line belongs to a `clip`, a `mask`, a `layer` or a `node`",
+		},
+		{
+			HEAD + "clip d = $00112233445566778899aabbccddeeff\n\treference\n",
+			8,
+			"a clip's line is `event <time> <name> [<argument>]...` or `reference = <clip>`",
+		},
+		{HEAD + UP + "\tweight = -1\n", 13, "weight is a number from 0 to 1"},
+		{HEAD + UP + "\tweight = 2\n", 13, "weight is a number from 0 to 1"},
+	}
+	for c in cases {
+		_, problems := animation_graph_parse(c.text, context.temp_allocator)
+		testing.expectf(
+			t,
+			len(problems) == 1 && problems[0].line == c.line && problems[0].message == c.message,
+			"%q: %v",
+			c.text,
+			problems,
+		)
+	}
+}
+
+@(test)
 animation_graphs_cook_to_blobs_that_depend_on_their_clips :: proc(t: ^testing.T) {
 	tree := make_tree(
 		t,

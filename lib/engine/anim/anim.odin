@@ -125,7 +125,8 @@ Event :: struct {
 }
 
 // Resolved is an Animator's graph and its clips' blobs, loaded, which a frame's ticks read, or a clip without a graph.
-// It is ready when every blob is loaded and the clips fit one skin.
+// It is ready when every blob is loaded and the clips fit one skin. Only a graph loaded to pose, as present's are, has
+// its masks' weights.
 @(private)
 Resolved :: struct {
 	graph_guid: format.Guid,
@@ -220,7 +221,7 @@ prepare :: proc(s: ^State, w: ^ecs.World) {
 	for view in ecs.query_next(&it) {
 		motions := ecs.column(view, 1, Root_Motion)
 		for &a, i in ecs.column(view, 0, Animator) {
-			slot := resolve(s, &table, &a, w.platform.frame_allocator)
+			slot := resolve(s, &table, &a, w.platform.frame_allocator, masks = false)
 			a.slot = u16(slot)
 			r := &table[slot]
 			if r.ready && !anim_graph.fits(&a.instance, r.key) {
@@ -495,7 +496,7 @@ clip_motion_of :: proc(
 	if ready, in_frame := ready_graph(s, a); in_frame {
 		r = ready^
 	} else {
-		r = load_graph(s, a, allocator)
+		r = load_graph(s, a, allocator, masks = false)
 		if !r.ready {
 			return
 		}
@@ -784,7 +785,7 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 		entities := ecs.entities(view)
 		motions := ecs.column(view, 1, Root_Motion)
 		for &a, i in ecs.column(view, 0, Animator) {
-			slot := resolve(s, &table, &a, allocator)
+			slot := resolve(s, &table, &a, allocator, masks = true)
 			r := &table[slot]
 			ready := r.ready && anim_graph.fits(&a.instance, r.key)
 			d, driven := a.driven.?
@@ -934,7 +935,7 @@ preview_pose :: proc(
 	s := State {
 		assets = assets,
 	}
-	r := load_graph(&s, &Animator{}, allocator, data)
+	r := load_graph(&s, &Animator{}, allocator, masks = true, graph_bytes = data)
 	if !r.ready {
 		return
 	}
@@ -958,13 +959,15 @@ preview_pose :: proc(
 	return palette, sphere, true
 }
 
-// resolve is the index in a table of an Animator's graph, which it loads and adds if the table does not have it.
+// resolve is the index in a table of an Animator's graph, which it loads and adds if the table does not have it, with
+// its masks' weights if it is to pose.
 @(private)
 resolve :: proc(
 	s: ^State,
 	table: ^[dynamic]Resolved,
 	a: ^Animator,
 	allocator: mem.Allocator,
+	masks: bool,
 ) -> int {
 	for &r, i in table {
 		if r.graph_guid == a.graph &&
@@ -972,18 +975,19 @@ resolve :: proc(
 			return i
 		}
 	}
-	append(table, load_graph(s, a, allocator))
+	append(table, load_graph(s, a, allocator, masks))
 	return len(table) - 1
 }
 
-// load_graph loads an Animator's graph and its clips, or its clip without a graph, and their skin, finds the root
-// motion joint by its name, and makes each mask's weights for the skin's joints. With graph_bytes, those are the
-// graph's blob, and the Animator names none.
+// load_graph loads an Animator's graph and its clips, or its clip without a graph, and their skin, and finds the root
+// motion joint by its name. With masks, it makes each mask's weights for the skin's joints, which only a pose reads.
+// With graph_bytes, those are the graph's blob, and the Animator names none.
 @(private)
 load_graph :: proc(
 	s: ^State,
 	a: ^Animator,
 	allocator: mem.Allocator,
+	masks: bool,
 	graph_bytes: []byte = nil,
 ) -> (
 	r: Resolved,
@@ -1040,8 +1044,13 @@ load_graph :: proc(
 	}
 	if r.graph.blob != nil {
 		find_root(&r, joints, format.blob_string(r.graph.data, r.graph.blob.root_motion))
-		masks := format.animation_graph_masks(r.graph.data, r.graph.blob)
-		r.graph.masks = make([][]f32, len(masks), allocator)
+	}
+	if r.graph.blob != nil && masks {
+		r.graph.masks = make(
+			[][]f32,
+			len(format.animation_graph_masks(r.graph.data, r.graph.blob)),
+			allocator,
+		)
 		for &weights, i in r.graph.masks {
 			weights = make([]f32, len(joints), allocator)
 			anim_graph.mask_weights(&r.graph, i, r.skin_data, joints, weights)

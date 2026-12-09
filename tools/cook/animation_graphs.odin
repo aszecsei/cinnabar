@@ -186,7 +186,11 @@ animation_graph_parse :: proc(
 		}
 		if indented {
 			if current < 0 {
-				problem(&p, line, "an indented line belongs to a `clip` or a `node`")
+				problem(
+					&p,
+					line,
+					"an indented line belongs to a `clip`, a `mask`, a `layer` or a `node`",
+				)
 				continue
 			}
 			block_line(&p, &p.blocks[current], trimmed, line)
@@ -439,7 +443,8 @@ block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 	b.body += 1
 	switch b.kind {
 	case .Clip:
-		if key, _, _ := strings.partition(text, "="); strings.trim_space(key) != "reference" {
+		if key, equals, _ := strings.partition(text, "=");
+		   equals == "" || strings.trim_space(key) != "reference" {
 			event_line(p, b, text, line)
 			return
 		}
@@ -486,7 +491,11 @@ block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 event_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 	tokens, ok := split_tokens(text)
 	if !ok || len(tokens) < 3 || tokens[0] != "event" {
-		problem(p, line, "a clip's line is `event <time> <name> [<argument>]...`")
+		problem(
+			p,
+			line,
+			"a clip's line is `event <time> <name> [<argument>]...` or `reference = <clip>`",
+		)
 		return
 	}
 	// The event's line is its time, which resolve_graph puts in the clip.
@@ -735,13 +744,14 @@ find_line :: proc(b: ^Graph_Block, key: string) -> (Graph_Line, bool) {
 	return {}, false
 }
 
-// number_field reads a node's number at least 0, or gives the default without it.
+// number_field reads a node's number at least 0, and with most, at most that, or gives the default without it.
 @(private = "file")
 number_field :: proc(
 	p: ^Graph_Parse,
 	b: ^Graph_Block,
 	key: string,
 	default: f32,
+	most: Maybe(f64) = nil,
 ) -> (
 	value: f32,
 	set: bool,
@@ -750,8 +760,16 @@ number_field :: proc(
 	if !found {
 		return default, false
 	}
-	if l.value.kind != .Numbers || l.value.count != 1 || l.value.numbers[0] < 0 {
-		problem(p, l.line, "%s is a number from 0", key)
+	top, bounded := most.?
+	if l.value.kind != .Numbers ||
+	   l.value.count != 1 ||
+	   l.value.numbers[0] < 0 ||
+	   (bounded && !(l.value.numbers[0] <= top)) {
+		if bounded {
+			problem(p, l.line, "%s is a number from 0 to %v", key, top)
+		} else {
+			problem(p, l.line, "%s is a number from 0", key)
+		}
 		return default, false
 	}
 	return f32(l.value.numbers[0]), true
@@ -842,13 +860,7 @@ resolve_layer :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
 			problem(p, line, "blend is override or additive")
 		}
 	}
-	weight, set := number_field(p, b, "weight", 1)
-	if set && weight > 1 {
-		l, _ := find_line(b, "weight")
-		problem(p, l.line, "weight is a number from 0 to 1")
-		weight = 1
-	}
-	layer.weight = weight
+	layer.weight, _ = number_field(p, b, "weight", 1, most = 1)
 	if mask, line := word_field(p, b, "mask"); line != 0 {
 		if i, known := p.mask[mask]; known {
 			layer.mask = u32(i)

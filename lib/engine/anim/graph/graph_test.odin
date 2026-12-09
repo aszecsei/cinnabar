@@ -423,6 +423,88 @@ samples_past_the_most_drop_the_lightest :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+layers_share_the_pool_and_each_leaves_room_for_those_above :: proc(t: ^testing.T) {
+	names := [MAX_LAYERS]string{"base", "upper", "arms", "head"}
+	clips := make([]Clip, MAX_LAYERS, context.temp_allocator)
+	clip_contents := make(
+		[]format.Animation_Graph_Clip_Contents,
+		MAX_LAYERS,
+		context.temp_allocator,
+	)
+	states := make([]format.Animation_Graph_State_Contents, MAX_LAYERS, context.temp_allocator)
+	layers := make([]format.Animation_Graph_Layer_Contents, MAX_LAYERS - 1, context.temp_allocator)
+	for i in 0 ..< MAX_LAYERS {
+		clips[i] = moving_clip(1)
+		states[i] = clip_state(names[i], u32(i))
+		states[i].layer = u32(i)
+		if i > 0 {
+			layers[i - 1] = {
+				name   = names[i],
+				mask   = NO,
+				weight = 1,
+				entry  = u32(i),
+			}
+		}
+	}
+	g := make_graph({clips = clip_contents, states = states, layers = layers}, clips)
+	inst: Instance
+	init(&g, &inst, 0)
+	if !testing.expect_value(t, int(inst.layer_count), MAX_LAYERS) {
+		return
+	}
+	// Every layer is half way through a fade, with as many frozen samples as it can keep, and its state's sample makes
+	// one more. The base keeps MAX_LAYER_SAMPLES, 8, and each layer above keeps what those below it left, less
+	// LAYER_RESERVE, 2, for each layer above it: 4, 2 and 2. The lightest of each layer's, its frozen point 0, goes.
+	kept := [MAX_LAYERS]int{8, 4, 2, 2}
+	first := 0
+	for i in 0 ..< MAX_LAYERS {
+		l := &inst.layers[i]
+		l.fade, l.fade_duration = 0.5, 1
+		l.first_sample, l.sample_count = u8(first), u8(kept[i])
+		for j in 0 ..< kept[i] {
+			base := f32(0.01) if j == 0 else 0.05 + f32(j) * 0.01
+			inst.samples[first + j] = {
+				state  = u16(i),
+				point  = u8(j),
+				flags  = {.Frozen},
+				weight = base,
+				base   = base,
+			}
+		}
+		first += kept[i]
+	}
+	pool: [MAX_SAMPLES]Sample
+	runs: [MAX_LAYERS]Sample_Run
+	count := 0
+	for i in 0 ..< MAX_LAYERS {
+		runs[i] = build_samples(&g, &inst, i, 0, 0, pool[:], &count)
+	}
+	commit_samples(&inst, &pool, runs)
+
+	first = 0
+	for i in 0 ..< MAX_LAYERS {
+		testing.expect_value(t, int(inst.layers[i].first_sample), first)
+		testing.expect_value(t, int(inst.layers[i].sample_count), kept[i])
+		playing := false
+		for s in layer_samples(&inst, i) {
+			testing.expect_value(t, int(s.state), i)
+			testing.expectf(
+				t,
+				.Frozen not_in s.flags || s.point != 0,
+				"layer %d keeps its lightest sample",
+				i,
+			)
+			if .Frozen not_in s.flags {
+				playing = true
+			}
+		}
+		testing.expectf(t, playing, "layer %d keeps its state's sample", i)
+		first += kept[i]
+	}
+	testing.expect_value(t, first, MAX_SAMPLES)
+}
+
 // A blend of walk, a second long, at 0 and run, half a second, at 1, by speed.
 @(private = "file")
 blend_graph :: proc() -> Graph {
@@ -803,8 +885,11 @@ an_override_layer_poses_the_joints_of_its_mask :: proc(t: ^testing.T) {
 	g.masks = {{0, 0.5}}
 	pose = pose_of(&g, &inst)
 	testing.expect(t, near(pose[1].translation.x, 2))
-	// A mask that the caller has not made leaves the layer out.
+	// A mask that the caller has not made, or made without weights, leaves the layer out.
 	g.masks = nil
+	pose = pose_of(&g, &inst)
+	testing.expect(t, near(pose[1].translation.x, 1))
+	g.masks = {{}}
 	pose = pose_of(&g, &inst)
 	testing.expect(t, near(pose[1].translation.x, 1))
 

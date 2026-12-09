@@ -384,7 +384,7 @@ animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: 
 		}
 	}
 	for j in mask_joints {
-		if !slice_fits(data, j.name, 1, 1) {
+		if !slice_fits(data, j.name, 1, 1) || !(j.weight >= 0 && j.weight <= 1) {
 			return nil, false
 		}
 	}

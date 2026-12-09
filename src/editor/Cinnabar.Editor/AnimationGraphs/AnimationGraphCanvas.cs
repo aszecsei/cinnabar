@@ -343,7 +343,8 @@ public sealed class AnimationGraphCanvas : NodeGraphCanvas
         {
             if (StateAt(at) is { } to && _editor.AddTransition(_dragFrom, to) == null && to != _dragFrom)
             {
-                _shell.Console.Add(Model.LogLevel.Warning, "animation graph: a transition goes between two states with names");
+                var why = _editor.InOneLayer(_dragFrom, to) ? "two states with names" : "two states of one layer";
+                _shell.Console.Add(Model.LogLevel.Warning, $"animation graph: a transition goes between {why}");
             }
         }
         else if (drag == Drag.Link)

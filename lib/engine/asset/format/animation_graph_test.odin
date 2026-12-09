@@ -1,5 +1,6 @@
 package asset_format
 
+import "core:math"
 import "core:testing"
 
 // test_graph is a blob of two states, idle and a blend of walk and run, and over them an additive layer of one state
@@ -262,6 +263,14 @@ animation_graph_blobs_with_bad_indices_are_refused :: proc(t: ^testing.T) {
 	_, ok = animation_graph_view(data)
 	testing.expect(t, !ok, "a base layer with a mask")
 	layers[0].mask = ANIMATION_GRAPH_NONE
+
+	mask_joints := animation_graph_mask_joints(data, blob)
+	for weight in ([]f32{-0.5, 1.5, math.nan_f32()}) {
+		mask_joints[0].weight = weight
+		_, ok = animation_graph_view(data)
+		testing.expectf(t, !ok, "a mask's joint at a weight of %v", weight)
+	}
+	mask_joints[0].weight = 1
 
 	saved = clips[1].reference
 	clips[1].reference = 2

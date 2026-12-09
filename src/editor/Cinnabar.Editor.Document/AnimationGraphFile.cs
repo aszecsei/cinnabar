@@ -37,9 +37,13 @@ public sealed class AnimationGraphClip : LineBlock
     /// <summary>The clip that its <c>reference</c> line names, or null without one. The cooker reports a second one.</summary>
     public string? Reference => Body.FirstOrDefault(IsReference)?.Value;
 
+    /// <summary>Names another clip in its <c>reference</c> line, if it has one.</summary>
+    public void SetReference(string clip) => Body.FirstOrDefault(IsReference)?.SetValue(clip);
+
     IEnumerable<TextLine> Body => Lines.Skip(1).Where(l => !l.IsBlank);
 
-    static bool IsReference(TextLine line) => line.Key == "reference";
+    // A line without an = is an event's to the cooker, which reports it.
+    static bool IsReference(TextLine line) => line.Code.Contains('=') && line.Key == "reference";
 }
 
 /// <summary>A <c>node &lt;id&gt; &lt;kind&gt;</c> line and the lines of its fields.</summary>
