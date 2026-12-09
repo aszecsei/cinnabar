@@ -610,7 +610,7 @@ add_cache_lookup :: proc(
 		read(g, p, batch.transmit)
 	}
 	if step.lit_valid {
-		read(g, p, f.depth)
+		read_queue_depth(g, p, f)
 		read(g, p, f.normals)
 	}
 	read(g, p, f.scene_frame.instances)
@@ -767,7 +767,7 @@ run_cache_pass :: proc(ctx: ^Pass_Context) {
 			push.transmit_valid = 1
 		}
 		if step.lit_valid {
-			push.depth = gpu.read_index(gpu_texture(g, f.depth))
+			push.depth, _ = queue_depth_indices(g, f)
 			push.normals = gpu.read_index(gpu_texture(g, f.normals))
 			push.lit_valid = 1
 		}

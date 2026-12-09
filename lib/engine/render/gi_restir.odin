@@ -529,7 +529,7 @@ add_gi_restir_passes :: proc(f: ^Frame) -> bool {
 		restir_step(rf, .Temporal),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, f.velocity)
 	read(g, p, f.exposure)
@@ -553,7 +553,7 @@ add_gi_restir_passes :: proc(f: ^Frame) -> bool {
 		restir_step(rf, .Spatial),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read_accel(g, p, ray_scene_accel(f))
 	declare_translucency_reads(f, p)
@@ -589,7 +589,7 @@ add_restir_guide_view :: proc(rf: ^Gi_Restir_Frame) {
 		restir_step(rf, .Guide_View),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, rf.guide.guide)
 	write(g, p, f.gi.probe_view)
@@ -629,7 +629,7 @@ add_restir_trace :: proc(rf: ^Gi_Restir_Frame) {
 		restir_step(rf, .Trace),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read_accel(g, p, ray_scene_accel(f))
 	declare_translucency_reads(f, p)
@@ -658,7 +658,7 @@ add_restir_denoise :: proc(rf: ^Gi_Restir_Frame) {
 		restir_step(rf, .Resolve),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, f.velocity)
 	read(g, p, f.exposure)
@@ -696,7 +696,7 @@ add_restir_denoise :: proc(rf: ^Gi_Restir_Frame) {
 			platform.frame_allocator,
 		)
 		p = add_compute_pass(g, "gi restir filter", run_restir_pass, filter, queue = .Compute)
-		read(g, p, f.depth)
+		read_queue_depth(g, p, f)
 		read(g, p, f.normals)
 		read(g, p, input)
 		write(g, p, output)

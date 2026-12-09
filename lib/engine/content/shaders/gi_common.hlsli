@@ -12,6 +12,7 @@
 #include "cinnabar.hlsli"
 #include "view_projection.hlsli"
 #include "gi_probes.hlsli"
+#include "queue_depth.hlsli"
 #include "sky_cube.hlsli"
 
 // Matches Gi_Constants in lib/engine/render/gi.odin. previous maps a position relative to the camera to last frame's
@@ -204,7 +205,7 @@ float interleaved_noise(float2 pixel) {
 // view model's pixels have none either: the view model is not where it seems to be in the world.
 bool surface_at(int2 pixel, out float3 position, out float z) {
 	float depth = cn_texture(constants.depth).Load(int3(pixel, 0)).r;
-	bool view_model = (cn_stencil_texture(constants.stencil).Load(int3(pixel, 0)).g & VIEW_MODEL_STENCIL) != 0;
+	bool view_model = (load_stencil(constants.stencil, pixel) & VIEW_MODEL_STENCIL) != 0;
 	z = view_z(constants.projection, depth);
 	float2 ndc = float2((pixel.x + 0.5) / constants.size.x * 2 - 1, 1 - (pixel.y + 0.5) / constants.size.y * 2);
 	float2 xy = view_position(constants.projection, ndc, z).xy;

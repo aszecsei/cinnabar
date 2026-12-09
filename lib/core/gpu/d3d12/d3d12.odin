@@ -630,8 +630,9 @@ begin_wait :: proc(text: string) {
 }
 
 // Executor runs a frame's submissions. A queue's lists wait in the frame's pending batch until another queue needs
-// them or the frame ends, so lists of consecutive submissions run in one ExecuteCommandLists call. In particular
-// the frame target's transitions, which are lists with only a barrier, run with the frame's other graphics lists.
+// them, the queue waits for more, or the frame ends, so lists of consecutive submissions run in one
+// ExecuteCommandLists call. In particular the frame target's transitions, which are lists with only a barrier, run
+// with the frame's other graphics lists.
 @(private = "file")
 Executor :: struct {
 	frame:  ^Frame,
@@ -641,14 +642,16 @@ Executor :: struct {
 	waited: [gpu.Queue][gpu.Queue]u64,
 }
 
-// wait_for makes the queue's pending lists wait for the other queue's work so far. Waiting before lists that came
-// earlier only delays them, so it is always safe. The value is taken now, so a wait never covers later work.
+// wait_for makes the lists that the queue gets next wait for the other queue's work so far. The queue's pending lists
+// came earlier and do not need the wait, so they run first, and the work that the other queue does beside them is
+// not waited for. The value is taken now, so a wait never covers later work.
 @(private = "file")
 wait_for :: proc(e: ^Executor, queue, other: gpu.Queue) {
 	flush(e, other)
 	_, value := fence_of(other)
-	if value > e.waited[queue][other] {
-		e.waits[queue][other] = max(e.waits[queue][other], value)
+	if value > e.waited[queue][other] && value > e.waits[queue][other] {
+		flush(e, queue)
+		e.waits[queue][other] = value
 	}
 }
 

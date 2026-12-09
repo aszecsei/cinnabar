@@ -132,23 +132,20 @@ State :: struct {
 @(private)
 Texture_Node :: struct {
 	// A transient texture's usage is the union of its uses in live passes.
-	desc:     gpu.Texture_Desc,
-	texture:  gpu.Texture,
-	// The queue of the last use this frame, if touched.
-	queue:    gpu.Queue,
-	touched:  bool,
-	imported: bool,
+	desc:       gpu.Texture_Desc,
+	texture:    gpu.Texture,
+	imported:   bool,
 	// The layout an imported texture has between frames.
-	resting:  gpu.Texture_Layout,
-	state:    State,
-	// The index of the last live pass that used it, once touched.
-	last:     int,
+	resting:    gpu.Texture_Layout,
+	sharing:    Sharing,
+	// A pass read it beside a read on the other queue, without a wait (see share), so its uses are not in one order.
+	concurrent: bool,
 	// Culling: a later live pass reads the contents.
-	needed:   bool,
-	used:     bool,
+	needed:     bool,
+	used:       bool,
 	// The transient texture whose texture this one takes after it on the same queue, whose state it starts from, or 0
 	// (see create_transients).
-	follows:  Texture,
+	follows:    Texture,
 }
 
 // Acceleration structures share the buffer nodes: accel selects the barrier type, and buffer holds the handle.
@@ -156,9 +153,28 @@ Texture_Node :: struct {
 Buffer_Node :: struct {
 	buffer:  gpu.Buffer,
 	accel:   bool,
-	state:   State,
+	sharing: Sharing,
 	needed:  bool,
-	queue:   gpu.Queue,
+}
+
+// Sharing is what the live passes so far did with a resource on the two queues, for its waits and its barriers. A
+// queue sees the contents when it changed them last, or waited for the queue that did: the fence completes that
+// queue's work so far and makes it visible. The queues share a texture's layout, and each keeps the accesses since its
+// own last barrier, which only its own barriers wait for. A frame starts after the last one's work on both queues, so
+// at the start both see the contents.
+@(private)
+Sharing :: struct {
+	// A texture's layout. A buffer's stays Undefined.
+	layout:  gpu.Texture_Layout,
+	// The queue that changed the contents or the layout last, and the queues that do not see that change.
+	changer: gpu.Queue,
+	unseen:  gpu.Queues,
+	// The queues that read the resource since the last change, and whose reads no wait has ordered.
+	readers: gpu.Queues,
+	// Each queue's accesses since its own last barrier.
+	states:  [gpu.Queue]State,
+	// The index of the last live pass that used it, once touched.
+	last:    int,
 	touched: bool,
 }
 
@@ -270,9 +286,17 @@ on_executed :: proc(g: ^Graph, commit: Commit_Proc, data: rawptr) {
 }
 
 // import_texture adds a texture that outlives the frame. Between frames, the texture is in the layout of
-// its resting use. The graph returns it to that layout at the end of the frame. The frame target rests as Color.
-import_texture :: proc(g: ^Graph, texture: gpu.Texture, resting: Texture_Use) -> Texture {
+// its resting use. The graph returns it to that layout at the end of the frame. The frame target rests as Color. With
+// discard, the frame does not need the texture's contents, and it may be in any layout: its first barrier discards
+// them, as for a texture that is new or that rests in another layout.
+import_texture :: proc(
+	g: ^Graph,
+	texture: gpu.Texture,
+	resting: Texture_Use,
+	discard := false,
+) -> Texture {
 	layout := texture_state(resting, .Render).layout
+	start := discard ? gpu.Texture_Layout.Undefined : layout
 	for node, i in g.textures {
 		if node.imported && node.texture == texture {
 			assert(
@@ -288,7 +312,10 @@ import_texture :: proc(g: ^Graph, texture: gpu.Texture, resting: Texture_Use) ->
 			texture = texture,
 			imported = true,
 			resting = layout,
-			state = {layout = layout},
+			sharing = {
+				layout = start,
+				states = {.Graphics = {layout = start}, .Compute = {layout = start}},
+			},
 			needed = true,
 		},
 	)
@@ -326,20 +353,21 @@ History :: struct {
 }
 
 // history_texture adds a pair of textures that the graph's cache keeps between frames and swaps every frame, as
-// temporal passes need (see docs/gpu/render-graph.md#render-graph). A pass writes current in shaders, and the pass after it may
-// read it; the next frame's previous is this frame's current. Both rest in the storage layout, and desc.usage gets
-// Sampled and Storage. previous is not valid in the first frame, after a frame that did not use the history or did not
-// execute, or when desc changes, as when the view's size does. Each label is one history, used at most once a frame. It returns the
-// zero History when the cache has no room or the backend cannot create the textures. The history is the graph's view's,
-// so two views of a frame keep one each.
+// temporal passes need (see docs/gpu/render-graph.md#render-graph). A pass writes current in shaders, and the pass
+// after it may read it; the next frame's previous is this frame's current. desc.usage gets Sampled and Storage. Both
+// rest in the sampled layout, so the next frame reads previous on either queue with no barrier. previous is not valid
+// in the first frame, after a frame that did not use the history or did not execute, or when desc changes, as when the
+// view's size does, and then the frame discards both textures' contents. Each label is one history, used at most once a
+// frame. It returns the zero History when the cache has no room or the backend cannot create the textures. The history
+// is the graph's view's, so two views of a frame keep one each.
 history_texture :: proc(g: ^Graph, desc: gpu.Texture_Desc) -> History {
 	current, previous, valid, ok := cache_history(g.cache, g.histories, g.platform, desc)
 	if !ok {
 		return {}
 	}
 	return {
-		current = import_texture(g, current, .Storage),
-		previous = import_texture(g, previous, .Storage),
+		current = import_texture(g, current, .Sampled, discard = !valid),
+		previous = import_texture(g, previous, .Sampled, discard = !valid),
 		valid = valid,
 	}
 }
@@ -629,26 +657,29 @@ record :: proc(g: ^Graph) -> (submissions: []Submission, ok: bool) {
 	counter: jobs.Counter
 	g.platform.jobs_run(pass_jobs, &counter)
 
-	// The next frame starts after this one ends, so only the layout has to change. A texture that the compute queue
-	// used last is ordered by a wait, like any cross-queue use.
+	// The next frame starts after this one ends, so only the layout has to change. The change is a use on the graphics
+	// queue, which waits for the compute queue's reads and changes as any use does.
 	final := gpu.command_buffer(g.allocator)
 	final_wait: gpu.Queues
 	textures := make([dynamic]gpu.Texture_Barrier, g.allocator)
 	for &node in g.textures {
-		if node.imported && node.state.layout != node.resting {
-			if node.touched && node.queue != .Graphics {
-				final_wait += {node.queue}
-				node.state = {
-					layout = node.state.layout,
+		s := &node.sharing
+		if node.imported && s.layout != node.resting {
+			step := share(s, .Graphics, node.resting, false)
+			final_wait += step.waits
+			own := &s.states[.Graphics]
+			if step.fenced {
+				own^ = {
+					layout = step.found,
 				}
 			}
 			append(
 				&textures,
 				gpu.Texture_Barrier {
 					texture = node.texture,
-					sync_before = node.state.sync,
-					access_before = node.state.access,
-					layout_before = node.state.layout,
+					sync_before = own.sync,
+					access_before = own.access,
+					layout_before = own.layout,
 					layout_after = node.resting,
 				},
 			)
@@ -667,8 +698,9 @@ record :: proc(g: ^Graph) -> (submissions: []Submission, ok: bool) {
 	return result[:], true
 }
 
-// add_to_submission appends command buffers to the last submission if it is on the same queue, and starts a new
-// one otherwise. The waits of a submission apply at its start, which comes before every pass in it.
+// add_to_submission appends command buffers to the last submission if it is on the same queue and waits for nothing
+// more, and starts a new one otherwise. The waits of a submission apply at its start, so a pass that adds one starts
+// its own, and the passes before it do not wait.
 @(private = "file")
 add_to_submission :: proc(
 	g: ^Graph,
@@ -678,7 +710,9 @@ add_to_submission :: proc(
 	wait_for: gpu.Queues,
 ) {
 	n := len(submissions)
-	if n == 0 || submissions[n - 1].queue != queue {
+	if n == 0 ||
+	   submissions[n - 1].queue != queue ||
+	   wait_for - submissions[n - 1].wait_for != {} {
 		append(
 			submissions,
 			Submission{buffers = make([dynamic]gpu.Command_Buffer, g.allocator), queue = queue},
@@ -705,8 +739,8 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 		for use in pass.uses {
 			if use.buffer {
 				node := &g.buffers[use.index]
-				cross_queue(&pass, &node.state, &node.queue, &node.touched)
-				if before, needed := transition(&node.state, use.state); needed {
+				own := shared_use(&pass, pass_index, &node.sharing, use)
+				if before, needed := transition(own, use.state); needed {
 					if node.accel {
 						barrier := gpu.Accel_Barrier {
 							gpu.Accel_Struct(node.buffer),
@@ -732,7 +766,7 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 				continue
 			}
 			node := &g.textures[use.index]
-			if !node.touched && !node.imported {
+			if !node.sharing.touched && !node.imported {
 				if use.state.layout == .Shader_Resource {
 					log.errorf(
 						"render: pass %q samples texture %q before a pass writes it",
@@ -744,40 +778,37 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 				// A texture that takes another's texture on the same queue starts where that one's last use left it,
 				// so its first use, a write, waits for that one's accesses.
 				if node.follows != 0 {
-					before := &g.textures[node.follows - 1]
-					node.state, node.queue, node.touched, node.last =
-						before.state, before.queue, before.touched, before.last
+					node.sharing = g.textures[node.follows - 1].sharing
 				}
 			}
-			if node.touched &&
-			   node.queue != pass.queue &&
+			s := &node.sharing
+			if s.touched &&
 			   pass.queue == .Compute &&
-			   node.state.layout != use.state.layout &&
-			   !compute_layout(node.state.layout) {
-				// The compute queue cannot leave this layout, as after a render pass, so the texture's last pass changes
-				// it after its work, and the wait for that queue orders the change.
-				last := &g.passes[node.last]
+			   s.layout != use.state.layout &&
+			   !compute_layout(s.layout) {
+				// The compute queue cannot leave this layout, as after a render pass, so the texture's last pass, on the
+				// graphics queue, changes it after its work (see share), and the wait for that queue orders the change.
+				last := &g.passes[s.last]
 				if last.after == nil {
 					last.after = make([dynamic]gpu.Texture_Barrier, g.allocator)
 				}
-				s := node.state
+				before := s.states[.Graphics]
 				append(
 					&last.after,
 					gpu.Texture_Barrier {
 						node.texture,
-						s.sync,
+						before.sync,
 						use.state.sync,
-						s.access,
+						before.access,
 						use.state.access,
-						s.layout,
+						before.layout,
 						use.state.layout,
 					},
 				)
-				node.state = use.state
+				s.states[.Graphics] = use.state
 			}
-			node.last = pass_index
-			cross_queue(&pass, &node.state, &node.queue, &node.touched)
-			if before, needed := transition(&node.state, use.state); needed {
+			own := shared_use(&pass, pass_index, s, use)
+			if before, needed := transition(own, use.state); needed {
 				append(
 					&pass.barriers.textures,
 					gpu.Texture_Barrier {
@@ -805,22 +836,75 @@ compute_layout :: proc(layout: gpu.Texture_Layout) -> bool {
 	return layout == .Undefined || layout == .Shader_Resource || layout == .Unordered_Access
 }
 
-// cross_queue handles a use on another queue than the resource's last use this frame. The pass waits for that
-// queue's earlier work (see order_queues), and the fence makes the earlier accesses complete and visible, so only a
-// layout change is left for a barrier.
+// Share_Step is what a use of a resource needs from the other queue (see share).
 @(private = "file")
-cross_queue :: proc(pass: ^Pass_Node, state: ^State, queue: ^gpu.Queue, touched: ^bool) {
-	if touched^ && queue^ != pass.queue {
-		assert(
-			queue^ in pass.wait_for,
-			"render: a pass uses a resource from the other queue without a wait",
-		)
-		state^ = {
-			layout = state.layout,
+Share_Step :: struct {
+	// The queues that the use waits for.
+	waits:      gpu.Queues,
+	// The use waits for the last change, whose fence leaves its queue's own accesses only the layout.
+	fenced:     bool,
+	// The layout that the use finds.
+	found:      gpu.Texture_Layout,
+	// The use reads beside reads on the other queue, which no wait orders.
+	concurrent: bool,
+}
+
+// share moves a resource's sharing past a use on a queue, and gives what the use waits for. A use that changes the
+// contents or the layout waits for the other queue's reads since the last change, and for the last change. A read in
+// the same layout waits only for the last change, once, so reads on the two queues run side by side. A wait covers the
+// other queue's work so far, its reads too. The compute queue cannot change a texture from a layout of the graphics
+// queue's, so before a compute use, the graphics queue's last pass that used the texture changes it after its own work
+// (see compute_barriers): a change on the graphics queue, which the use waits for.
+@(private)
+share :: proc(
+	s: ^Sharing,
+	queue: gpu.Queue,
+	layout: gpu.Texture_Layout,
+	writes: bool,
+) -> (
+	step: Share_Step,
+) {
+	both := gpu.Queues{.Graphics, .Compute}
+	if s.touched && queue == .Compute && layout != s.layout && !compute_layout(s.layout) {
+		s.layout, s.changer, s.unseen, s.readers = layout, .Graphics, {.Compute}, {}
+	}
+	step.found = s.layout
+	step.fenced = queue in s.unseen
+	if step.fenced {
+		step.waits = {s.changer}
+		s.readers -= step.waits
+	}
+	if writes || layout != s.layout {
+		step.waits += s.readers - {queue}
+		s.layout, s.changer, s.unseen, s.readers = layout, queue, both - {queue}, {}
+	} else {
+		step.concurrent = s.readers - {queue} != {}
+		s.unseen -= {queue}
+		s.readers += {queue}
+	}
+	s.touched = true
+	return
+}
+
+// shared_use moves a resource's sharing past a pass's use (see share), and gives the state of the pass's queue for
+// the use's barrier. order_queues gave the pass its waits with the same steps. After a wait for the last change, the
+// other queue's accesses are complete and visible, and the queue's own earlier accesses came before that change, which
+// waited for them, so only the layout is left.
+@(private = "file")
+shared_use :: proc(pass: ^Pass_Node, pass_index: int, s: ^Sharing, use: Use) -> ^State {
+	step := share(s, pass.queue, use.state.layout, use.writes)
+	assert(
+		step.waits <= pass.wait_for,
+		"render: a pass uses a resource from the other queue without a wait",
+	)
+	own := &s.states[pass.queue]
+	if step.fenced {
+		own^ = {
+			layout = step.found,
 		}
 	}
-	queue^ = pass.queue
-	touched^ = true
+	s.last = pass_index
+	return own
 }
 
 @(private = "file")
@@ -1108,27 +1192,30 @@ cull :: proc(g: ^Graph) {
 	}
 }
 
-// order_queues gives each live pass the queues that it waits for: a pass that uses a resource whose last use this
-// frame was on the other queue waits for that queue. It runs before create_transients, so the textures that the
-// transients share add no wait, and an async compute pass keeps running beside the graphics work that it ran beside.
+// order_queues gives each live pass the queues that it waits for (see share), and marks the textures that are read on
+// both queues without a wait. It runs before create_transients, so the textures that the transients share add no
+// wait, and an async compute pass keeps running beside the graphics work that it ran beside.
 @(private = "file")
 order_queues :: proc(g: ^Graph) {
-	Last_Use :: struct {
-		queue:   gpu.Queue,
-		touched: bool,
+	textures := make([]Sharing, len(g.textures), g.allocator)
+	buffers := make([]Sharing, len(g.buffers), g.allocator)
+	for node, i in g.textures {
+		textures[i] = node.sharing
 	}
-	textures := make([]Last_Use, len(g.textures), g.allocator)
-	buffers := make([]Last_Use, len(g.buffers), g.allocator)
+	for node, i in g.buffers {
+		buffers[i] = node.sharing
+	}
 	for &pass in g.passes {
 		if !pass.live {
 			continue
 		}
 		for use in pass.uses {
-			last := use.buffer ? &buffers[use.index] : &textures[use.index]
-			if last.touched && last.queue != pass.queue {
-				pass.wait_for += {last.queue}
+			s := use.buffer ? &buffers[use.index] : &textures[use.index]
+			step := share(s, pass.queue, use.state.layout, use.writes)
+			pass.wait_for += step.waits
+			if step.concurrent && !use.buffer {
+				g.textures[use.index].concurrent = true
 			}
-			last^ = {pass.queue, true}
 		}
 	}
 }
@@ -1221,14 +1308,15 @@ create_transients :: proc(g: ^Graph) -> bool {
 }
 
 // free_after is whether a transient texture's texture is free for another whose first use is the live pass first, on
-// queue. Every use of a texture on the other queue than the one before waits for that one (see order_queues), so its
-// uses are ordered and only its last one matters. After a last use on the same queue, the other one starts from that
+// queue. A texture read on both queues without a wait (see share) is never free: either queue may still read it. Every
+// other texture's use on the other queue than the one before waits for that one, so its uses are ordered and only its
+// last one matters. After a last use on the same queue, the other one starts from that
 // use's state, and its first barrier waits for it. After a last use on the other queue, it waits until a pass on its
 // queue, at its first use or before it, already waits for that one; it then starts Undefined, and its first barrier
 // discards the contents, as at the start of a frame.
 @(private = "file")
 free_after :: proc(g: ^Graph, before: Lifetime, first: int, queue: gpu.Queue) -> bool {
-	if before.last >= first {
+	if g.textures[before.node].concurrent || before.last >= first {
 		return false
 	}
 	if before.queue == queue {

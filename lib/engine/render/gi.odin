@@ -422,7 +422,7 @@ add_gi_passes :: proc(f: ^Frame) -> Gi_Technique {
 		},
 	)
 	p := add_compute_pass(g, "gi trace", run_gi_trace, f, queue = .Compute)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, gf.lit.previous)
 	write(g, p, gf.cascades)
@@ -435,13 +435,13 @@ add_gi_passes :: proc(f: ^Frame) -> Gi_Technique {
 			new_clone(Gi_Merge{f, u32(k)}, platform.frame_allocator),
 			queue = .Compute,
 		)
-		read(g, p, f.depth)
+		read_queue_depth(g, p, f)
 		write(g, p, gf.cascades)
 		declare_probe_reads(f, p)
 	}
 	p = add_compute_pass(g, "gi gather", run_gi_gather, f, queue = .Compute)
 	read(g, p, gf.cascades)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, f.velocity)
 	read(g, p, gf.diffuse.previous)
@@ -491,9 +491,7 @@ gi_constants :: proc(ctx: ^Pass_Context, f: ^Frame) -> Gi_Constants {
 	gf := f.gi
 	g := ctx.graph
 	c := gf.constants
-	depth := gpu_texture(g, f.depth)
-	c.depth = gpu.read_index(depth)
-	c.stencil = gpu.stencil_index(depth)
+	c.depth, c.stencil = queue_depth_indices(g, f)
 	c.normals = gpu.read_index(gpu_texture(g, f.normals))
 	c.sampler_index = gpu.sampler_index(f.renderer.post.sampler)
 	return c

@@ -618,7 +618,7 @@ add_gi_voxel_passes :: proc(f: ^Frame) -> bool {
 		step(vf, .Gather),
 		queue = .Compute,
 	)
-	read(g, p, f.depth)
+	read_queue_depth(g, p, f)
 	read(g, p, f.normals)
 	read(g, p, f.velocity)
 	read(g, p, gf.diffuse.previous)

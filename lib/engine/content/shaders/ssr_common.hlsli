@@ -6,6 +6,7 @@
 
 #include "cinnabar.hlsli"
 #include "blue_noise.hlsli"
+#include "queue_depth.hlsli"
 
 // Matches Ssr_Constants in lib/engine/render/screen_reflections.odin. previous maps a position relative to the camera to
 // last frame's clip space, the camera's motion included. right, up and forward are the view's axes in the world, and
@@ -108,7 +109,7 @@ float3 position_at(float2 uv, float depth) {
 // and none on the view model, which is not where it seems to be in the world.
 bool surface_at(int2 pixel, out float3 position) {
 	float depth = cn_texture(constants.depth).Load(int3(pixel, 0)).r;
-	bool view_model = (cn_stencil_texture(constants.stencil).Load(int3(pixel, 0)).g & VIEW_MODEL_STENCIL) != 0;
+	bool view_model = (load_stencil(constants.stencil, pixel) & VIEW_MODEL_STENCIL) != 0;
 	position = position_at((float2(pixel) + 0.5) / float2(constants.size), depth);
 	return depth > 0 && !view_model;
 }

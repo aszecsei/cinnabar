@@ -308,8 +308,8 @@ begin_sky_cube :: proc(f: ^Frame, s: Sky_Settings, level: Quality_Level, ambient
 			blend = min(1, f32(n.blend_frames + 1) / f32(c.mips))
 		}
 		n.blend_frames += 1
-		cf.current = import_texture(g, current, .Storage)
-		cf.previous = import_texture(g, previous, .Storage)
+		cf.current = import_texture(g, current, .Sampled)
+		cf.previous = import_texture(g, previous, .Sampled)
 		cf.reads = {gpu.read_index(current), gpu.read_index(previous), blend, f32(c.mips)}
 	}
 	if !pipeline_ready(r.platform, &c.prefilter) {
@@ -360,8 +360,8 @@ begin_extra_sky_cube :: proc(f: ^Frame) {
 		previous = c.cubes[(ring.current + 2) % 3].texture
 		blend = min(1, f32(ring.blend_frames) / f32(c.mips))
 	}
-	cf.current = import_texture(g, current, .Storage)
-	cf.previous = import_texture(g, previous, .Storage)
+	cf.current = import_texture(g, current, .Sampled)
+	cf.previous = import_texture(g, previous, .Sampled)
 	cf.reads = {gpu.read_index(current), gpu.read_index(previous), blend, f32(c.mips)}
 }
 
@@ -445,7 +445,9 @@ add_sky_cube_passes :: proc(f: ^Frame) {
 	g := f.graph
 	c := &f.renderer.sky.cube
 	cf.source_cube = import_texture(g, c.source.texture, .Storage)
-	cf.target_cube = import_texture(g, c.cubes[cf.target].texture, .Storage)
+	// The ring's cubes rest in the sampled layout, which the readers on either queue need with no barrier. A capture
+	// starts a cube, whose mips the prefilter writes before it is read, so it discards the cube, which may be new.
+	cf.target_cube = import_texture(g, c.cubes[cf.target].texture, .Sampled, discard = cf.capture)
 	if cf.capture {
 		p := add_compute_pass(g, "sky cube capture", run_sky_cube_capture, f)
 		if cf.source == .Atmosphere {
