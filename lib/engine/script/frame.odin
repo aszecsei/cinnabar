@@ -76,6 +76,8 @@ set_input :: proc(r: ^Runtime, input: core.Input) {
 	luau.rawsetfield(L, -2, "mouse_position")
 	push_vector(L, {input.mouse_delta.x, input.mouse_delta.y, 0})
 	luau.rawsetfield(L, -2, "mouse_delta")
+	luau.pushboolean(L, b32(input.mouse_locked))
+	luau.rawsetfield(L, -2, "mouse_locked")
 	set_number(L, "scroll", f64(input.scroll))
 	luau.pushodinstring(L, core.input_text_string(&r.input.text))
 	luau.rawsetfield(L, -2, "text")
@@ -229,6 +231,15 @@ register_frame :: proc(r: ^Runtime) {
 		platform := runtime_of(L).platform
 		if platform.gamepad_rumble != nil {
 			platform.gamepad_rumble(slot, f32(low), f32(high), seconds)
+		}
+		return 0
+	})
+	define(r, "Input.set_mouse_locked", proc(L: ^luau.State) -> c.int {
+		luau.L_checktype(L, 1, .BOOLEAN)
+		locked := bool(luau.toboolean(L, 1))
+		platform := runtime_of(L).platform
+		if platform.set_mouse_locked != nil {
+			platform.set_mouse_locked(locked)
 		}
 		return 0
 	})

@@ -20,6 +20,14 @@ static class GameInput
     public static InputEvent Scroll(double notches) => Event(InputEventKind.Scroll, scroll: (float)notches);
     public static InputEvent ReleaseAll() => Event(InputEventKind.ReleaseAll);
 
+    /// <summary>The mouse's raw motion while the Game view holds it for the game, in the mouse's own counts, as the game's window reads it (see docs/core/input.md#mouse-lock).</summary>
+    public static InputEvent MouseDelta(int dx, int dy) => Event(InputEventKind.MouseDelta, position: [dx, dy]);
+
+    /// <summary>The Game view holds the mouse for the game, or stopped.</summary>
+    public static InputEvent MouseLocked() => Event(InputEventKind.MouseLocked);
+
+    public static InputEvent MouseUnlocked() => Event(InputEventKind.MouseUnlocked);
+
     /// <summary>What a slot's pad reports now, or that it has none.</summary>
     public static InputEvent Pad(int slot, GamepadReading? reading) => reading is { } r
         ? Event(InputEventKind.Gamepad, pad: slot, connected: true, buttons: r.Buttons, axes: [r.LeftX, r.LeftY, r.RightX, r.RightY, r.LeftTrigger, r.RightTrigger])

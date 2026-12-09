@@ -156,6 +156,8 @@ public sealed partial class EditorShell : IDisposable, IMeshHost
             }
         };
         Host.GameMessage += OnGameMessage;
+        // The lock's news goes to the game in any mode: an unlock on Pause or Stop comes after the mode changed.
+        MouseLock = new GameMouseLock(() => GameHasKeys, events => Host.Send(new Link.Protocol.EditorInput(events)));
         // The game draws the shown world, which these change (see SendWorldView).
         SceneChanged += SendWorldView;
         ModeChanged += SendWorldView;
@@ -274,6 +276,8 @@ public sealed partial class EditorShell : IDisposable, IMeshHost
         }
         if (!Host.Linked)
         {
+            // A lost link does not change the mode, but no game reads the mouse.
+            MouseLock.Release();
             CloseViewportsInGame();
             _previewSlots.DisconnectAll();
             // The game ends the overrides of an editor that goes, so a token that wrote nothing would only seem live.

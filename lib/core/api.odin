@@ -72,6 +72,12 @@ Platform_API :: struct {
 	// MAX_RUMBLE_SECONDS. A new call replaces the slot's rumble, and a call of 0 seconds ends it. The host owns the
 	// motors and stops them when the window loses the focus, when the pad goes, at a soft restart and at shutdown.
 	gamepad_rumble:                  proc(slot: int, low, high: f32, seconds: f64),
+	// set_mouse_locked asks the host to hold the mouse for the game, or to stop: the cursor hides and stays, and
+	// Input.mouse_delta is the mouse's raw motion (see docs/core/input.md#mouse-lock). It takes effect from a later
+	// frame, when Input.mouse_locked says so. The host owns the lock and ends it when the window loses the focus, and in
+	// the editor's Game view on Esc, Pause and Stop too; the game asks again, as on a click. A request while the window
+	// is in the background does nothing.
+	set_mouse_locked:                proc(locked: bool),
 	// File I/O for the asset runtime. The game's own files are at content_dir and project_path, which are absolute; a
 	// relative path is relative to the working directory. file_read reads a whole file into
 	// memory from allocator, at the given alignment. file_modified is the file's modification time in nanoseconds,

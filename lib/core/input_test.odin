@@ -63,6 +63,28 @@ input_events_from_elsewhere_act_as_the_window_does :: proc(t: ^testing.T) {
 }
 
 @(test)
+the_editors_mouse_lock_moves_the_delta_and_stays_until_it_ends :: proc(t: ^testing.T) {
+	input: Input
+	input_apply(&input, {kind = .Mouse_Move, position = {40, 30}})
+	input_begin_frame(&input)
+	input_apply(&input, {kind = .Mouse_Locked})
+	input_apply(&input, {kind = .Mouse_Delta, position = {5, -2}})
+	input_apply(&input, {kind = .Mouse_Delta, position = {1, 1}})
+	testing.expect(t, input.mouse_locked)
+	testing.expect_value(t, input.mouse_delta, [2]f32{6, -1})
+	testing.expect_value(t, input.mouse_position, [2]f32{40, 30})
+
+	// The lock is a state, not an edge: a new frame and released keys leave it.
+	input_begin_frame(&input)
+	input_apply(&input, {kind = .Release_All})
+	testing.expect(t, input.mouse_locked)
+	testing.expect_value(t, input.mouse_delta, [2]f32{})
+
+	input_apply(&input, {kind = .Mouse_Unlocked})
+	testing.expect(t, !input.mouse_locked)
+}
+
+@(test)
 gamepad_edges_come_from_the_readings :: proc(t: ^testing.T) {
 	input: Input
 	input_gamepad_set(&input, 1, {connected = true, buttons = {.A, .Start}})

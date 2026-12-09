@@ -73,6 +73,8 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
     long _lastTurn;
     readonly GamepadPoller _gamepads = new(GamepadPoller.ReadXInput);
     bool _pollingGamepads;
+    // The Game view's hold on the mouse for the game, while the view is in a window.
+    Win32MouseCapture? _mouseCapture;
     readonly GameInput.Characters _characters = new();
     // Above the overlay of the camera's speed.
     const double CompositionBottom = 44;
@@ -124,6 +126,11 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
         Focusable = true;
         ClipToBounds = true;
         FocusFollower.Scope(this, shell.Commands, this);
+        if (viewport.IsGame)
+        {
+            // The game's mouse lock ends when the keyboard leaves the Game view, its window goes to the back, or it closes.
+            FocusFollower.Follow(this, () => { }, () => shell.MouseLock.Release());
+        }
         ScopeShortcuts.Attach(this, Commands.ShortcutScopes.Viewport, shell, KeysFree);
         _control = new ViewportControl { Session = _session };
         Children.Add(_control);
@@ -260,6 +267,8 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
             _timer.Start();
             if (_viewport.IsGame)
             {
+                _mouseCapture = new Win32MouseCapture(this);
+                _shell.MouseLock.Attach(_mouseCapture);
                 _gamepadTimer.Start();
                 _shell.WorldCameraChanged += ShowCamera;
                 _viewport.FocusRequested += TakeFocus;
@@ -296,6 +305,12 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
             _session.ViewChanged -= _guides.InvalidateVisual;
             if (_viewport.IsGame)
             {
+                if (_mouseCapture != null)
+                {
+                    _shell.MouseLock.Detach(_mouseCapture);
+                    _mouseCapture.Dispose();
+                    _mouseCapture = null;
+                }
                 _shell.WorldCameraChanged -= ShowCamera;
                 _viewport.FocusRequested -= TakeFocus;
                 _shell.CutscenePreview.Changed -= ShowCounter;
@@ -623,7 +638,12 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
         var point = e.GetCurrentPoint(this);
         if (InputGoesToGame)
         {
-            ForwardMove(point.Position);
+            // A click lets the game lock the mouse. While it is locked, its cursor stays at the view's centre and moves nothing.
+            _shell.MouseLock.Arm();
+            if (!_shell.MouseLock.IsHeld)
+            {
+                ForwardMove(point.Position);
+            }
             if (GameInput.Button(point.Properties.PointerUpdateKind) is { } button)
             {
                 _shell.SendInput(GameInput.Down(button));
@@ -706,7 +726,11 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
         var position = e.GetPosition(this);
         if (InputGoesToGame)
         {
-            ForwardMove(position);
+            // The clip's move to the view's centre is not the player's: the raw motion is the game's while the mouse is locked.
+            if (!_shell.MouseLock.IsHeld)
+            {
+                ForwardMove(position);
+            }
             return;
         }
         if (_viewport.IsGame)
@@ -944,6 +968,8 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
     // whichever window asks. A viewport that loses them lets go of everything, and tells the game about them again later.
     void PollGamepads()
     {
+        // A locked mouse stays at the view's centre when its window moves.
+        _shell.MouseLock.Reclip();
         if (_viewport.IsGame && _shell.GameHasKeys && TopLevel.GetTopLevel(this) is WindowBase { IsActive: true })
         {
             _pollingGamepads = true;
@@ -962,6 +988,13 @@ public sealed class ViewportView : Grid, Commands.ICommandScope
         base.OnKeyDown(e);
         if (InputGoesToGame)
         {
+            // Esc frees a locked mouse, and is the editor's then: the game does not see it (see docs/core/input.md#mouse-lock).
+            if (e.Key == Key.Escape && _shell.MouseLock.IsHeld)
+            {
+                _shell.MouseLock.Release();
+                e.Handled = true;
+                return;
+            }
             if (GameInput.Key(e.Key) is { } key)
             {
                 _shell.SendInput(GameInput.Down(key));

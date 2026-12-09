@@ -2,9 +2,31 @@
 
 How window messages and gamepads become the `core.Input` that the game and scripts read, and how the editor's input takes the same path.
 
-`core` translates the window's keyboard and mouse messages into `core.Input`: the keys and buttons that are down, the ones pressed or released since the previous frame, and the mouse position, delta and wheel. `Platform_API.input` gives the state at the start of the frame. A key that goes down and up within one frame is in both `pressed` and `released`. Losing focus releases every key and every gamepad button, and ends any IME composition. In shared mode the window is hidden, so the input is empty until the editor link sends input: `core.queue_input` takes `Input_Event`s from the host, and the next frame applies them after the window's own messages.
+`core` translates the window's keyboard and mouse messages into `core.Input`: the keys and buttons that are down, the ones pressed or released since the previous frame, and the mouse position, delta and wheel. `Platform_API.input` gives the state at the start of the frame. A key that goes down and up within one frame is in both `pressed` and `released`. Losing focus releases every key and every gamepad button, ends any IME composition, and ends the mouse lock. In shared mode the window is hidden, so the input is empty until the editor link sends input: `core.queue_input` takes `Input_Event`s from the host, and the next frame applies them after the window's own messages.
 
 `core.Key` is the one enum of keys and mouse buttons. Scripts see it as `Key` ([Scripting](../scripting/api.md#engine-libraries)), and the editor's `Editor_Input` messages carry its values ([Editor](../editor/document-and-scenes.md#modes)).
+
+## Mouse lock
+
+A first-person game turns its camera with the mouse, so the cursor must not stop at the edge of the screen. The game asks for the mouse lock with `Platform_API.set_mouse_locked(true)`, which scripts call as `Input.set_mouse_locked(true)`, and gives it up with `false`. The platform owns the lock, and the game reads it in `Input.mouse_locked`. This is the model of the browsers' Pointer Lock:
+
+- **A request is a command.** It takes effect from the next frame at the soonest, and the platform can refuse it: a window without the focus does not lock.
+- **While locked**, the cursor is hidden and kept at the window's centre, and `mouse_position` does not move. `mouse_delta` is the mouse's raw motion from Windows' raw input (`WM_INPUT`): no pointer acceleration, in the mouse's own counts. So a sensitivity is per count, and it is the same in the game's window, in a release build and in the editor. The buttons and the wheel still reach the game.
+- **The lock ends** when the window loses the focus, when the window's menu opens, when a move or a resize of the window starts, on a soft restart, and when the game gives it up. Then the game must ask again, usually on a click, so the click that brings the focus back does not lock the mouse by itself.
+- **Esc** is the game's in its own window. A game usually gives up the lock on Esc, as a pause.
+- **The UI sees no pointer** while the mouse is locked: nothing is hovered or clicked under the hidden cursor, and the wheel scrolls nothing ([UI](../ui/design.md#input-and-focus)).
+- **A device that reports where it is**, such as a remote desktop, some virtual machines and a pen tablet, gives no motion while locked.
+
+`Platform.mouse_lock_request` holds the game's last request until `begin_frame` takes it. In the game's own window, `_window_poll` applies it after the window's messages, and `window_lock` is the one writer of the window's lock and of `Input.mouse_locked`.
+
+**In the editor** the host's window is hidden, so the Game view holds the mouse for the game (`GameMouseLock`). The host takes the request with `core.take_mouse_lock_request` and sends it as `Mouse_Lock_Request`. The editor locks only in Play while the Game view has the keyboard. It tells the game with a `Mouse_Locked` event, sends the motion as `Mouse_Delta` events, and tells the end with `Mouse_Unlocked`. In shared mode these events are the one writer of `Input.mouse_locked`, so the game sees the lock two frames after it asked at the soonest. The editor ends the lock:
+
+- on Esc, which is the editor's then: the game does not get it;
+- when the Game view loses the keyboard, or the editor's window goes to the back;
+- when Play ends, by Pause or Stop;
+- when the link is lost. The host then unlocks the game's input itself.
+
+After the editor ends a lock, it refuses requests until a click in the Game view or the next Play. So a game that asks on every frame does not take the mouse back at once. The game's own `false` does not need a click.
 
 ## Gamepads
 

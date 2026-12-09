@@ -29,6 +29,14 @@ window: struct {
 	display_changed: Maybe([32]u16),
 	// Alt+Enter was pressed. _window_poll takes it after the messages, since the window procedure has no context.
 	alt_enter:       bool,
+	// The mouse lock, while the window holds it (see docs/core/input.md#mouse-lock). window_lock alone changes it.
+	lock:            Maybe(Mouse_Hold),
+}
+
+// Mouse_Hold is a held mouse lock: where the cursor was when it began, which it goes back to when it ends.
+@(private = "file")
+Mouse_Hold :: struct {
+	restore: win.POINT,
 }
 
 _window_open :: proc(title: string, width, height: i32, visible := true) -> bool {
@@ -73,6 +81,7 @@ _window_open :: proc(title: string, width, height: i32, visible := true) -> bool
 }
 
 _window_close :: proc() {
+	window_lock(false)
 	if device, changed := window.display_changed.?; changed {
 		restore_display_mode(device)
 		window.display_changed = nil
@@ -83,7 +92,8 @@ _window_close :: proc() {
 	}
 }
 
-_window_poll :: proc() -> (open: bool) {
+// _window_poll takes the frame's messages, then what the game asked of the mouse lock last frame, if anything.
+_window_poll :: proc(mouse_lock: Maybe(bool) = nil) -> (open: bool) {
 	input_begin_frame(&window.input)
 	msg: win.MSG
 	for win.PeekMessageW(&msg, nil, 0, 0, win.PM_REMOVE) {
@@ -93,6 +103,17 @@ _window_poll :: proc() -> (open: bool) {
 	if window.alt_enter {
 		window.alt_enter = false
 		_window_set_mode(window.mode == .Windowed ? .Borderless : .Windowed, window.requested)
+	}
+	if locked, asked := mouse_lock.?; asked {
+		window_lock(locked)
+	}
+	// WM_KILLFOCUS ends a lock, but the poll checks too. The clip follows the window, which a mode change moves.
+	if _, held := window.lock.?; held {
+		if _window_has_focus() {
+			clip_to_centre()
+		} else {
+			window_lock(false)
+		}
 	}
 	// XInput answers any process, so the pads belong to this window only while it is in the foreground. A hidden
 	// window never does, and in shared mode the editor's viewport sends the pads.
@@ -105,6 +126,64 @@ _window_poll :: proc() -> (open: bool) {
 // _window_has_focus is whether the window is the foreground window. A hidden window, as in shared mode, never is.
 _window_has_focus :: proc() -> bool {
 	return window.hwnd != nil && win.GetForegroundWindow() == window.hwnd
+}
+
+// _window_unlock_mouse ends the mouse lock, if the window holds it, as a soft restart does: the new game did not ask.
+_window_unlock_mouse :: proc() {
+	window_lock(false)
+}
+
+// window_lock takes the mouse for the game or gives it back (see docs/core/input.md#mouse-lock). It is the only writer
+// of window.lock and of the input's mouse_locked outside shared mode. Taken, the cursor is hidden and held at the
+// client area's centre, WM_MOUSEMOVE no longer moves the position, and WM_INPUT's raw motion is the delta. It does not
+// take the mouse for a window in the background. Given back, the cursor returns to where it was and shows again.
+@(private = "file")
+window_lock :: proc "contextless" (held: bool) {
+	hold, holding := window.lock.?
+	if held == holding {
+		return
+	}
+	device := win.RAWINPUTDEVICE {
+		usUsagePage = win.HID_USAGE_PAGE_GENERIC,
+		usUsage     = win.HID_USAGE_GENERIC_MOUSE,
+	}
+	if held {
+		if window.hwnd == nil || win.GetForegroundWindow() != window.hwnd {
+			return
+		}
+		win.GetCursorPos(&hold.restore)
+		device.hwndTarget = window.hwnd
+		if !win.RegisterRawInputDevices(&device, 1, size_of(device)) {
+			return
+		}
+		window.lock = hold
+		win.SetCursor(nil)
+		clip_to_centre()
+		window.input.mouse_locked = true
+		return
+	}
+	// Removing a registration takes no window.
+	device.dwFlags = win.RIDEV_REMOVE
+	win.RegisterRawInputDevices(&device, 1, size_of(device))
+	win.ClipCursor(nil)
+	win.SetCursorPos(hold.restore.x, hold.restore.y)
+	win.SetCursor(win.LoadCursorW(nil, transmute(win.LPCWSTR)win.IDC_ARROW))
+	window.lock = nil
+	// The move back to where the cursor was is not motion.
+	window.mouse_known = false
+	window.input.mouse_locked = false
+}
+
+// clip_to_centre keeps the cursor on the pixel at the client area's centre, so a click while the mouse is locked lands
+// in the window and on nothing at its edges.
+@(private = "file")
+clip_to_centre :: proc "contextless" () {
+	rect: win.RECT
+	win.GetClientRect(window.hwnd, &rect)
+	centre := win.POINT{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2}
+	win.ClientToScreen(window.hwnd, &centre)
+	clip := win.RECT{centre.x, centre.y, centre.x + 1, centre.y + 1}
+	win.ClipCursor(&clip)
 }
 
 // _window_apply_input applies input from elsewhere after the window's messages of the frame.
@@ -338,6 +417,34 @@ window_proc :: proc "system" (
 		input_set_composition(input, {}, 0)
 	case win.WM_KILLFOCUS:
 		input_release_all(input)
+		window_lock(false)
+	case win.WM_ENTERMENULOOP, win.WM_ENTERSIZEMOVE:
+		// The system menu and a drag of the frame need the cursor.
+		window_lock(false)
+	case win.WM_SETCURSOR:
+		if _, held := window.lock.?; held && win.LOWORD(lparam) == win.HTCLIENT {
+			win.SetCursor(nil)
+			return 1
+		}
+	case win.WM_INPUT:
+		// Only the mouse is registered, and only while the lock is held. A device that reports where it is rather than how
+		// far it moved, such as a remote desktop's, moves nothing (see docs/core/input.md#mouse-lock).
+		if _, held := window.lock.?; held {
+			raw: win.RAWINPUT
+			size := win.UINT(size_of(raw))
+			read := win.GetRawInputData(
+				win.HRAWINPUT(lparam),
+				win.RID_INPUT,
+				&raw,
+				&size,
+				size_of(win.RAWINPUTHEADER),
+			)
+			if read != ~win.UINT(0) &&
+			   raw.header.dwType == win.RIM_TYPEMOUSE &&
+			   raw.data.mouse.usFlags & win.MOUSE_MOVE_ABSOLUTE == 0 {
+				input.mouse_delta += {f32(raw.data.mouse.lLastX), f32(raw.data.mouse.lLastY)}
+			}
+		}
 	case win.WM_LBUTTONDOWN, win.WM_RBUTTONDOWN, win.WM_MBUTTONDOWN, win.WM_XBUTTONDOWN:
 		input_key_down(input, button_of(msg, wparam))
 		// Keep receiving mouse messages while a button is held outside the window.
@@ -348,6 +455,10 @@ window_proc :: proc "system" (
 			win.ReleaseCapture()
 		}
 	case win.WM_MOUSEMOVE:
+		// While the lock is held, the position stays and WM_INPUT gives the motion.
+		if _, held := window.lock.?; held {
+			break
+		}
 		position := [2]f32{f32(win.GET_X_LPARAM(lparam)), f32(win.GET_Y_LPARAM(lparam))}
 		if window.mouse_known {
 			input.mouse_delta += position - input.mouse_position

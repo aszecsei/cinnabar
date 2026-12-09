@@ -868,6 +868,9 @@ public sealed partial class EditorShell
             case Link.Protocol.SkySun sun:
                 OnSkySun(sun);
                 return;
+            case Link.Protocol.MouseLockRequest request:
+                MouseLock.Request(request.Locked);
+                return;
             case Link.Protocol.GameStats stats:
                 Stats.Apply(stats);
                 return;
