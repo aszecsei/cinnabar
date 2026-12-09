@@ -786,6 +786,26 @@ box_corners :: proc() -> (corners: [8][3]f32) {
 @(private)
 CHARACTER :: physics.Body{2, 1}
 
+// character_result gives a character's state from the last step's results.
+@(private)
+character_result :: proc(
+	api: ^physics.Physics_API,
+	w: physics.World,
+	body: physics.Body,
+) -> (
+	out: physics.Character_State,
+	found: bool,
+) {
+	results: physics.Step_Results
+	api.results(w, &results)
+	for c in results.characters[:results.character_count] {
+		if c.body == body {
+			return c, true
+		}
+	}
+	return
+}
+
 // step_character steps the world, checks that each step's characters are in handle order, and gives the character's
 // state from the last step's results, with each step's contacts added to events.
 @(private)
@@ -981,7 +1001,8 @@ character_walks_into_wall :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	)
 }
 
-// character_climbs_step: a character walks up a 0.3 m step, which is under its step_height, and not up a 0.6 m one.
+// character_climbs_step: a character walks up a 0.3 m step, which is under its step_height, and stands on it, and does
+// not walk up a 0.6 m one.
 character_climbs_step :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	w := world(t, api)
 	defer api.world_destroy(w)
@@ -992,22 +1013,28 @@ character_climbs_step :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	// Each from x = 1.5 to 5.5.
 	physics.cmd_create_shape(&list, LOW_SHAPE, .Box, {2, 0.15, 2})
 	physics.cmd_create_shape(&list, HIGH_SHAPE, .Box, {2, 0.3, 2})
-	physics.cmd_create_body(&list, physics.body_desc({4, 1}, LOW_SHAPE, .Static, {3.5, 0.15, 0}))
+	LOW :: physics.Body{4, 1}
+	physics.cmd_create_body(&list, physics.body_desc(LOW, LOW_SHAPE, .Static, {3.5, 0.15, 0}))
 	physics.cmd_create_body(&list, physics.body_desc({5, 1}, HIGH_SHAPE, .Static, {3.5, 0.3, 10}))
 	physics.cmd_create_character(&list, physics.character_desc(CHARACTER, {0, 0.1, 0}))
 	physics.cmd_create_character(&list, physics.character_desc(OTHER, {0, 0.1, 10}))
 	physics.cmd_set_character_velocity(&list, CHARACTER, {2, 0, 0}, {.Gravity})
 	physics.cmd_set_character_velocity(&list, OTHER, {2, 0, 0}, {.Gravity})
 	testing.expect(t, physics.submit(api, w, list))
-	for _ in 0 ..< 90 {
-		api.step(w, STEP, 1)
-	}
-	low, high := state(api, w, CHARACTER), state(api, w, OTHER)
+	low, _ := step_character(t, api, w, CHARACTER, 90)
+	high := state(api, w, OTHER)
 	testing.expectf(
 		t,
 		low.position.x > 2.5 && low.position.y > 0.2,
 		"it climbs the low step: %v",
 		low.position,
+	)
+	testing.expectf(
+		t,
+		low.ground == .Ground && low.ground_body == LOW,
+		"and stands on it: %v on %v",
+		low.ground,
+		low.ground_body,
 	)
 	testing.expectf(
 		t,
@@ -1037,8 +1064,8 @@ ramp :: proc(
 	physics.cmd_create_body(list, desc)
 }
 
-// character_steep_slope: a character with a max_slope of 45 degrees walks up a 20 degree ramp and not a 60 degree one,
-// and one put on the steep ramp stands on steep ground and slides down it.
+// character_steep_slope: a character with a max_slope of 45 degrees walks up a 20 degree ramp, on the ground, and not
+// up a 60 degree one, and one put on the steep ramp stands on steep ground and slides down it.
 character_steep_slope :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	w := world(t, api)
 	defer api.world_destroy(w)
@@ -1048,7 +1075,8 @@ character_steep_slope :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	SLIDER :: physics.Body{4, 1}
 	list := physics.command_list(context.temp_allocator)
 	ramp(&list, {5, 1}, {2, 1}, STEEP, 0)
-	ramp(&list, {6, 1}, {3, 1}, GENTLE, 10)
+	GENTLE_RAMP :: physics.Body{6, 1}
+	ramp(&list, GENTLE_RAMP, {3, 1}, GENTLE, 10)
 	physics.cmd_create_character(&list, physics.character_desc(CHARACTER, {0, 0.1, -1}))
 	physics.cmd_create_character(&list, physics.character_desc(CLIMBER, {0, 0.1, 10}))
 	// Above the steep ramp's top at its middle, its lower sphere clear of it along the normal.
@@ -1082,8 +1110,15 @@ character_steep_slope :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 		"it does not climb the steep ramp: %v",
 		walker.position,
 	)
-	climber := state(api, w, CLIMBER)
+	climber, _ := character_result(api, w, CLIMBER)
 	testing.expectf(t, climber.position.y > 0.5, "it climbs the gentle ramp: %v", climber.position)
+	testing.expectf(
+		t,
+		climber.ground == .Ground && climber.ground_body == GENTLE_RAMP,
+		"and walks on it: %v on %v",
+		climber.ground,
+		climber.ground_body,
+	)
 }
 
 // character_moving_platform: a character stands on a kinematic platform that moves at 1 m/s, which carries it, and
