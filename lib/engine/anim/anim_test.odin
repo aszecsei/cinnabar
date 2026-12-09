@@ -469,6 +469,8 @@ a_changed_graph_starts_again_with_the_parameters_that_it_still_has :: proc(t: ^t
 	animator := ecs.get(&f.world, e, Animator)
 	index, _, _ := parameter(&f.animation, animator, "speed")
 	set_parameter(animator, index, 0.05)
+	upper, _ := layer(&f.animation, animator, "upper")
+	set_layer_weight(animator, upper, 0.75)
 	// As if the graph's blob had changed: the next prepare starts the instance again.
 	animator.instance.key = 99
 	animator.instance.layers[0].state = 1
@@ -476,6 +478,9 @@ a_changed_graph_starts_again_with_the_parameters_that_it_still_has :: proc(t: ^t
 	testing.expect_value(t, animator.instance.key, 4)
 	testing.expect_value(t, animator.state, 0)
 	testing.expect(t, near(animator.instance.parameters[index], 0.05))
+	// A layer keeps its weight by its name, as a parameter keeps its value.
+	testing.expect(t, near(animator.instance.layers[upper].weight, 0.75))
+	testing.expect(t, near(animator.instance.layers[upper].ticked_weight, 0.75))
 }
 
 @(test)

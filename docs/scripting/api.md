@@ -275,6 +275,7 @@ The world's random numbers (`lib/engine/script/random.odin`). Use them in place 
 | `Physics.Raycast`, `SphereCast`, `OverlapSphere` | `Physics.raycast`, `Physics.sphere_cast`, `Physics.overlap_sphere` |
 | `OnCollisionEnter`, `OnCollisionExit`, `OnTriggerEnter`, `OnTriggerExit` | `on_collision_enter(other, point, normal, velocity, impulse)`, `on_collision_exit(other)`, `on_trigger_enter(other)`, `on_trigger_exit(other)`; no `stay` (see [Physics: Events](../physics/design.md#events)) |
 | `animator.SetFloat`, `SetBool`, `SetTrigger`, `ResetTrigger` | `Animation.set_float(entity, name, v)`, `set_bool`, `trigger`, `reset_trigger` (see [Animation: Scripts](../animation/design.md#scripts)) |
+| `animator.SetLayerWeight(index, weight)` | `Animation.set_layer_weight(entity, layer, weight)`, by the layer's name; the base layer has none (see [Animation: Layers](../animation/design.md#layers)) |
 | `SpriteRenderer.sprite`, `animator.Play(name)` on a 2D sprite | `Sprites.set_frame(entity, name)`, `Sprites.play(entity, name)` (see [Rendering: 2D](../rendering/2d.md#scripts)) |
 | `AnimationEvent` | `on_animation_event(name, ...)`, from markers authored in the graph |
 | `OnAnimatorMove`, `animator.deltaPosition` | `Animation.root_motion(entity)` or the `RootMotion` component, which nothing applies until gameplay does |
