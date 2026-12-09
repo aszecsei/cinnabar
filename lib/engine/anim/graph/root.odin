@@ -3,23 +3,24 @@ package anim_graph
 import "core:math"
 import "core:math/linalg"
 
-// root_motion is how far the root joint moved in the tick, over the samples that played, by their weights: along x
-// and z, in the model's space turned to the root's heading at the tick's start, and its turn about y. A frozen sample
-// and one that is gone move nothing. The graph only reports it; what moves the entity is gameplay's (see
-// docs/animation/design.md#root-motion).
+// root_motion is how far the root joint moved in the tick, over the base layer's samples that played, by their
+// weights: along x and z, in the model's space turned to the root's heading at the tick's start, and its turn about y.
+// A frozen sample, one that is gone, and the layers over the base move nothing. The graph only reports it; what moves
+// the entity is gameplay's (see docs/animation/design.md#root-motion).
 @(private)
 root_motion :: proc(g: ^Graph, inst: ^Instance, out: ^Tick_Output) {
 	if g.root < 0 {
 		return
 	}
+	samples := layer_samples(inst, 0)
 	total: f32
-	for s in inst.samples[:inst.sample_count] {
+	for s in samples {
 		total += s.weight
 	}
 	if total <= 0 {
 		return
 	}
-	for s in inst.samples[:inst.sample_count] {
+	for s in samples {
 		if s.weight <= 0 ||
 		   s.step <= 0 ||
 		   .Frozen in s.flags ||

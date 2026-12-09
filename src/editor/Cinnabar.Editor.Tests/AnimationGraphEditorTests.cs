@@ -368,6 +368,34 @@ public sealed class AnimationGraphEditorTests : IDisposable
     }
 
     [Fact]
+    public void TheEntryAndATransitionsEndsOfferTheStatesOfTheirLayer()
+    {
+        var (shell, editor) = Open(Graph + """
+
+            node 30 state
+            	name = gaze
+            	layer = head
+            	motion = walk
+            node 31 state
+            	name = glance
+            	layer = head
+            	motion = walk
+            layer head
+            	entry = gaze
+
+            """.ReplaceLineEndings("\n"));
+        using var _ = shell;
+
+        Assert.DoesNotContain("gaze", editor.BaseStateNames);
+        Assert.Contains("idle", editor.BaseStateNames);
+        Assert.Equal(["gaze", "glance"], editor.StatesBeside("glance"));
+        Assert.Equal(editor.BaseStateNames, editor.StatesBeside("idle"));
+        // From any state, or from one that is no state's, every state is offered.
+        Assert.Equal(editor.StateNames, editor.StatesBeside("any"));
+        Assert.Equal(editor.StateNames, editor.StatesBeside(null));
+    }
+
+    [Fact]
     public void RenamesReachWhatReadsTheName()
     {
         var (shell, editor) = Open();

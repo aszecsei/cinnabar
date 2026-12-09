@@ -179,19 +179,19 @@ preview_pose_plays_a_graph_apart_from_any_entity :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, len(palette), 1)
 	testing.expect_value(t, inst.key, 4)
-	testing.expect_value(t, inst.state, 0)
+	testing.expect_value(t, inst.layers[0].state, 0)
 
 	// It moves by what it is given, without a world.
 	inst.parameters[0] = 1
 	palette, _, ok = preview_pose(&assets, data, &inst, 0.25, context.temp_allocator)
 	testing.expect(t, ok)
-	testing.expect_value(t, inst.state, 1)
-	testing.expect_value(t, inst.transition, 20)
+	testing.expect_value(t, inst.layers[0].state, 1)
+	testing.expect_value(t, inst.layers[0].transition, 20)
 	// The walk has moved its joint along x, a quarter of the way through.
 	testing.expect(t, palette[0][0][3] > 0.1, "the pose moves with the clip")
-	before := inst.progress
+	before := inst.layers[0].progress
 	preview_pose(&assets, data, &inst, 0.25, context.temp_allocator)
-	testing.expect(t, inst.progress > before, "the state plays on")
+	testing.expect(t, inst.layers[0].progress > before, "the state plays on")
 
 	// A new blob starts it again, keeping the parameters that the graph still has.
 	data = graph_blob(5, "speed")

@@ -4,11 +4,20 @@ import "core:math"
 
 import format "cinnabar:engine/asset/format"
 
-// An instance keeps at most this many weighted samples of clips: the current state's, a state that it fades from,
-// and those that an interrupted fade froze. Past it, the lightest are dropped.
-MAX_SAMPLES :: 8
-// A tick raises at most this many events; past it, Tick_Output counts the rest as dropped.
-MAX_TICK_EVENTS :: 16
+// A graph has at most this many layers, the base among them.
+MAX_LAYERS :: format.MAX_ANIMATION_GRAPH_LAYERS
+// An instance keeps at most this many weighted samples of clips, over all its layers.
+MAX_SAMPLES :: 16
+// A layer keeps at most this many samples: the current state's, a state that it fades from, and those that an
+// interrupted fade froze. Past it, the lightest are dropped.
+MAX_LAYER_SAMPLES :: 8
+// A layer leaves at least this many of the instance's samples for each layer above it.
+LAYER_RESERVE :: 2
+// present's scratch holds this many poses: a clip's, a layer's and its reference's.
+PRESENT_SCRATCH :: 3
+// A tick raises at most this many events; past it, Tick_Output counts the rest as dropped. Each layer can raise an
+// exit, an enter and markers in one tick.
+MAX_TICK_EVENTS :: 32
 // A state or a clip that is not there.
 NONE :: max(u16)
 
@@ -38,21 +47,14 @@ Sample :: struct {
 	base:            f32,
 }
 
-// Instance is what one entity's graph keeps from tick to tick: its parameters, its state, the fade between states,
-// and its samples. It is plain data, so it lives in a component.
-Instance :: struct {
-	// The graph blob's key that the instance was made for, so a new blob makes it again.
-	key:             u64,
-	parameters:      [format.MAX_ANIMATION_GRAPH_PARAMETERS]f32,
-	// Each parameter's name's hash, so a new graph finds the values of the ones that it still has.
-	hashes:          [format.MAX_ANIMATION_GRAPH_PARAMETERS]u32,
-	// A bit for each trigger parameter that is set, which the next tick sees and then clears.
-	triggers:        u32,
+// Layer is what an instance keeps of one of its graph's layers: its state, the fade between states, its samples among
+// the instance's, and its weight (see docs/animation/design.md#layers).
+Layer :: struct {
 	state:           u16,
 	// The state that the current one fades from, or NONE.
 	source:          u16,
-	// Whether the graph has ticked since it started in its entry state, whose entry the first tick raises.
-	started:         bool,
+	// The layer's samples: a run of the instance's.
+	first_sample:    u8,
 	sample_count:    u8,
 	// Plays of the current state's motion, and of the source's, from their entry: the integer part counts loops.
 	progress:        f32,
@@ -62,9 +64,34 @@ Instance :: struct {
 	fade_duration:   f32,
 	// The node ID of the last transition that it took, or 0, which an editor shows it by.
 	transition:      u32,
-	samples:         [MAX_SAMPLES]Sample,
+	// The layer's name's hash, so a new graph keeps the weight of a layer that it still has.
+	hash:            u32,
+	// The weight that gameplay set, from 0 to 1, which the next tick takes; and the weights after the last tick and the
+	// one before, which presentation interpolates between. The base layer always weighs 1.
+	weight:          f32,
+	ticked_weight:   f32,
+	previous_weight: f32,
 }
-#assert(size_of(Instance) <= 512)
+
+// Instance is what one entity's graph keeps from tick to tick: its parameters, and each layer's state, fade and
+// samples. It is plain data, so it lives in a component.
+Instance :: struct {
+	// The graph blob's key that the instance was made for, so a new blob makes it again.
+	key:         u64,
+	parameters:  [format.MAX_ANIMATION_GRAPH_PARAMETERS]f32,
+	// Each parameter's name's hash, so a new graph finds the values of the ones that it still has.
+	hashes:      [format.MAX_ANIMATION_GRAPH_PARAMETERS]u32,
+	// A bit for each trigger parameter that is set, which the next tick sees and then clears.
+	triggers:    u32,
+	// Whether the graph has ticked since it started in its entry states, whose entries the first tick raises.
+	started:     bool,
+	layer_count: u8,
+	// The base layer first, then each that blends over the ones before it.
+	layers:      [MAX_LAYERS]Layer,
+	// Each layer's samples, in the layers' order.
+	samples:     [MAX_SAMPLES]Sample,
+}
+#assert(size_of(Instance) <= 768)
 
 // Fired_Kind is why the graph raised an event: it left a state, entered one, or passed a clip's marker.
 Fired_Kind :: enum u8 {
@@ -104,6 +131,9 @@ Graph :: struct {
 	data:                 []byte,
 	blob:                 ^format.Animation_Graph_Blob,
 	clips:                []Clip,
+	// Each of the blob's masks' weights, one for each joint of the skin, which the caller makes with mask_weights. A
+	// layer whose mask is not here poses nothing.
+	masks:                [][]f32,
 	// Without a blob: whether the clip loops.
 	loop:                 bool,
 	// The root motion joint, or -1; its parent's rest matrix in the model's space, and the matrix's rotation; and
@@ -142,6 +172,25 @@ motion_of :: proc(g: ^Graph, state: u16) -> (m: Motion) {
 	m.kind, m.parameter, m.speed, m.loop = s.motion, s.parameter, s.speed, bool(s.loop)
 	m.enter_event, m.exit_event = s.enter_event, s.exit_event
 	return
+}
+
+// layer_count is how many layers a graph has: its blob's, or without one, the base alone.
+layer_count :: proc(g: ^Graph) -> int {
+	return 1 if g.blob == nil else len(format.animation_graph_layers(g.data, g.blob))
+}
+
+// layer_of is a graph's layer, or without a blob, the base, of its one state.
+layer_of :: proc(g: ^Graph, layer: int) -> format.Animation_Graph_Layer {
+	if g.blob == nil {
+		return {blend = .Override, mask = format.ANIMATION_GRAPH_NONE, weight = 1, state_count = 1}
+	}
+	return format.animation_graph_layers(g.data, g.blob)[layer]
+}
+
+// layer_samples is a layer's run of its instance's samples.
+layer_samples :: proc(inst: ^Instance, layer: int) -> []Sample {
+	l := &inst.layers[layer]
+	return inst.samples[l.first_sample:][:l.sample_count]
 }
 
 @(private)
@@ -216,31 +265,64 @@ wrap_time :: proc "contextless" (t, duration: f32, loop: bool) -> f32 {
 	return wrapped + duration if wrapped < 0 else wrapped
 }
 
-// init starts an instance in the graph's entry state, with the parameters at their defaults and no trigger set, and
-// its samples posed there, so it presents before its first tick.
+// init starts each layer of an instance in its entry state, at its weight, with the parameters at their defaults and no
+// trigger set, and its samples posed there, so it presents before its first tick.
 init :: proc(g: ^Graph, inst: ^Instance, key: u64) {
 	inst^ = {
-		key    = key,
-		source = NONE,
+		key         = key,
+		layer_count = u8(layer_count(g)),
+	}
+	for i in 0 ..< int(inst.layer_count) {
+		r := layer_of(g, i)
+		inst.layers[i] = {
+			state           = u16(r.entry),
+			source          = NONE,
+			hash            = r.hash,
+			weight          = r.weight,
+			ticked_weight   = r.weight,
+			previous_weight = r.weight,
+		}
 	}
 	if g.blob != nil {
-		inst.state = u16(g.blob.entry)
 		for p, i in format.animation_graph_parameters(g.data, g.blob) {
 			inst.parameters[i] = p.default if p.kind != .Trigger else 0
 			inst.hashes[i] = p.hash
 		}
 	}
-	build_samples(g, inst, 0, 0)
-	for &s in inst.samples[:inst.sample_count] {
+	pool: [MAX_SAMPLES]Sample
+	runs: [MAX_LAYERS]Sample_Run
+	count := 0
+	for i in 0 ..< int(inst.layer_count) {
+		runs[i] = build_samples(g, inst, i, 0, 0, pool[:], &count)
+	}
+	for &s in pool[:count] {
 		s.previous_weight = s.weight
 	}
+	commit_samples(inst, &pool, runs)
+}
+
+// fits reports whether init made an instance for a graph's key. A zero instance fits none, whatever the key.
+fits :: proc "contextless" (inst: ^Instance, key: u64) -> bool {
+	return inst.layer_count > 0 && inst.key == key
 }
 
 // keep_parameters gives a new instance the values of an old one's parameters whose names its graph still has, and
-// their triggers, so a graph that changes while the game runs keeps what gameplay set.
+// their triggers, and the weights of the layers whose names it still has, so a graph that changes while the game runs
+// keeps what gameplay set.
 keep_parameters :: proc(g: ^Graph, inst: ^Instance, old: ^Instance) {
 	if g.blob == nil {
 		return
+	}
+	for i in 1 ..< int(inst.layer_count) {
+		l := &inst.layers[i]
+		for j in 1 ..< int(old.layer_count) {
+			o := old.layers[j]
+			if o.hash == l.hash {
+				l.weight, l.ticked_weight, l.previous_weight =
+					o.weight, o.ticked_weight, o.previous_weight
+				break
+			}
+		}
 	}
 	for p, i in format.animation_graph_parameters(g.data, g.blob) {
 		for h, j in old.hashes {
@@ -255,40 +337,52 @@ keep_parameters :: proc(g: ^Graph, inst: ^Instance, old: ^Instance) {
 	}
 }
 
-// advance moves an instance by a tick of dt seconds, already scaled by the Animator's speed. It takes at most one
-// transition, from the parameters and triggers that gameplay set and the progress after the last tick, and clears the
-// triggers. It then moves the states and the fade, makes the samples, and gives the tick's events and root motion.
+// advance moves an instance by a tick of dt seconds, already scaled by the Animator's speed. Each layer in turn takes
+// at most one transition, from the parameters and triggers that gameplay set and its progress after the last tick, then
+// moves its states and its fade, takes the weight that gameplay set, makes its samples and raises its events. The tick
+// then clears the triggers, which every layer saw, and gives its root motion, the base layer's.
 advance :: proc(g: ^Graph, inst: ^Instance, dt: f32, out: ^Tick_Output) {
 	out^ = {}
-	entered := !inst.started
-	if entered {
-		inst.started = true
-		m := motion_of(g, inst.state)
-		raise(out, .Enter, inst.state, m.enter_event)
-	}
-	if g.blob != nil {
-		if t, ok := pick_transition(g, inst); ok {
-			take_transition(g, inst, t, out)
-			entered = true
+	first := !inst.started
+	inst.started = true
+	pool: [MAX_SAMPLES]Sample
+	runs: [MAX_LAYERS]Sample_Run
+	count := 0
+	for i in 0 ..< int(inst.layer_count) {
+		l := &inst.layers[i]
+		entered := first
+		if first {
+			m := motion_of(g, l.state)
+			raise(out, .Enter, l.state, m.enter_event)
 		}
+		if g.blob != nil {
+			if t, ok := pick_transition(g, inst, i); ok {
+				take_transition(g, inst, i, t, out)
+				entered = true
+			}
+		}
+
+		current := motion_of(g, l.state)
+		weights := blend_weights(&current, inst)
+		previous_progress, source_previous := l.progress, l.source_progress
+		l.progress += dt * current.speed / motion_duration(g, &current, weights)
+		if l.source != NONE {
+			source := motion_of(g, l.source)
+			l.source_progress +=
+				dt * source.speed / motion_duration(g, &source, blend_weights(&source, inst))
+		}
+		l.fade += dt
+		if l.fade >= l.fade_duration {
+			l.source = NONE
+		}
+		if i > 0 {
+			l.previous_weight, l.ticked_weight = l.ticked_weight, l.weight
+		}
+		runs[i] = build_samples(g, inst, i, previous_progress, source_previous, pool[:], &count)
+		markers(g, l, &current, weights, previous_progress, entered, out)
 	}
 	inst.triggers = 0
-
-	current := motion_of(g, inst.state)
-	weights := blend_weights(&current, inst)
-	previous_progress, source_previous := inst.progress, inst.source_progress
-	inst.progress += dt * current.speed / motion_duration(g, &current, weights)
-	if inst.source != NONE {
-		source := motion_of(g, inst.source)
-		inst.source_progress +=
-			dt * source.speed / motion_duration(g, &source, blend_weights(&source, inst))
-	}
-	inst.fade += dt
-	if inst.fade >= inst.fade_duration {
-		inst.source = NONE
-	}
-	build_samples(g, inst, previous_progress, source_previous)
-	markers(g, inst, &current, weights, previous_progress, entered, out)
+	commit_samples(inst, &pool, runs)
 	root_motion(g, inst, out)
 }
 
@@ -305,22 +399,31 @@ raise :: proc(out: ^Tick_Output, kind: Fired_Kind, state: u16, event: u32) {
 	out.event_count += 1
 }
 
-// pick_transition is the first transition whose conditions hold: the current state's own, in their order, then those
-// from any state that go elsewhere.
+// pick_transition is the first of a layer's transitions whose conditions hold: its current state's own, in their
+// order, then those from any of its states that go elsewhere.
 @(private)
-pick_transition :: proc(g: ^Graph, inst: ^Instance) -> (format.Animation_Graph_Transition, bool) {
+pick_transition :: proc(
+	g: ^Graph,
+	inst: ^Instance,
+	layer: int,
+) -> (
+	format.Animation_Graph_Transition,
+	bool,
+) {
+	l := &inst.layers[layer]
+	r := layer_of(g, layer)
 	states := format.animation_graph_states(g.data, g.blob)
 	transitions := format.animation_graph_transitions(g.data, g.blob)
 	conditions := format.animation_graph_conditions(g.data, g.blob)
-	s := states[inst.state]
+	s := states[l.state]
 	own := transitions[s.first_transition:][:s.transition_count]
-	from_any := transitions[g.blob.first_any:]
+	from_any := transitions[r.first_any:][:r.any_count]
 	for group in ([2][]format.Animation_Graph_Transition{own, from_any}) {
 		for t in group {
-			if t.to == u32(inst.state) {
+			if t.to == u32(l.state) {
 				continue
 			}
-			if t.exit_time >= 0 && inst.progress < t.exit_time {
+			if t.exit_time >= 0 && l.progress < t.exit_time {
 				continue
 			}
 			holds := true
@@ -360,107 +463,120 @@ condition_holds :: proc(c: format.Animation_Graph_Condition, inst: ^Instance) ->
 	return false
 }
 
-// take_transition leaves the current state for the transition's. Without a fade, the old state stops. Otherwise, it
-// fades out as the new one fades in; and if a fade was already under way, everything that played freezes where it is
-// and fades out instead.
+// take_transition leaves a layer's current state for the transition's. Without a fade, the old state stops.
+// Otherwise, it fades out as the new one fades in; and if a fade was already under way, everything that played in the
+// layer freezes where it is and fades out instead.
 @(private)
 take_transition :: proc(
 	g: ^Graph,
 	inst: ^Instance,
+	layer: int,
 	t: format.Animation_Graph_Transition,
 	out: ^Tick_Output,
 ) {
-	old := motion_of(g, inst.state)
-	raise(out, .Exit, inst.state, old.exit_event)
-	fading := inst.fade < inst.fade_duration
+	l := &inst.layers[layer]
+	old := motion_of(g, l.state)
+	raise(out, .Exit, l.state, old.exit_event)
+	fading := l.fade < l.fade_duration
 	switch {
 	case t.duration <= 0:
-		inst.source = NONE
+		l.source = NONE
 	case fading:
-		for &s in inst.samples[:inst.sample_count] {
+		for &s in layer_samples(inst, layer) {
 			if s.weight > 0 {
 				s.flags += {.Frozen}
 				s.base, s.step = s.weight, 0
 			}
 		}
-		inst.source = NONE
+		l.source = NONE
 	case:
-		inst.source, inst.source_progress = inst.state, inst.progress
+		l.source, l.source_progress = l.state, l.progress
 	}
-	inst.state = u16(t.to)
-	inst.transition = t.node
-	inst.progress = 0
-	inst.fade, inst.fade_duration = 0, t.duration
-	m := motion_of(g, inst.state)
-	raise(out, .Enter, inst.state, m.enter_event)
+	l.state = u16(t.to)
+	l.transition = t.node
+	l.progress = 0
+	l.fade, l.fade_duration = 0, t.duration
+	m := motion_of(g, l.state)
+	raise(out, .Enter, l.state, m.enter_event)
 }
 
-// build_samples makes the instance's samples for its progress: the current state's clips, by the fade; the source's,
-// or the frozen samples, by what is left of it; and, for one more tick at weight 0, the samples that are gone, so
-// presentation fades them out rather than cutting.
+// build_samples makes a layer's samples for its progress, after the count in pool that the layers before it made: the
+// current state's clips, by the fade; the source's, or the frozen samples, by what is left of it; and, for one more tick
+// at weight 0, the samples that are gone, so presentation fades them out rather than cutting. It reads the layer's old
+// samples from the instance, appends its new ones to pool, and gives their run there, which commit_samples makes the
+// instance's.
 @(private)
-build_samples :: proc(g: ^Graph, inst: ^Instance, previous_progress, source_previous: f32) {
+build_samples :: proc(
+	g: ^Graph,
+	inst: ^Instance,
+	layer: int,
+	previous_progress, source_previous: f32,
+	pool: []Sample,
+	count: ^int,
+) -> Sample_Run {
+	l := &inst.layers[layer]
+	samples := layer_samples(inst, layer)
 	f: f32 = 1
-	if inst.fade < inst.fade_duration {
-		f = inst.fade / inst.fade_duration
+	if l.fade < l.fade_duration {
+		f = l.fade / l.fade_duration
 	}
-	next: [3 * MAX_SAMPLES]Sample
-	count := 0
+	next: [3 * MAX_LAYER_SAMPLES]Sample
+	n := 0
 	if f < 1 {
-		for s in inst.samples[:inst.sample_count] {
+		for s in samples {
 			if .Frozen in s.flags {
 				frozen := s
 				frozen.weight = s.base * (1 - f)
 				frozen.step = 0
-				next[count] = frozen
-				count += 1
+				next[n] = frozen
+				n += 1
 			}
 		}
-		if inst.source != NONE {
-			source := motion_of(g, inst.source)
+		if l.source != NONE {
+			source := motion_of(g, l.source)
 			add_state(
 				g,
 				&source,
-				inst.source,
-				inst.source_progress,
+				l.source,
+				l.source_progress,
 				source_previous,
 				blend_weights(&source, inst),
 				1 - f,
 				next[:],
-				&count,
+				&n,
 			)
 		}
 	}
-	current := motion_of(g, inst.state)
+	current := motion_of(g, l.state)
 	add_state(
 		g,
 		&current,
-		inst.state,
-		inst.progress,
+		l.state,
+		l.progress,
 		previous_progress,
 		blend_weights(&current, inst),
 		f,
 		next[:],
-		&count,
+		&n,
 	)
 
 	// Each sample's weight before the tick is its old one; a sample that is new starts from 0.
-	for &n in next[:count] {
-		n.previous_weight = 0
-		for old in inst.samples[:inst.sample_count] {
-			if same_sample(n, old) {
-				n.previous_weight = old.weight
+	for &s in next[:n] {
+		s.previous_weight = 0
+		for old in samples {
+			if same_sample(s, old) {
+				s.previous_weight = old.weight
 				break
 			}
 		}
 	}
-	for old in inst.samples[:inst.sample_count] {
-		if old.weight <= 0 || count == len(next) {
+	for old in samples {
+		if old.weight <= 0 || n == len(next) {
 			continue
 		}
 		kept := false
-		for n in next[:count] {
-			if same_sample(n, old) {
+		for s in next[:n] {
+			if same_sample(s, old) {
 				kept = true
 				break
 			}
@@ -468,24 +584,47 @@ build_samples :: proc(g: ^Graph, inst: ^Instance, previous_progress, source_prev
 		if !kept {
 			gone := old
 			gone.previous_weight, gone.weight, gone.step = old.weight, 0, 0
-			next[count] = gone
-			count += 1
+			next[n] = gone
+			n += 1
 		}
 	}
-	// Past MAX_SAMPLES, the samples that weigh least, before and after the tick, go; a later one before an earlier.
-	for count > MAX_SAMPLES {
+	// Past the layer's budget, the samples that weigh least, before and after the tick, go; a later one before an
+	// earlier. A layer keeps MAX_LAYER_SAMPLES at most, and leaves LAYER_RESERVE for each layer above it.
+	budget := min(
+		MAX_LAYER_SAMPLES,
+		len(pool) - count^ - LAYER_RESERVE * (int(inst.layer_count) - 1 - layer),
+	)
+	for n > budget {
 		lightest := 0
-		for i in 1 ..< count {
+		for i in 1 ..< n {
 			if max(next[i].weight, next[i].previous_weight) <=
 			   max(next[lightest].weight, next[lightest].previous_weight) {
 				lightest = i
 			}
 		}
-		copy(next[lightest:count - 1], next[lightest + 1:count])
-		count -= 1
+		copy(next[lightest:n - 1], next[lightest + 1:n])
+		n -= 1
 	}
-	copy(inst.samples[:], next[:count])
-	inst.sample_count = u8(count)
+	copy(pool[count^:], next[:n])
+	run := Sample_Run{u8(count^), u8(n)}
+	count^ += n
+	return run
+}
+
+// Sample_Run is a layer's samples in a pool: where they start, and how many there are.
+@(private)
+Sample_Run :: struct {
+	first, count: u8,
+}
+
+// commit_samples makes a pool the instance's samples and each layer's run its own, at once, so a layer's run never
+// points into samples that are not its.
+@(private)
+commit_samples :: proc(inst: ^Instance, pool: ^[MAX_SAMPLES]Sample, runs: [MAX_LAYERS]Sample_Run) {
+	inst.samples = pool^
+	for &l, i in inst.layers[:inst.layer_count] {
+		l.first_sample, l.sample_count = runs[i].first, runs[i].count
+	}
 }
 
 @(private)
@@ -537,9 +676,12 @@ phase_step :: proc "contextless" (progress, previous: f32, loop: bool) -> f32 {
 	return progress - previous if loop else min(progress, 1) - min(previous, 1)
 }
 
-// present writes the instance's pose between its last two ticks, by alpha from 0 to 1, into locals: each sample at
-// its time less its step times 1 - alpha, and its weight between the two, blended over rest. scratch is a pose of
-// the same length that it samples each clip into.
+// present writes the instance's pose between its last two ticks, by alpha from 0 to 1, into locals. Each sample is at
+// its time less its step times 1 - alpha, and at its weight between its two. The base layer's samples blend over rest.
+// Each layer over it then blends by its weight between its two and its mask (see docs/animation/design.md#layers):
+// - an override layer's samples blend over the pose below, which each joint moves toward;
+// - an additive layer's samples' differences from their references blend, and add to the pose below.
+// scratch is PRESENT_SCRATCH poses of the length of locals.
 present :: proc(
 	g: ^Graph,
 	inst: ^Instance,
@@ -548,21 +690,150 @@ present :: proc(
 	scratch: []Joint_Pose,
 	locals: []Joint_Pose,
 ) {
-	for &l in locals {
-		l = {}
-	}
-	total: f32
-	for s in inst.samples[:inst.sample_count] {
-		w := s.previous_weight + (s.weight - s.previous_weight) * alpha
-		if w <= 0 || int(s.clip) >= len(g.clips) || g.clips[s.clip].blob == nil {
+	n := len(locals)
+	clip_pose, layer_pose, reference := scratch[:n], scratch[n:][:n], scratch[2 * n:][:n]
+	blend_samples(g, layer_samples(inst, 0), alpha, rest, clip_pose, locals)
+	for i in 1 ..< int(inst.layer_count) {
+		l := inst.layers[i]
+		weight := l.previous_weight + (l.ticked_weight - l.previous_weight) * alpha
+		r := layer_of(g, i)
+		mask: []f32
+		if r.mask != format.ANIMATION_GRAPH_NONE {
+			if int(r.mask) >= len(g.masks) {
+				continue
+			}
+			mask = g.masks[r.mask]
+		}
+		if weight <= 0 {
 			continue
 		}
-		c := g.clips[s.clip]
-		t := wrap_time(s.time - s.step * (1 - alpha), c.blob.duration, .Loop in s.flags)
-		copy(scratch, rest)
-		sample(c.data, c.blob, t, scratch)
-		accumulate(locals, scratch, w)
+		switch r.blend {
+		case .Override:
+			if blend_samples(g, layer_samples(inst, i), alpha, locals, clip_pose, layer_pose) > 0 {
+				blend_layer(locals, layer_pose, weight, mask)
+			}
+		case .Additive:
+			if blend_differences(
+				g,
+				layer_samples(inst, i),
+				alpha,
+				rest,
+				clip_pose,
+				reference,
+				layer_pose,
+			) {
+				add_layer(locals, layer_pose, weight, mask)
+			}
+		}
+	}
+}
+
+// sample_time is a sample's time between the last two ticks, by alpha.
+@(private)
+sample_time :: proc(s: Sample, c: Clip, alpha: f32) -> f32 {
+	return wrap_time(s.time - s.step * (1 - alpha), c.blob.duration, .Loop in s.flags)
+}
+
+// sample_weight is a sample's weight between the last two ticks, by alpha, and its clip, if it weighs anything and
+// its clip is loaded.
+@(private)
+sample_weight :: proc(g: ^Graph, s: Sample, alpha: f32) -> (w: f32, c: Clip, ok: bool) {
+	w = s.previous_weight + (s.weight - s.previous_weight) * alpha
+	if w <= 0 || int(s.clip) >= len(g.clips) || g.clips[s.clip].blob == nil {
+		return
+	}
+	return w, g.clips[s.clip], true
+}
+
+// blend_samples writes the blend of samples, each sampled over a pose, into sum, and gives their total weight. Without
+// any weight, sum is the pose.
+@(private)
+blend_samples :: proc(
+	g: ^Graph,
+	samples: []Sample,
+	alpha: f32,
+	over, clip_pose, sum: []Joint_Pose,
+) -> (
+	total: f32,
+) {
+	for &s in sum {
+		s = {}
+	}
+	for s in samples {
+		w, c := sample_weight(g, s, alpha) or_continue
+		copy(clip_pose, over)
+		sample(c.data, c.blob, sample_time(s, c, alpha), clip_pose)
+		accumulate(sum, clip_pose, w)
 		total += w
 	}
-	resolve(locals, total, rest)
+	resolve(sum, total, over)
+	return
+}
+
+// blend_differences writes the blend of samples' differences from their clips' references into sum: each sampled
+// over rest, less its reference's first key over rest. It is false when no sample weighs anything.
+@(private)
+blend_differences :: proc(
+	g: ^Graph,
+	samples: []Sample,
+	alpha: f32,
+	rest, clip_pose, reference, sum: []Joint_Pose,
+) -> bool {
+	for &s in sum {
+		s = {}
+	}
+	total: f32
+	for s in samples {
+		w, c := sample_weight(g, s, alpha) or_continue
+		r := reference_of(g, s.clip)
+		if r.blob == nil {
+			continue
+		}
+		copy(clip_pose, rest)
+		sample(c.data, c.blob, sample_time(s, c, alpha), clip_pose)
+		copy(reference, rest)
+		sample(r.data, r.blob, 0, reference)
+		difference(clip_pose, reference)
+		accumulate(sum, clip_pose, w)
+		total += w
+	}
+	if total <= 0 {
+		return false
+	}
+	resolve_difference(sum, total)
+	return true
+}
+
+// reference_of is the clip that an additive layer takes a clip's difference from: the one that the graph names, or
+// without a blob, the clip itself.
+@(private)
+reference_of :: proc(g: ^Graph, clip: u16) -> Clip {
+	reference := u32(clip)
+	if g.blob != nil {
+		reference = format.animation_graph_clips(g.data, g.blob)[clip].reference
+	}
+	return g.clips[reference] if int(reference) < len(g.clips) else {}
+}
+
+// mask_weights writes a mask's weight for each joint of a skin into weights: that of the nearest joint at or above it
+// that the mask names, or 0. The joints are the skin's, parents first, with their names in skin_data.
+mask_weights :: proc(
+	g: ^Graph,
+	mask: int,
+	skin_data: []byte,
+	joints: []format.Skin_Joint,
+	weights: []f32,
+) {
+	m := format.animation_graph_masks(g.data, g.blob)[mask]
+	named := format.animation_graph_mask_joints(g.data, g.blob)[m.first_joint:][:m.joint_count]
+	for j, i in joints {
+		weights[i] = weights[j.parent] if j.parent >= 0 else 0
+		name := format.blob_string(skin_data, j.name)
+		for n in named {
+			if format.blob_string(g.data, n.name) == name {
+				weights[i] = n.weight
+				break
+			}
+		}
+	}
 }

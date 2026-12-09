@@ -192,21 +192,22 @@ setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 		GRAPH,
 		format.animation_graph_write(
 			{
-				guid = guid(GRAPH),
-				key = 4,
+				guid        = guid(GRAPH),
+				key         = 4,
 				root_motion = "Root",
-				parameters = {{name = "speed", kind = .Float}},
-				clips = {
+				parameters  = {{name = "speed", kind = .Float}},
+				clips       = {
 					{name = "idle", clip = guid(IDLE)},
 					{name = "walk", clip = guid(WALK), markers = {{time = 0.5, event = 0}}},
+					{name = "lean", clip = guid(WALK)},
 				},
-				events = {
+				events      = {
 					{
 						name = "footstep",
 						args = {{kind = .Text, text = "left"}, {kind = .Number, number = 2}},
 					},
 				},
-				states = {
+				states      = {
 					{
 						name = "idle",
 						motion = .Clip,
@@ -227,7 +228,21 @@ setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 						enter_event = format.ANIMATION_GRAPH_NONE,
 						exit_event = format.ANIMATION_GRAPH_NONE,
 					},
+					// A layer that weighs nothing until gameplay sets it, so it adds nothing to the other tests' poses.
+					{
+						name = "lean",
+						layer = 1,
+						motion = .Clip,
+						parameter = format.ANIMATION_GRAPH_NONE,
+						points = {{clip = 2}},
+						speed = 1,
+						loop = true,
+						enter_event = format.ANIMATION_GRAPH_NONE,
+						exit_event = format.ANIMATION_GRAPH_NONE,
+					},
 				},
+				layers      = {{name = "upper", mask = 0, weight = 0, entry = 2}},
+				masks       = {{name = "top", joints = {{name = "Root", weight = 0.5}}}},
 				transitions = {
 					{
 						from = 0,
@@ -456,7 +471,7 @@ a_changed_graph_starts_again_with_the_parameters_that_it_still_has :: proc(t: ^t
 	set_parameter(animator, index, 0.05)
 	// As if the graph's blob had changed: the next prepare starts the instance again.
 	animator.instance.key = 99
-	animator.instance.state = 1
+	animator.instance.layers[0].state = 1
 	frame(f, 1)
 	testing.expect_value(t, animator.instance.key, 4)
 	testing.expect_value(t, animator.state, 0)
@@ -483,6 +498,8 @@ function Listener:fixed_update(dt)
 		Test.report("set", Animation.get_float(self.entity, "speed"), Animation.state(self.entity))
 		Test.report("unknown", (pcall(Animation.set_float, self.entity, "jump", 1)))
 		Test.report("kind", (pcall(Animation.trigger, self.entity, "speed")))
+		Animation.set_layer_weight(self.entity, "upper", 0.25)
+		Test.report("layer", (pcall(Animation.set_layer_weight, self.entity, "lower", 1)))
 	end
 end
 function Listener:on_animation_event(name, side, count)
@@ -499,16 +516,57 @@ Test.entity():add(Listener)
 	for _ in 0 ..< ticks + 2 {
 		frame(f, 1)
 	}
-	testing.expect_value(t, len(f.reports), 4)
-	if len(f.reports) == 4 {
+	testing.expect_value(t, len(f.reports), 5)
+	if len(f.reports) == 5 {
 		testing.expect_value(t, f.reports[0], fmt.tprintf("%d set 1 idle", start))
 		testing.expect_value(t, f.reports[1], fmt.tprintf("%d unknown false", start))
 		testing.expect_value(t, f.reports[2], fmt.tprintf("%d kind false", start))
+		testing.expect_value(t, f.reports[3], fmt.tprintf("%d layer false", start))
 		testing.expect_value(
 			t,
-			f.reports[3],
+			f.reports[4],
 			fmt.tprintf("%d footstep left 2 walk", start + u64(ticks)),
 		)
+	}
+	animator := ecs.get(&f.world, f.entity, Animator)
+	testing.expect(
+		t,
+		near(animator.instance.layers[1].weight, 0.25),
+		"a layer's weight by its name",
+	)
+}
+
+@(test)
+a_layer_blends_by_its_mask_on_the_skin_and_the_weight_that_gameplay_sets :: proc(t: ^testing.T) {
+	f := setup(t)
+	defer teardown(t, f)
+	a := DEFAULT_ANIMATOR
+	a.graph = guid(GRAPH)
+	e := spawn(f, a)
+	frame(f, 1)
+	animator := ecs.get(&f.world, e, Animator)
+	r, ready := ready_graph(&f.animation, animator)
+	testing.expect(t, ready)
+	if !ready {
+		return
+	}
+	// The mask names Root, the skin's one joint, at half its weight.
+	testing.expect(t, len(r.graph.masks) == 1 && near(r.graph.masks[0][0], 0.5))
+	// At its weight of 0, the layer adds nothing to idle, which stands at the origin.
+	poses := present(&f.animation, &f.world, f.platform.frame_allocator)
+	testing.expect(t, len(poses) == 1 && near(poses[0].palette[0][2][3], 0))
+
+	index, found := layer(&f.animation, animator, "upper")
+	testing.expect(t, found && index == 1)
+	_, found = layer(&f.animation, animator, "")
+	testing.expect(t, !found, "the base has no name")
+	set_layer_weight(animator, index, 2)
+	testing.expect(t, near(animator.instance.layers[1].weight, 1), "a weight is at most 1")
+	// Two more ticks take the weight; the layer's walk is 2.5 ticks in, half of it under the mask.
+	frame(f, 2)
+	poses = present(&f.animation, &f.world, f.platform.frame_allocator)
+	if testing.expect_value(t, len(poses), 1) {
+		testing.expect(t, near(poses[0].palette[0][2][3], 0.5 * 2 * 2.5 * tick_seconds(f)))
 	}
 }
 

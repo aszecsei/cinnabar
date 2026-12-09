@@ -1,5 +1,5 @@
 animation_graph 1
-# nodes: 1 3
+# nodes: 1 3 4 5 6
 entry = idle
 param speed float 0
 param speed float 1 # problem
@@ -21,3 +21,20 @@ node 3 transition
 	to = nowhere # problem node 3
 	when = speed > 1
 what is this # problem
+layer upper
+	entry = up
+	blend = sideways # problem
+mask head
+	joint "b_Neck_04" 3 # problem
+node 4 state
+	name = up
+	layer = upper
+	motion = c
+node 5 state
+	name = stray
+	layer = nowhere # problem node 5
+	motion = c
+node 6 transition
+	from = idle
+	to = up # problem node 6
+	when = speed > 1

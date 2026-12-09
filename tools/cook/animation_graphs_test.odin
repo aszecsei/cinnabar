@@ -135,6 +135,68 @@ animation_graphs_parse_into_states_and_transitions :: proc(t: ^testing.T) {
 }
 
 @(test)
+layers_parse_with_their_states_masks_and_references :: proc(t: ^testing.T) {
+	g, problems := animation_graph_parse(
+		#load("testdata/animation_graphs/layers.animation_graph", string),
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(problems) == 0, "problems: %v", problems)
+	if len(problems) != 0 {
+		return
+	}
+	// The states are in their layers' order, the base's first, and each layer's in the file's order.
+	names := make([dynamic]string, context.temp_allocator)
+	for s in g.states {
+		append(&names, s.name)
+	}
+	testing.expectf(
+		t,
+		slice.equal(names[:], []string{"idle", "gaze", "stare", "breath"}),
+		"states: %v",
+		names,
+	)
+	testing.expect_value(t, g.entry, 0)
+	testing.expect_value(t, g.states[2].layer, 1)
+	testing.expect_value(t, g.states[3].layer, 2)
+
+	testing.expect_value(t, len(g.layers), 2)
+	upper, air := g.layers[0], g.layers[1]
+	testing.expect_value(t, upper.name, "upper")
+	testing.expect_value(t, upper.entry, 1)
+	testing.expect_value(t, upper.blend, format.Animation_Graph_Layer_Blend.Override)
+	testing.expect_value(t, upper.weight, 0.5)
+	testing.expect_value(t, upper.mask, 0)
+	testing.expect_value(t, air.entry, 3)
+	testing.expect_value(t, air.blend, format.Animation_Graph_Layer_Blend.Additive)
+	testing.expect_value(t, air.weight, 1)
+	testing.expect_value(t, air.mask, format.ANIMATION_GRAPH_NONE)
+
+	head := g.masks[0]
+	testing.expect_value(t, len(head.joints), 2)
+	testing.expect_value(t, head.joints[0].name, "b_Spine02_03")
+	testing.expect_value(t, head.joints[0].weight, 0.4)
+	testing.expect_value(t, head.joints[1].weight, 1)
+
+	// A clip without a reference is its own; breathe's is survey, and its event stays an event.
+	_, referenced := g.clips[0].reference.?
+	testing.expect(t, !referenced)
+	testing.expect_value(t, g.clips[1].reference.? or_else 9, 0)
+	testing.expect_value(t, len(g.clips[1].markers), 1)
+
+	// The transition from any state is in its to state's layer.
+	written := format.animation_graph_write(g, context.temp_allocator)
+	data, _ := mem.alloc_bytes(len(written), format.BLOB_ALIGN, context.temp_allocator)
+	copy(data, written)
+	blob, ok := format.animation_graph_view(data)
+	testing.expect(t, ok)
+	if ok {
+		layers := format.animation_graph_layers(data, blob)
+		testing.expect_value(t, layers[0].any_count, 0)
+		testing.expect_value(t, layers[1].any_count, 1)
+	}
+}
+
+@(test)
 an_unsaved_graphs_problems_name_its_file_and_its_lines :: proc(t: ^testing.T) {
 	cache, err := os.make_directory_temp("", "animation_graph_check_*", context.allocator)
 	testing.expect(t, err == nil)
@@ -197,6 +259,8 @@ the_animation_graph_template_parses :: proc(t: ^testing.T) {
 @(test)
 animation_graph_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 	HEAD :: "animation_graph 1\nentry = a\nparam f float\nparam b bool\nparam go trigger\nclip c = $00112233445566778899aabbccddeeff\nnode 1 state\n\tname = a\n\tmotion = c\n"
+	// A layer, up, and its state, u, which a case's lines can follow at line 16.
+	UP :: "node 9 state\n\tname = u\n\tlayer = up\n\tmotion = c\nlayer up\n\tentry = u\n"
 	cases := []struct {
 		text: string,
 		line: int,
@@ -256,6 +320,42 @@ animation_graph_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 		{HEAD + "node 2 transition\n\tfrom = any\n\tto = a\n\twhen = f >= 1\n", 13},
 		{HEAD + "node 2 transition\n\tfrom = any\n\tto = a\n\twhen = go and\n", 13},
 		{HEAD + "node 2 transition\n\tfrom = any\n\tto = a\n\twhen = missing\n", 13},
+		{HEAD + "clip d = $00112233445566778899aabbccddeeff\n\treference = nothing\n", 11},
+		{HEAD + "mask\n", 10},
+		{HEAD + "mask m\n\tjoint b_Neck\n", 11},
+		{HEAD + "mask m\n\tjoint \"a\" 2\n", 11},
+		{HEAD + "mask m\n\tjoint \"a\"\n\tjoint \"a\"\n", 12},
+		{HEAD + "mask m\n\tbone \"a\"\n", 11},
+		{HEAD + "mask m\n\tjoint \"a\"\nmask m\n\tjoint \"a\"\n", 12},
+		{HEAD + "mask m\n", 10},
+		{
+			HEAD +
+			"clip d = $00112233445566778899aabbccddeeff\n\treference = c\n\treference = c\n",
+			12,
+		},
+		{HEAD + "layer\n", 10},
+		{HEAD + "layer up\n", 10},
+		{HEAD + "layer up\n\tentry = a\n", 11},
+		{HEAD + UP + "\tblend = multiply\n", 16},
+		{HEAD + UP + "\tweight = 2\n", 16},
+		{HEAD + UP + "\tmask = nothing\n", 16},
+		{HEAD + UP + "\tcolour = red\n", 16},
+		{HEAD + UP + "layer up\n\tentry = u\n", 16},
+		{
+			HEAD +
+			UP +
+			"layer b\n\tentry = vb\nnode 10 state\n\tname = vb\n\tlayer = b\n\tmotion = c\n" +
+			"layer c\n\tentry = vc\nnode 11 state\n\tname = vc\n\tlayer = c\n\tmotion = c\n" +
+			"layer d\n\tentry = vd\n",
+			28,
+		},
+		{HEAD + "node 2 state\n\tname = u\n\tlayer = nowhere\n\tmotion = c\n", 12},
+		{HEAD + UP + "node 3 transition\n\tfrom = a\n\tto = u\n\twhen = go\n", 18},
+		{
+			"animation_graph 1\nentry = u\nclip c = $00112233445566778899aabbccddeeff\nnode 1 state\n\tname = a\n\tmotion = c\n" +
+			UP,
+			2,
+		},
 	}
 	for c in cases {
 		_, problems := animation_graph_parse(c.text, context.temp_allocator)

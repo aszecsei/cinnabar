@@ -130,6 +130,21 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
     /// <summary>The states' names, in the file's order.</summary>
     public IEnumerable<string> StateNames => File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.State).Select(n => n.Get("name")).OfType<string>();
 
+    /// <summary>The base layer's states' names, those without a <c>layer</c>, in the file's order: the graph's entry is one of them.</summary>
+    public IEnumerable<string> BaseStateNames => StatesIn(null);
+
+    /// <summary>
+    /// The names of the states in the layer of the state named <paramref name="state"/>, which a transition from or to it
+    /// stays in, or every state's when no state has that name.
+    /// </summary>
+    public IEnumerable<string> StatesBeside(string? state) =>
+        File.Nodes.FirstOrDefault(n => n.Kind == AnimationGraphNodeKind.State && state != null && n.Get("name") == state) is { } node
+            ? StatesIn(node.Get("layer"))
+            : StateNames;
+
+    IEnumerable<string> StatesIn(string? layer) =>
+        File.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.State && n.Get("layer") == layer).Select(n => n.Get("name")).OfType<string>();
+
     string FreeName(string stem, IEnumerable<string> taken)
     {
         var names = taken.ToHashSet();

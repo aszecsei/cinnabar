@@ -174,10 +174,11 @@ playing :: proc(f: ^Fixture) -> ecs.Entity {
 	ecs.add(&f.world, e, ecs.TRANSFORM_IDENTITY)
 	a := anim.DEFAULT_ANIMATOR
 	a.graph = f.graph
-	a.instance.key = KEY
-	a.instance.state, a.instance.source = 1, 0
-	a.instance.transition = 20
-	a.instance.fade, a.instance.fade_duration, a.instance.progress = 0.25, 0.5, 0.75
+	a.instance.key, a.instance.layer_count = KEY, 1
+	base := &a.instance.layers[0]
+	base.state, base.source = 1, 0
+	base.transition = 20
+	base.fade, base.fade_duration, base.progress = 0.25, 0.5, 0.75
 	a.instance.parameters[0], a.instance.parameters[1] = 2, 1
 	ecs.add(&f.world, e, a)
 	return e
@@ -210,7 +211,7 @@ a_watched_animators_view_goes_out_when_it_changes :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, len(views(f)), 0)
 	a := ecs.get(&f.world, e, anim.Animator)
-	a.instance.source = anim_graph.NONE
+	a.instance.layers[0].source = anim_graph.NONE
 	list = views(f)
 	testing.expect_value(t, len(list), 1)
 	// An interrupted fade fades from no one state.
@@ -219,7 +220,7 @@ a_watched_animators_view_goes_out_when_it_changes :: proc(t: ^testing.T) {
 
 	// An entity that is not watched sends none.
 	views(f, link.Unwatch_Entity{u64(e)})
-	a.instance.progress = 0.9
+	a.instance.layers[0].progress = 0.9
 	testing.expect_value(t, len(views(f)), 0)
 }
 
@@ -295,8 +296,8 @@ a_preview_plays_a_graph_whatever_the_mode_and_the_editor_sets_its_parameters :: 
 	testing.expect_value(t, len(views(f, open)), 0)
 	p := &f.editor.session.previews[id]
 	testing.expect(t, p.open)
-	p.play.instance.key = KEY
-	p.play.instance.state, p.play.instance.source = 1, anim_graph.NONE
+	p.play.instance.key, p.play.instance.layer_count = KEY, 1
+	p.play.instance.layers[0].state, p.play.instance.layers[0].source = 1, anim_graph.NONE
 
 	// The mode is Edit, and it plays. An entity of 0 says that the view is a preview's.
 	list := views(f)
@@ -350,8 +351,8 @@ a_preview_that_shows_another_asset_starts_its_graph_over :: proc(t: ^testing.T) 
 	}
 	views(f, open)
 	p := &f.editor.session.previews[1]
-	p.play.instance.key = KEY
-	p.play.instance.state, p.play.instance.source = 1, anim_graph.NONE
+	p.play.instance.key, p.play.instance.layer_count = KEY, 1
+	p.play.instance.layers[0].state, p.play.instance.layers[0].source = 1, anim_graph.NONE
 	p.play.last_tick, p.play.retry_at = 5, 1e9
 	testing.expect_value(t, len(views(f)), 1)
 	testing.expect(t, p.play.view_sent != 0)

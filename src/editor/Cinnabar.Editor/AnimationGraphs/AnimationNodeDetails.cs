@@ -33,7 +33,8 @@ sealed class AnimationNodeDetails : DetailsPanel
             ? "none"
             : $"{node.Id}|{string.Join(",", node.Fields.Where(f => f.Key != "position").Select(f => f.Key + "=" + f.Value))}"
                 + $"|{string.Join(",", Graph.Params.Select(p => p.Name + p.Type))}|{string.Join(",", Graph.Clips.Select(c => c.Name))}"
-                + $"|{string.Join(",", _editor.StateNames)}|{string.Join(",", _editor.Siblings(node.Id).Select(n => n.Id))}"
+                + $"|{string.Join(",", Graph.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.State).Select(n => n.Get("name") + "@" + n.Get("layer")))}"
+                + $"|{string.Join(",", _editor.Siblings(node.Id).Select(n => n.Id))}"
                 + $"|{string.Join(",", Graph.Nodes.Where(n => n.Kind == AnimationGraphNodeKind.Blend1D).Select(n => _editor.Label(n.Id)))}"
                 + $"|{string.Join("|", _editor.Problems.Where(p => p.Node == node.Id).Select(p => p.Text))}";
     }
@@ -132,8 +133,10 @@ sealed class AnimationNodeDetails : DetailsPanel
     void ShowTransition(AnimationGraphNode transition)
     {
         var id = transition.Id;
-        Rows.Add(Row("From", Choice(_editor.StateNames.Append("any"), transition.Get("from"), from => _editor.SetTransitionFrom(id, from))));
-        Rows.Add(Row("To", Choice(_editor.StateNames, transition.Get("to"), to => _editor.SetField(id, "to", to))));
+        // A transition stays in its layer, so each end offers the states of the other's layer.
+        var (from, to) = (transition.Get("from"), transition.Get("to"));
+        Rows.Add(Row("From", Choice(_editor.StatesBeside(to).Append("any"), from, picked => _editor.SetTransitionFrom(id, picked))));
+        Rows.Add(Row("To", Choice(_editor.StatesBeside(from), to, picked => _editor.SetField(id, "to", picked))));
         var when = TextField(transition, "when", "no condition");
         ToolTip.SetTip(when, "Conditions joined by and, such as speed > 0.1 and !grounded. A trigger is a condition alone.");
         Rows.Add(Row("When", when));

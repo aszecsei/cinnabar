@@ -33,7 +33,7 @@ Animator :: struct {
 	loop:     bool,
 	// A stopped Animator holds its pose, and keeps its triggers for when it plays.
 	playing:  bool,
-	// The current state's index, and its clip's time after the last tick, which the editor shows.
+	// The base layer's current state's index, and its clip's time after the last tick, which the editor shows.
 	state:    u16 `editor:"read" script:"-"`,
 	time:     f32 `editor:"read" script:"-"`,
 	// The Animator's graph in prepare's table of the frame.
@@ -223,11 +223,11 @@ prepare :: proc(s: ^State, w: ^ecs.World) {
 			slot := resolve(s, &table, &a, w.platform.frame_allocator)
 			a.slot = u16(slot)
 			r := &table[slot]
-			if r.ready && a.instance.key != r.key {
+			if r.ready && !anim_graph.fits(&a.instance, r.key) {
 				old := a.instance
 				anim_graph.init(&r.graph, &a.instance, r.key)
 				anim_graph.keep_parameters(&r.graph, &a.instance, &old)
-				a.state, a.time = a.instance.state, current_time(&a.instance)
+				a.state, a.time = a.instance.layers[0].state, current_time(&a.instance)
 				warn_graph(r)
 			}
 			if d, driven := a.driven.?; driven {
@@ -298,7 +298,7 @@ animate :: proc(ctx: ^ecs.System_Context) {
 			if a.playing && !(driven && d.hold) {
 				anim_graph.advance(&r.graph, &a.instance, ctx.dt * max(a.speed, 0), &out)
 			}
-			a.state, a.time = a.instance.state, current_time(&a.instance)
+			a.state, a.time = a.instance.layers[0].state, current_time(&a.instance)
 			translation, yaw := out.translation, out.yaw
 			if driven {
 				translation, yaw = driven_root_motion(s, r, d, translation, yaw)
@@ -547,8 +547,8 @@ clip_markers :: proc(
 // cutscene on the real clock while the game is paused, raise markers that wait for the next tick.
 MAX_RAISED :: 256
 
-// raise_marker raises a marker of clip_markers for an entity, as its graph raises one in a tick, from its current
-// state. It makes the event at once, from the graph of this frame, and the next tick's flush puts it before the graph's
+// raise_marker raises a marker of clip_markers for an entity, as its graph raises one in a tick, from its base layer's
+// current state. It makes the event at once, from the graph of this frame, and the next tick's flush puts it before the graph's
 // own events, in the order of the calls, so it reaches the entity's behaviours as on_animation_event. A driver raises
 // the markers that its clips pass, since driven clips raise none of their own. False outside a frame, when the
 // entity's graph is not ready, and past MAX_RAISED markers waiting for a flush.
@@ -576,7 +576,7 @@ raise_marker :: proc(
 	fired := Job_Event {
 		entity,
 		a.slot,
-		{kind = .Marker, state = a.instance.state, event = marker.event},
+		{kind = .Marker, state = a.instance.layers[0].state, event = marker.event},
 	}
 	append(&s.raised, make_event(s, r, fired))
 	return true
@@ -624,7 +624,7 @@ ready_graph :: proc(s: ^State, a: ^Animator) -> (^Resolved, bool) {
 	}
 	r := &s.graphs[a.slot]
 	if !r.ready ||
-	   a.instance.key != r.key ||
+	   !anim_graph.fits(&a.instance, r.key) ||
 	   r.graph_guid != a.graph ||
 	   (a.graph == {} && (r.clip_guid != a.clip || r.loop != a.loop)) {
 		return nil, false
@@ -632,11 +632,11 @@ ready_graph :: proc(s: ^State, a: ^Animator) -> (^Resolved, bool) {
 	return r, true
 }
 
-// current_time is the time of the current state's first clip, which the editor shows.
+// current_time is the time of the base layer's current state's first clip, which the editor shows.
 @(private)
 current_time :: proc(inst: ^anim_graph.Instance) -> f32 {
-	for s in inst.samples[:inst.sample_count] {
-		if s.state == inst.state && .Frozen not_in s.flags {
+	for s in anim_graph.layer_samples(inst, 0) {
+		if s.state == inst.layers[0].state && .Frozen not_in s.flags {
 			return s.time
 		}
 	}
@@ -786,7 +786,7 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 		for &a, i in ecs.column(view, 0, Animator) {
 			slot := resolve(s, &table, &a, allocator)
 			r := &table[slot]
-			ready := r.ready && a.instance.key == r.key
+			ready := r.ready && anim_graph.fits(&a.instance, r.key)
 			d, driven := a.driven.?
 			// The skin that the pose is of: the graph's, or without a ready graph, the first driven clip's that loads.
 			skin_guid: format.Guid
@@ -802,7 +802,11 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 			}
 			joints := format.skin_joints(skin_bytes, skin)
 			rest := make([]anim_graph.Joint_Pose, len(joints), allocator)
-			scratch := make([]anim_graph.Joint_Pose, len(joints), allocator)
+			scratch := make(
+				[]anim_graph.Joint_Pose,
+				anim_graph.PRESENT_SCRATCH * len(joints),
+				allocator,
+			)
 			locals := make([]anim_graph.Joint_Pose, len(joints), allocator)
 			models := make([]matrix[4, 4]f32, len(joints), allocator)
 			palette := make([][3][4]f32, len(joints), allocator)
@@ -823,7 +827,7 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 					skin_guid,
 					motions != nil,
 					rest,
-					scratch,
+					scratch[:len(joints)],
 					locals,
 					allocator,
 				)
@@ -934,7 +938,7 @@ preview_pose :: proc(
 	if !r.ready {
 		return
 	}
-	if inst.key != r.key {
+	if !anim_graph.fits(inst, r.key) {
 		old := inst^
 		anim_graph.init(&r.graph, inst, r.key)
 		anim_graph.keep_parameters(&r.graph, inst, &old)
@@ -943,7 +947,7 @@ preview_pose :: proc(
 	anim_graph.advance(&r.graph, inst, dt, &out)
 	joints := format.skin_joints(r.skin_data, r.skin)
 	rest := make([]anim_graph.Joint_Pose, len(joints), allocator)
-	scratch := make([]anim_graph.Joint_Pose, len(joints), allocator)
+	scratch := make([]anim_graph.Joint_Pose, anim_graph.PRESENT_SCRATCH * len(joints), allocator)
 	locals := make([]anim_graph.Joint_Pose, len(joints), allocator)
 	models := make([]matrix[4, 4]f32, len(joints), allocator)
 	palette = make([][3][4]f32, len(joints), allocator)
@@ -972,8 +976,9 @@ resolve :: proc(
 	return len(table) - 1
 }
 
-// load_graph loads an Animator's graph and its clips, or its clip without a graph, and their skin, and finds the
-// root motion joint by its name. With graph_bytes, those are the graph's blob, and the Animator names none.
+// load_graph loads an Animator's graph and its clips, or its clip without a graph, and their skin, finds the root
+// motion joint by its name, and makes each mask's weights for the skin's joints. With graph_bytes, those are the
+// graph's blob, and the Animator names none.
 @(private)
 load_graph :: proc(
 	s: ^State,
@@ -1035,6 +1040,12 @@ load_graph :: proc(
 	}
 	if r.graph.blob != nil {
 		find_root(&r, joints, format.blob_string(r.graph.data, r.graph.blob.root_motion))
+		masks := format.animation_graph_masks(r.graph.data, r.graph.blob)
+		r.graph.masks = make([][]f32, len(masks), allocator)
+		for &weights, i in r.graph.masks {
+			weights = make([]f32, len(joints), allocator)
+			anim_graph.mask_weights(&r.graph, i, r.skin_data, joints, weights)
+		}
 	}
 	r.ready = true
 	return
@@ -1085,8 +1096,8 @@ joint_rest :: proc(j: format.Skin_Joint) -> anim_graph.Joint_Pose {
 	}
 }
 
-// warn_graph tells of what the cooker could not check, when an Animator starts a graph: a root motion joint that
-// the skin does not have, and markers past their clips' ends.
+// warn_graph tells of what the cooker could not check, when an Animator starts a graph: a root motion joint or a
+// mask's joint that the skin does not have, and markers past their clips' ends.
 @(private)
 warn_graph :: proc(r: ^Resolved) {
 	g := &r.graph
@@ -1096,6 +1107,24 @@ warn_graph :: proc(r: ^Resolved) {
 	path := format.blob_string(g.data, g.blob.source_path)
 	if name := format.blob_string(g.data, g.blob.root_motion); name != "" && g.root < 0 {
 		log.warnf("anim: %s: the skin has no joint %s for root motion", path, name)
+	}
+	joints := format.skin_joints(r.skin_data, r.skin)
+	mask_joints := format.animation_graph_mask_joints(g.data, g.blob)
+	for m in format.animation_graph_masks(g.data, g.blob) {
+		next: for named in mask_joints[m.first_joint:][:m.joint_count] {
+			name := format.blob_string(g.data, named.name)
+			for j in joints {
+				if format.blob_string(r.skin_data, j.name) == name {
+					continue next
+				}
+			}
+			log.warnf(
+				"anim: %s: the skin has no joint %s for the mask %s",
+				path,
+				name,
+				format.blob_string(g.data, m.name),
+			)
+		}
 	}
 	markers := format.animation_graph_markers(g.data, g.blob)
 	for c, i in format.animation_graph_clips(g.data, g.blob) {
@@ -1158,7 +1187,31 @@ fire :: proc(a: ^Animator, index: int) {
 	}
 }
 
-// state_name is the name of an Animator's current state, or "" without a graph or before it is ready.
+// layer is the index of an Animator's graph's layer over the base by its name, in the frame's table. The base has no
+// name, and always weighs 1. It is safe in Fixed systems' jobs, which may then set its weight with set_layer_weight.
+layer :: proc(s: ^State, a: ^Animator, name: string) -> (index: int, ok: bool) {
+	r := ready_graph(s, a) or_return
+	if r.graph.blob == nil {
+		return
+	}
+	hash := format.animation_graph_hash(name)
+	for l, i in format.animation_graph_layers(r.graph.data, r.graph.blob)[1:] {
+		if l.hash == hash {
+			return i + 1, true
+		}
+	}
+	return
+}
+
+// set_layer_weight sets the weight of a layer over the base, from 0 to 1, which the next tick takes (see
+// docs/animation/design.md#layers).
+set_layer_weight :: proc(a: ^Animator, index: int, weight: f32) {
+	if index > 0 && index < int(a.instance.layer_count) {
+		a.instance.layers[index].weight = min(weight if weight >= 0 else 0, 1)
+	}
+}
+
+// state_name is the name of an Animator's base layer's current state, or "" without a graph or before it is ready.
 state_name :: proc(s: ^State, a: ^Animator) -> string {
 	r, ok := ready_graph(s, a)
 	if !ok || r.graph.blob == nil {
@@ -1166,7 +1219,7 @@ state_name :: proc(s: ^State, a: ^Animator) -> string {
 	}
 	return format.blob_string(
 		r.graph.data,
-		format.animation_graph_states(r.graph.data, r.graph.blob)[a.instance.state].name,
+		format.animation_graph_states(r.graph.data, r.graph.blob)[a.instance.layers[0].state].name,
 	)
 }
 
