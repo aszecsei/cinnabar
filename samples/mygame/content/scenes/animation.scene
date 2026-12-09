@@ -1,9 +1,9 @@
 # The animation scene, which F7 in mygame cycles to: two of the Khronos Fox, skinned, on a white floor in the sun. The
 # near one plays fox.animation_graph, which its fox_walker behaviour sets the speed of and moves it by, and whose
 # footsteps it logs (see docs/animation/design.md#the-ecs); the far one runs, with an Animator that plays the run clip
-# alone. They face +x, so the camera sees them from the side. The near one walks over a hill of two 10 degree slopes,
-# which starts 4.2 m in front of it. Its Ik_Targets put its feet on the ground and turn its head to the camera, from
-# rays that fox_walker casts down (see docs/animation/design.md#inverse-kinematics). The floor and the slopes have
+# alone. They face +x, so the camera sees them from the side. The near one walks over a green hill of two 10 degree
+# slopes, which starts 4.2 m in front of it. Its Ik_Targets put its feet on the ground and turn its head to the camera,
+# from rays that fox_walker casts down (see docs/animation/design.md#inverse-kinematics). The floor and the slopes have
 # colliders for those rays. I plays the intro cutscene, which possesses the walking fox and the running one, through the
 # camera's intro_player behaviour (see docs/cinematics/scripts.md), and hides the HUD while it plays. The intro walks
 # the fox 4 m from where it stands, which from its start is the flat floor before the hill. Positions are raw
@@ -26,7 +26,7 @@ component 1 Transform
 	scale = [1.2185119, 0.4, 1]
 component 33 Mesh_Renderer
 	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
-	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	materials.0 = $0633d94a72554cf9947b0f8c9911055c
 	cast_shadows = true
 component 65 Collider
 
@@ -106,7 +106,7 @@ component 1 Transform
 	scale = [1.2185119, 0.4, 1]
 component 33 Mesh_Renderer
 	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
-	materials.0 = $a120bc6f08344b128690c05eac5a2125
+	materials.0 = $0633d94a72554cf9947b0f8c9911055c
 	cast_shadows = true
 component 65 Collider
 

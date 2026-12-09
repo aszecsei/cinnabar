@@ -279,7 +279,7 @@ The sample's animation scene, which F7 cycles to, has two foxes:
   - A cutscene that possesses the fox stops the behaviour, so its `on_disable` sets every goal's weight to 0, and the cutscene's path poses the feet and the head.
   - It logs the events.
 - **The Khronos Fox's clips are in place**, so the graph names no root motion joint: the behaviour, not the clips, moves the fox.
-- **The hill.** The walking fox's path crosses a hill of two 10 degree slopes, 4.2 m from its start, past the 4 m that the intro cutscene walks it. The floor and the slopes have colliders for the rays.
+- **The hill.** The walking fox's path crosses a hill of two 10 degree slopes, 4.2 m from its start. The floor and the slopes have colliders for the rays. The intro cutscene walks the fox 4 m from where it stands with the behaviour stopped, so its feet keep the clip's pose and do not follow the hill: from the fox's start, that path ends before the hill.
 - **The running fox** plays its clip without a graph.
 
 The guard scene's fox plays `models/fox/guard.animation_graph`, the walking fox's states with a `bark` state that the `bark` trigger enters from any state. It plays the survey clip quickly once, under a second name with a `bark` marker, whose event plays the bark's sound. The agent's body sets `speed` from the velocity that the crowd chose ([AI: The sample](../ai/README.md#the-sample)).
