@@ -195,6 +195,25 @@ state_of :: proc(L: ^luau.State) -> ^State {
 	return script.registry_pointer(L, REGISTRY_KEY, State)
 }
 
+// layer_arg reads the name of a physics layer, the Default layer for nil, and raises an error for a name that the
+// project's layers do not have. Another library's binding that takes a layer, such as Ragdoll.build, reads it so.
+layer_arg :: proc(L: ^luau.State, idx: c.int) -> u8 {
+	if luau.isnoneornil(L, idx) {
+		return 0
+	}
+	luau.L_checkstring(L, idx)
+	name := luau.toodinstring(L, idx)
+	s := state_of(L)
+	index, found := 0, false
+	if s != nil {
+		index, found = layer_index(s.layers, name)
+	}
+	if !found {
+		script.raise(L, fmt.tprintf("there is no physics layer %q", name))
+	}
+	return u8(index)
+}
+
 // body_args reads the entity in the first argument, and raises an error unless it has a body.
 @(private = "file")
 body_args :: proc(L: ^luau.State) -> (^State, ^ecs.World, ecs.Entity) {

@@ -2,10 +2,12 @@ package anim
 
 import "core:c"
 import "core:fmt"
+import "core:strings"
 
 import "cinnabar:core/luau"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/ecs"
+import "cinnabar:engine/physics"
 import "cinnabar:engine/script"
 
 // The Animation library that scripts see (see docs/animation/design.md#scripts): an Animator's parameters and its
@@ -133,6 +135,140 @@ register_scripts :: proc(r: ^script.Runtime, s: ^State) {
 			set_ik_weight(t, index, f32(luau.L_checknumber(L, 3)))
 			return 0
 		}, "(entity: Entity, goal: string, weight: number) -> ()")
+
+	script.define(
+		r,
+		"Ragdoll.build",
+		ragdoll_build,
+		"(entity: Entity, parts: { RagdollPart }, layer: string?) -> boolean",
+	)
+	script.define(r, "Ragdoll.simulate", proc(L: ^luau.State) -> c.int {
+			w, e := ragdoll_arg(L)
+			simulate_ragdoll(w, e)
+			return 0
+		}, "(entity: Entity) -> ()")
+	script.define(r, "Ragdoll.blend", proc(L: ^luau.State) -> c.int {
+			w, e := ragdoll_arg(L)
+			blend_ragdoll(w, e, f32(luau.L_checknumber(L, 2)))
+			return 0
+		}, "(entity: Entity, seconds: number) -> ()")
+	script.define(r, "Ragdoll.state", proc(L: ^luau.State) -> c.int {
+			w := script.runtime_of(L).world
+			mode, ok := ragdoll_mode(w, script.check_entity(L, 1))
+			if !ok {
+				luau.pushnil(L)
+				return 1
+			}
+			switch mode {
+			case .Animated:
+				luau.pushstring(L, "animated")
+			case .Simulated:
+				luau.pushstring(L, "simulated")
+			case .Blending:
+				luau.pushstring(L, "blending")
+			}
+			return 1
+		}, `(entity: Entity) -> ("animated" | "simulated" | "blending")?`)
+	script.define(r, "Ragdoll.part", proc(L: ^luau.State) -> c.int {
+			w, e := ragdoll_arg(L)
+			luau.L_checkstring(L, 2)
+			part := ragdoll_part(state_of(L), w, e, luau.toodinstring(L, 2))
+			if part == 0 {
+				luau.pushnil(L)
+			} else {
+				script.push_entity(L, part)
+			}
+			return 1
+		}, "(entity: Entity, joint: string) -> Entity?")
+}
+
+// Ragdoll.build(entity, parts, layer) makes the entity's ragdoll, and is false while its Animator's graph loads. A
+// part is a table of a RagdollPart's fields, which default to DEFAULT_RAGDOLL_PART's.
+@(private = "file")
+ragdoll_build :: proc(L: ^luau.State) -> c.int {
+	w := script.runtime_of(L).world
+	e := script.check_entity(L, 1)
+	luau.L_checktype(L, 2, .TABLE)
+	layer := physics.layer_arg(L, 3)
+	allocator := w.platform.frame_allocator
+	descs := make([]Ragdoll_Part_Desc, luau.objlen(L, 2), allocator)
+	for &d, i in descs {
+		luau.rawgeti(L, 2, c.int(i + 1))
+		if !luau.istable(L, -1) {
+			script.raise(L, fmt.tprintf("ragdoll part %d is not a table", i + 1))
+		}
+		d = DEFAULT_RAGDOLL_PART
+		d.joint = strings.clone(string_field(L, "joint", required = true), allocator)
+		d.to = strings.clone(string_field(L, "to"), allocator)
+		d.radius = number_field(L, "radius", d.radius)
+		d.swing = number_field(L, "swing", d.swing)
+		d.twist = number_field(L, "twist", d.twist)
+		d.mass = number_field(L, "mass", d.mass)
+		luau.pop(L, 1)
+	}
+	err, at := build_ragdoll(state_of(L), w, e, descs, layer)
+	switch err {
+	case .None:
+		luau.pushboolean(L, true)
+		return 1
+	case .Loading:
+		luau.pushboolean(L, false)
+		return 1
+	case .No_Animator:
+		script.raise(L, fmt.tprintf("entity %v has no Animator", e))
+	case .No_Parts:
+		script.raise(L, "a ragdoll needs a part")
+	case .Too_Many_Parts:
+		script.raise(L, fmt.tprintf("a ragdoll has at most %d parts", MAX_RAGDOLL_PARTS))
+	case .Unknown_Joint:
+		script.raise(
+			L,
+			fmt.tprintf(
+				"ragdoll part %d names a joint that the entity's skin does not have",
+				at + 1,
+			),
+		)
+	case .Duplicate_Joint:
+		script.raise(L, fmt.tprintf("ragdoll part %d has another part's joint", at + 1))
+	}
+	return 0
+}
+
+// ragdoll_arg reads the entity in the first argument, and raises an error unless it has a ragdoll.
+@(private = "file")
+ragdoll_arg :: proc(L: ^luau.State) -> (^ecs.World, ecs.Entity) {
+	w := script.runtime_of(L).world
+	e := script.check_entity(L, 1)
+	if !ecs.is_alive(w, e) || !ecs.has(w, e, Ragdoll) {
+		script.raise(L, fmt.tprintf("entity %v has no ragdoll", e))
+	}
+	return w, e
+}
+
+// string_field reads a string field of the table on the top of the stack, or "" for nil.
+@(private = "file")
+string_field :: proc(L: ^luau.State, name: cstring, required := false) -> string {
+	defer luau.pop(L, 1)
+	if luau.rawgetfield(L, -1, name) == .NIL && !required {
+		return ""
+	}
+	if luau.type(L, -1) != .STRING {
+		script.raise(L, fmt.tprintf("a ragdoll part's %s is a string", name))
+	}
+	return luau.toodinstring(L, -1)
+}
+
+// number_field reads a number field of the table on the top of the stack, or a default for nil.
+@(private = "file")
+number_field :: proc(L: ^luau.State, name: cstring, default: f32) -> f32 {
+	defer luau.pop(L, 1)
+	if luau.rawgetfield(L, -1, name) == .NIL {
+		return default
+	}
+	if luau.type(L, -1) != .NUMBER {
+		script.raise(L, fmt.tprintf("a ragdoll part's %s is a number", name))
+	}
+	return f32(luau.tonumber(L, -1))
 }
 
 @(private = "file")

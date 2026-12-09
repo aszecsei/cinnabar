@@ -20,7 +20,8 @@ import "cinnabar:engine/ecs"
 import "cinnabar:engine/render"
 import "cinnabar:engine/script"
 
-// The animation components' stable IDs (see docs/world/ecs.md#component-registry). 80 to 95 are animation's.
+// The animation components' stable IDs (see docs/world/ecs.md#component-registry). 80 to 95 are animation's, and
+// RAGDOLL_ID is 83.
 ANIMATOR_ID :: ecs.Component_Id(80)
 ROOT_MOTION_ID :: ecs.Component_Id(81)
 IK_TARGETS_ID :: ecs.Component_Id(82)
@@ -176,6 +177,8 @@ State :: struct {
 	assets:       ^asset.Assets,
 	world:        ^ecs.World,
 	animators:    ecs.Query,
+	// The Animators with a Ragdoll, which tick_ragdolls moves the parts of.
+	ragdolls:     ecs.Query,
 	job_events:   ecs.Job_Buffer,
 	// prepare's graphs, in frame memory, from prepare to end_frame, and nil between frames. A graph points into its asset's
 	// blob, which asset.poll can free, so nothing reads the table after the frame ends: an Animator's slot then finds no
@@ -198,6 +201,7 @@ register_components :: proc(r: ^ecs.Registry) {
 	ecs.register_component(r, Animator, ANIMATOR_ID, DEFAULT_ANIMATOR, category = "Animation")
 	ecs.register_component(r, Root_Motion, ROOT_MOTION_ID, category = "Animation")
 	ecs.register_component(r, Ik_Targets, IK_TARGETS_ID, category = "Animation")
+	ecs.register_component(r, Ragdoll, RAGDOLL_ID, category = ecs.NO_CATEGORY)
 }
 
 // register makes the queries, the events' job buffer and the animate system. Call it after the world's components
@@ -211,6 +215,15 @@ register :: proc(s: ^State, w: ^ecs.World, assets: ^asset.Assets) {
 		ecs.optional(ecs.write(w, Ik_Targets)),
 	}
 	s.animators = ecs.query(w, terms)
+	s.ragdolls = ecs.query(
+		w,
+		{
+			ecs.write(w, Ragdoll),
+			ecs.read(w, Animator),
+			ecs.optional(ecs.read(w, Root_Motion)),
+			ecs.optional(ecs.read(w, Ik_Targets)),
+		},
+	)
 	s.job_events = ecs.register_job_buffer(
 		w,
 		{name = "animation events", user = s, make = make_job_events, flush = flush_job_events},
@@ -808,8 +821,9 @@ send_events :: proc(s: ^State, w: ^ecs.World, r: ^script.Runtime) {
 
 // present poses every Animator whose graph is ready between the last two ticks, by the clock's alpha, into a pose for
 // the renderer, without the root motion of those with a Root_Motion, and solves its inverse kinematics goals toward its
-// Ik_Targets' targets, between their two by alpha. It loads the blobs again, since asset.poll may have changed them
-// since prepare. The poses and their palettes are in allocator, which is frame memory.
+// Ik_Targets' targets, between their two by alpha, and with its ragdoll's pose while the ragdoll simulates or blends
+// back. It loads the blobs again, since asset.poll may have changed them since prepare. The poses and their palettes
+// are in allocator, which is frame memory.
 present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.Skin_Pose {
 	poses := make([dynamic]render.Skin_Pose, allocator)
 	table := make([dynamic]Resolved, allocator)
@@ -819,64 +833,21 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 		motions := ecs.column(view, 1, Root_Motion)
 		targets := ecs.column(view, 2, Ik_Targets)
 		for &a, i in ecs.column(view, 0, Animator) {
-			slot := resolve(s, &table, &a, allocator, pose = true)
-			r := &table[slot]
-			ready := r.ready && anim_graph.fits(&a.instance, r.key)
-			d, driven := a.driven.?
-			// The skin that the pose is of: the graph's, or without a ready graph, the first driven clip's that loads.
-			skin_guid: format.Guid
-			skin_bytes: []byte
-			skin: ^format.Skin_Blob
-			if ready {
-				skin_guid, skin_bytes, skin = r.graph.clips[0].blob.skin, r.skin_data, r.skin
-			} else if driven {
-				skin_guid, skin_bytes, skin = driven_skin(s, d)
-			}
-			if skin == nil {
-				continue
-			}
-			joints := format.skin_joints(skin_bytes, skin)
-			rest := make([]anim_graph.Joint_Pose, len(joints), allocator)
-			scratch := make(
-				[]anim_graph.Joint_Pose,
-				anim_graph.PRESENT_SCRATCH * len(joints),
+			p := pose_animator(
+				s,
+				&table,
+				&a,
+				motions != nil,
+				&targets[i] if targets != nil else nil,
+				w.clock.alpha,
 				allocator,
-			)
-			locals := make([]anim_graph.Joint_Pose, len(joints), allocator)
-			models := make([]matrix[4, 4]f32, len(joints), allocator)
-			palette := make([][3][4]f32, len(joints), allocator)
-			anim_graph.rest_pose(joints, rest)
-			if ready {
-				anim_graph.present(&r.graph, &a.instance, w.clock.alpha, rest, scratch, locals)
-				if motions != nil {
-					anim_graph.remove_root_motion(&r.graph, locals)
-				}
-			} else {
-				copy(locals, rest)
+			) or_continue
+			if ragdoll := ecs.get(w, entities[i], Ragdoll); ragdoll != nil {
+				present_ragdoll(w, entities[i], ragdoll, p, allocator)
 			}
-			if driven {
-				blend_driven(
-					s,
-					&r.graph,
-					d,
-					skin_guid,
-					motions != nil,
-					rest,
-					scratch[:len(joints)],
-					locals,
-					allocator,
-				)
-			}
-			if ready && targets != nil && len(r.graph.ik) > 0 {
-				t := &targets[i]
-				solved: [MAX_IK_TARGETS]anim_graph.Ik_Target
-				goals := solved[:min(len(r.graph.ik), MAX_IK_TARGETS)]
-				for &g, k in goals {
-					g = anim_graph.lerp_target(t.previous[k], t.targets[k], w.clock.alpha)
-				}
-				anim_graph.solve_ik(&r.graph, joints, goals, locals)
-			}
-			sphere := anim_graph.compose(joints, locals, models, palette)
+			models := make([]matrix[4, 4]f32, len(p.joints), allocator)
+			palette := make([][3][4]f32, len(p.joints), allocator)
+			sphere := anim_graph.compose(p.joints, p.locals, models, palette)
 			append(
 				&poses,
 				render.Skin_Pose{entity = entities[i], palette = palette, sphere = sphere},
@@ -884,6 +855,83 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 		}
 	}
 	return poses[:]
+}
+
+// Posed is an Animator's pose before it is composed: its skin's joints, and each joint's pose relative to its parent.
+@(private)
+Posed :: struct {
+	joints: []format.Skin_Joint,
+	locals: []anim_graph.Joint_Pose,
+}
+
+// pose_animator poses an Animator as present does: its graph between the last two ticks by alpha, without the root
+// motion when the entity has a Root_Motion, its driven clips over it, and its inverse kinematics goals solved toward
+// targets, between their two by alpha, when it has them. A table of the graphs, which it loads into with what a pose
+// reads, is the caller's. It is not ok without a skin to pose. The poses are in allocator.
+@(private)
+pose_animator :: proc(
+	s: ^State,
+	table: ^[dynamic]Resolved,
+	a: ^Animator,
+	has_root_motion: bool,
+	targets: ^Ik_Targets,
+	alpha: f32,
+	allocator: mem.Allocator,
+) -> (
+	p: Posed,
+	ok: bool,
+) {
+	slot := resolve(s, table, a, allocator, pose = true)
+	r := &table[slot]
+	ready := r.ready && anim_graph.fits(&a.instance, r.key)
+	d, driven := a.driven.?
+	// The skin that the pose is of: the graph's, or without a ready graph, the first driven clip's that loads.
+	skin_guid: format.Guid
+	skin_bytes: []byte
+	skin: ^format.Skin_Blob
+	if ready {
+		skin_guid, skin_bytes, skin = r.graph.clips[0].blob.skin, r.skin_data, r.skin
+	} else if driven {
+		skin_guid, skin_bytes, skin = driven_skin(s, d)
+	}
+	if skin == nil {
+		return
+	}
+	joints := format.skin_joints(skin_bytes, skin)
+	rest := make([]anim_graph.Joint_Pose, len(joints), allocator)
+	scratch := make([]anim_graph.Joint_Pose, anim_graph.PRESENT_SCRATCH * len(joints), allocator)
+	locals := make([]anim_graph.Joint_Pose, len(joints), allocator)
+	anim_graph.rest_pose(joints, rest)
+	if ready {
+		anim_graph.present(&r.graph, &a.instance, alpha, rest, scratch, locals)
+		if has_root_motion {
+			anim_graph.remove_root_motion(&r.graph, locals)
+		}
+	} else {
+		copy(locals, rest)
+	}
+	if driven {
+		blend_driven(
+			s,
+			&r.graph,
+			d,
+			skin_guid,
+			has_root_motion,
+			rest,
+			scratch[:len(joints)],
+			locals,
+			allocator,
+		)
+	}
+	if ready && targets != nil && len(r.graph.ik) > 0 {
+		solved: [MAX_IK_TARGETS]anim_graph.Ik_Target
+		goals := solved[:min(len(r.graph.ik), MAX_IK_TARGETS)]
+		for &g, k in goals {
+			g = anim_graph.lerp_target(targets.previous[k], targets.targets[k], alpha)
+		}
+		anim_graph.solve_ik(&r.graph, joints, goals, locals)
+	}
+	return {joints, locals}, true
 }
 
 // driven_skin is the skin of the first driven clip that weighs anything and loads, which an Animator without a ready

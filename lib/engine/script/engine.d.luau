@@ -251,6 +251,19 @@ type CharacterGround = {
 	entity: Entity?,
 }
 
+-- A part of a ragdoll that Ragdoll.build makes (see docs/physics/design.md#ragdolls): a capsule of radius meters for
+-- the skin's joint, from it to the joint that to names, or its first child, and how far it turns about the rest pose, in
+-- radians: swing each way about the bone's two other axes, and twist about the bone. A mass of 0 is the capsule's at
+-- its density. Each field but joint has a default.
+type RagdollPart = {
+	joint: string,
+	to: string?,
+	radius: number?,
+	swing: number?,
+	twist: number?,
+	mass: number?,
+}
+
 -- A path on the navmeshes (see docs/ai/navigation.md#scripts): found to the goal, partial to the reachable point
 -- nearest it, or failed off every navmesh, and its corners from the start to its end.
 type NavPath = {

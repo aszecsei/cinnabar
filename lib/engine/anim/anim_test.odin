@@ -13,14 +13,19 @@ import "core:testing"
 import "cinnabar:core"
 import "cinnabar:core/jobs"
 import "cinnabar:core/luau"
+import core_physics "cinnabar:core/physics"
+import physics_host "cinnabar:core/physics/host"
+import physics_jolt "cinnabar:core/physics/jolt"
+import physics_null "cinnabar:core/physics/null"
 import script_host "cinnabar:core/script"
 import "cinnabar:engine/asset"
 import format "cinnabar:engine/asset/format"
 import "cinnabar:engine/ecs"
+import "cinnabar:engine/physics"
 import "cinnabar:engine/script"
 
-// The scheduler is a singleton, and the test runner runs tests on several threads.
-@(private = "file")
+// The scheduler and the physics backends are singletons, and the test runner runs tests on several threads.
+@(private)
 lock: sync.Mutex
 
 @(private = "file")
@@ -32,7 +37,15 @@ IDLE :: "33333333333333333333333333333333"
 @(private = "file")
 GRAPH :: "44444444444444444444444444444444"
 
-@(private = "file")
+// Backend is the physics backend that a test's world steps with, if any.
+@(private)
+Backend :: enum {
+	None,
+	Null,
+	Jolt,
+}
+
+@(private)
 Fixture :: struct {
 	frame:     virtual.Arena,
 	platform:  core.Platform_API,
@@ -40,6 +53,10 @@ Fixture :: struct {
 	cache:     string,
 	assets:    asset.Assets,
 	animation: State,
+	// With a backend: its host table and the physics, which each tick moves the ragdolls' parts and steps.
+	backend:   Backend,
+	host:      core_physics.Host,
+	physics:   physics.State,
 	// With scripts: the runtime, the entity that Test.entity gives, and what Test.report reported, with the tick.
 	scripts:   bool,
 	runtime:   script.Runtime,
@@ -47,26 +64,28 @@ Fixture :: struct {
 	reports:   [dynamic]string,
 }
 
-@(private = "file")
+@(private)
 guid :: proc(text: string) -> format.Guid {
 	g, _ := format.guid_parse(text)
 	return g
 }
 
-@(private = "file")
+@(private)
 near :: proc(a, b: f32) -> bool {
 	return abs(a - b) < 1e-4
 }
 
 // setup makes a world with the animation's components and system, and a cache of a skin of one joint, Root; a walk,
 // a clip of a second that moves Root 2 m along z with markers at 0.5 s; an idle that stands; and a graph of the
-// two, idle then walk while speed > 0.1, whose gaze turns Root to look at its target.
-@(private = "file")
-setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
+// two, idle then walk while speed > 0.1, whose gaze turns Root to look at its target. With a backend, it has physics
+// too.
+@(private)
+setup :: proc(t: ^testing.T, scripts := false, backend := Backend.None) -> ^Fixture {
 	sync.lock(&lock)
 	testing.expect(t, jobs.init())
 	f := new(Fixture)
 	testing.expect(t, virtual.arena_init_growing(&f.frame) == nil)
+	f.backend = backend
 	f.platform = {
 		frame_allocator = virtual.arena_allocator(&f.frame),
 		heap_allocator = runtime.heap_allocator(),
@@ -92,14 +111,25 @@ setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 		script_atom = script_host.atom,
 		script_direct_access = script_host.direct_access,
 	}
+	if backend != .None {
+		f.host = physics_host.table(runtime.heap_allocator())
+		api := physics_null.load(&f.host) if backend == .Null else physics_jolt.load(&f.host)
+		physics_host.bind(api)
+		f.platform.physics = api^
+	}
 	testing.expect(t, ecs.init(&f.world, &f.platform))
 	ecs.register_engine_components(&f.world.registry)
 	register_components(&f.world.registry)
+	physics.register_components(&f.world.registry)
 	cache, err := os.make_directory_temp("", "anim_test_*", context.allocator)
 	testing.expect(t, err == nil)
 	f.cache = cache
 	asset.init(&f.assets, &f.platform, asset.loose_cache(f.cache))
 	register(&f.animation, &f.world, &f.assets)
+	if backend != .None {
+		testing.expect(t, physics.init(&f.physics, &f.platform, assets = &f.assets))
+		physics.register(&f.physics, &f.world)
+	}
 	if scripts {
 		f.scripts = true
 		f.reports = make([dynamic]string)
@@ -268,12 +298,16 @@ setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 	return f
 }
 
-// register_test_scripts defines the Animation library, Test.entity, and Test.report, which keeps its arguments and the
+// register_test_scripts defines the Animation and Ragdoll libraries, the Physics library with a backend, Test.entity,
+// and Test.report, which keeps its arguments and the
 // tick that it ran in.
 @(private = "file")
 register_test_scripts :: proc(r: ^script.Runtime) {
 	f := (^Fixture)(context.user_ptr)
 	register_scripts(r, &f.animation)
+	if f.backend != .None {
+		physics.register_scripts(r, &f.physics)
+	}
 	script.define(r, "Test.entity", proc(L: ^luau.State) -> c.int {
 		script.push_entity(L, (^Fixture)(context.user_ptr).entity)
 		return 1
@@ -290,11 +324,15 @@ register_test_scripts :: proc(r: ^script.Runtime) {
 	})
 }
 
-@(private = "file")
+@(private)
 teardown :: proc(t: ^testing.T, f: ^Fixture) {
 	if f.scripts {
 		script.destroy(&f.runtime)
 		delete(f.reports)
+	}
+	if f.backend != .None {
+		physics.destroy(&f.physics)
+		testing.expect_value(t, f.platform.physics.world_destroy_all(), 0)
 	}
 	destroy(&f.animation)
 	asset.destroy(&f.assets)
@@ -308,18 +346,22 @@ teardown :: proc(t: ^testing.T, f: ^Fixture) {
 	sync.unlock(&lock)
 }
 
-@(private = "file")
+@(private)
 write_blob :: proc(t: ^testing.T, f: ^Fixture, name: string, data: []byte) {
 	path := fmt.tprintf("%s/%s.blob", f.cache, name)
 	testing.expect(t, os.write_entire_file(path, data) == nil)
 }
 
-// frame runs a frame of n fixed ticks as the frame code does, ending halfway into the next tick.
-@(private = "file")
+// frame runs a frame of n fixed ticks as the frame code does, ending halfway into the next tick. With a backend, each
+// tick moves the ragdolls' parts and steps the physics after the scripts.
+@(private)
 frame :: proc(f: ^Fixture, n: int) {
 	free_all(f.platform.frame_allocator)
 	prepare(&f.animation, &f.world)
 	begin_frame(&f.animation)
+	if f.backend != .None {
+		physics.begin_frame(&f.physics)
+	}
 	clock := &f.world.clock
 	// To halfway into the tick after the n-th: a tick's length in nanoseconds is rounded.
 	end :=
@@ -335,14 +377,19 @@ frame :: proc(f: ^Fixture, n: int) {
 			script.fixed_update(&f.runtime, &it, {})
 		}
 		ecs.update_transforms(&f.world)
+		if f.backend != .None {
+			tick_ragdolls(&f.animation, &f.world)
+			physics.tick(&f.physics, &f.world)
+		}
 		if f.scripts {
 			send_events(&f.animation, &f.world, &f.runtime)
 			script.fixed_events(&f.runtime)
 		}
+		ecs.update_transforms(&f.world)
 	}
 }
 
-@(private = "file")
+@(private)
 spawn :: proc(f: ^Fixture, a: Animator, root_motion := false) -> ecs.Entity {
 	e := ecs.spawn(&f.world)
 	ecs.add(&f.world, e, ecs.Transform{rotation = 1, scale = 1})

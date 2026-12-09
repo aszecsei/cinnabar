@@ -4,7 +4,9 @@
 # alone. They face +x, so the camera sees them from the side. The near one walks over a green hill of two 10 degree
 # slopes, which starts 4.2 m in front of it. Its Ik_Targets put its feet on the ground and turn its head to the camera,
 # from rays that fox_walker casts down (see docs/animation/design.md#inverse-kinematics). The floor and the slopes have
-# colliders for those rays. I plays the intro cutscene, which possesses the walking fox and the running one, through the
+# colliders for those rays and for the walking fox's ragdoll: R knocks the fox over, and it gets up again after a few
+# seconds (see docs/physics/design.md#ragdolls). The floor is 24 m square, so the walk stays on it when the fox gets up
+# facing another way. I plays the intro cutscene, which possesses the walking fox and the running one, through the
 # camera's intro_player behaviour (see docs/cinematics/scripts.md), and hides the HUD while it plays. The intro walks
 # the fox 4 m from where it stands, which from its start is the flat floor before the hill. Positions are raw
 # World_Position values in units of 2^-24 m. The editor writes this file; see docs/editor/document-and-scenes.md#scenes.
@@ -115,7 +117,7 @@ name = "Floor"
 component 1 Transform
 	position = [2516582400033554432, -838861, 0]
 	rotation = [0, 0, 0, 1]
-	scale = [12, 0.1, 8]
+	scale = [24, 0.1, 24]
 component 33 Mesh_Renderer
 	mesh = $89fc38c8aa19f0cf0cc161d2ab5e015b
 	materials.0 = $a120bc6f08344b128690c05eac5a2125
