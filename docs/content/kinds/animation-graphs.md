@@ -4,7 +4,8 @@ Animation graphs are `.animation_graph` text files in the content roots. A graph
 - parameters that gameplay sets;
 - the clips that it plays, each with the events at its times;
 - a state machine whose states each play a clip or a blend of clips, with transitions that cross-fade between them;
-- layers over the base state machine, each a state machine that poses part of the skeleton, by a mask of its joints, or adds its clips' motion.
+- layers over the base state machine, each a state machine that poses part of the skeleton, by a mask of its joints, or adds its clips' motion;
+- inverse kinematics goals, which turn the presented pose's legs, arms or head toward targets that gameplay gives.
 
 Clips are the Animation sub-assets of models (see [Skins and animations](skins-and-animations.md#animations)). `just animation_graphs` runs `cook animation_graphs --cache build/<target>/content --config dev|release --root game=<content root> --root engine=lib/engine/content`. The daemon cooks graphs like any other kind (`tools/cook/animation_graphs.odin`).
 
@@ -70,11 +71,27 @@ node 4 state
 	motion = survey
 ```
 
+Inverse kinematics goals name the joints that they turn, and gameplay gives each its target ([Animation: Inverse kinematics](../../animation/design.md#inverse-kinematics)). These stand a hind foot on the ground, which moves the pelvis, and turn the head toward a point:
+
+```
+pelvis = "b_Hip_01"
+
+ik hind_left foot
+	root = "b_LeftLeg01_015"
+	middle = "b_LeftLeg02_016"
+	end = "b_LeftFoot01_017"
+	foot_height = 0.09
+ik head look_at
+	joint = "b_Head_05"
+	limit = 60
+```
+
 ## The text
 
 - **The first line** is `animation_graph 1`. A `#` starts a comment, except inside quotes.
 - **`entry = <state>`** is the state that the base layer starts in, one without a `layer`. It is required.
 - **`root_motion = "<joint>"`** names the joint whose motion the graph reports as root motion. Without it, the graph reports none.
+- **`pelvis = "<joint>"`** names the joint that foot placement moves up and down. Without it, the feet's legs bend and the body stays.
 - **Parameters.** `param <name> float [<default>]`, `param <name> bool [true|false]` and `param <name> trigger` declare at most `MAX_ANIMATION_GRAPH_PARAMETERS` (16) parameters. A float starts at 0 and a bool at false, unless a default is given. A trigger is set for the graph's next tick only, so it has no default.
 - **Clips.** `clip <name> = $<guid>` names an Animation sub-asset. Each line indented under it is an event, `event <time> <name> [<argument>]...`, or its reference:
   - The time is in seconds from the clip's start.
@@ -88,6 +105,17 @@ node 4 state
   - `blend = override` poses the joints of its mask over the layers below; `blend = additive` adds its clips' differences from their references. The default is `override`.
   - `weight = <number>`, from 0 to 1, is the weight that the layer starts at, which gameplay changes. The default is 1.
   - `mask = <mask>` names the joints that it changes. Without one, it changes every joint.
+- **Inverse kinematics goals.** `ik <name> two_bone|look_at|foot` starts a goal, with `<field> = <value>` lines indented under it, at most `MAX_ANIMATION_GRAPH_IK` (8). Gameplay finds a goal by its name, and the goals are solved in the order of their blocks, the feet first. A joint is a name in quotes, and a goal names a joint once. A direction is `[x, y, z]` in the model's space, and not zero.
+
+  | Goal | Field | Values | Default |
+  |---|---|---|---|
+  | `two_bone` | `root`, `middle`, `end` | Joints, each an ancestor of the next. | required |
+  | | `pole` | The direction that the middle joint bends toward where the pose holds the chain straight and the target gives none. | `[0, 0, 1]` |
+  | `foot` | `root`, `middle`, `end`, `pole` | As `two_bone`'s: the leg from the hip to the ankle. | as `two_bone`'s |
+  | | `foot_height` | The end joint's least height over the ground, in meters, from 0. | 0 |
+  | `look_at` | `joint` | The joint that turns. | required |
+  | | `forward` | The direction that the joint looks along at rest. | `[0, 0, 1]` |
+  | | `limit` | The largest turn from the pose, in degrees, from 0 to 180. | 180 |
 - **Nodes.** `node <id> <kind>` starts a node, with an ID above 0 that no other node has. Its block is the `<field> = <value>` lines indented under it. Every node may have a `position`, where an editor draws it, which the cooker does not read.
 
 | Node | Field | Values | Default |
@@ -119,21 +147,23 @@ An `Animation_Graph_Blob` (`lib/engine/asset/format/animation_graph.odin`) holds
 - **Conditions.**
 - **Layers**, the base first, with its entry, `NONE` for a mask, and a weight of 1. Each has its name's hash, its blend, its mask, its weight, and its runs of the states and of the transitions from `any`. A layer's states are together, in the layers' order.
 - **Masks**, each with its run of **mask joints**: a joint's name and its weight. The skin's joints are not known to the cooker, so the game gives each joint its weight when it loads the graph.
+- **Inverse kinematics goals**, an `Animation_Graph_Ik` each: its name and hash, its kind, the names of its three joints (a look-at's second and third are empty), its direction, its limit in radians and its foot height. The game finds the joints in the skin when it loads the graph. The blob also has the pelvis joint's name, or an empty one.
 
 A state and a transition keep their node's ID, which an editor or a debugger names them by. The view checks every index between the records, and that a transition stays in its layer.
 
 - **Problems** have their line. They include:
   - an unknown name;
-  - a state, parameter, clip, layer or mask named twice, or a joint that a mask names twice;
+  - a state, parameter, clip, layer, mask or inverse kinematics goal named twice, or a joint that a mask names twice;
   - two names with the same hash;
   - a condition that does not fit its parameter's kind;
   - a blend's inputs out of number;
   - a transition to its own state, or to a state of another layer, at its `to` line;
   - an entry that is not a state of its layer;
-  - more layers than `MAX_ANIMATION_GRAPH_LAYERS`;
-  - a weight outside 0 to 1, or a blend other than `override` or `additive`.
+  - more layers than `MAX_ANIMATION_GRAPH_LAYERS`, or more goals than `MAX_ANIMATION_GRAPH_IK`;
+  - a weight outside 0 to 1, or a blend other than `override` or `additive`;
+  - an inverse kinematics goal without a joint that its kind has, with a field of another kind, with a joint that is not in quotes or that it names twice, with a direction that is not three numbers or is zero, with a limit outside 0 to 180, or with a foot height below 0.
 
   A graph with a problem keeps its old blob, so the running game keeps the last good version.
-- **The cooker does not read the clips' blobs.** A marker past its clip's end, and a root motion joint or a mask's joint that the skin does not have, are found when the game loads the graph.
+- **The cooker does not read the clips' blobs.** A marker past its clip's end, and a root motion joint, a mask's joint, a goal's joint or the pelvis that the skin does not have, are found when the game loads the graph. So is a goal's chain whose joints are not each an ancestor of the next.
 - **The cache key** covers the cooker version, the layout, the source path, the source and the GUID. The graph depends on its clips.
-- **The editor** opens a graph in the [animation graph editor](../../editor/animation-graph-editor.md#animation-graph-editor). It shows a clip's reference, and keeps the layers' and masks' blocks as their text has them, but does not edit them. **New Animation Graph** makes one from a template: a speed parameter and one state, whose clip's GUID the author fills in.
+- **The editor** opens a graph in the [animation graph editor](../../editor/animation-graph-editor.md#animation-graph-editor). It shows a clip's reference, and keeps the layers', masks' and inverse kinematics goals' blocks and the `pelvis` line as their text has them, but does not edit them. **New Animation Graph** makes one from a template: a speed parameter and one state, whose clip's GUID the author fills in.

@@ -4,7 +4,7 @@ import "core:math"
 import "core:testing"
 
 // test_graph is a blob of two states, idle and a blend of walk and run, and over them an additive layer of one state
-// under a mask, at the runtime's alignment.
+// under a mask, with a foot and a look-at, at the runtime's alignment.
 @(private = "file")
 test_graph :: proc() -> []byte {
 	walk, _ := guid_parse(TEST_GUID)
@@ -12,6 +12,7 @@ test_graph :: proc() -> []byte {
 		key         = 7,
 		entry       = 0,
 		root_motion = "Root",
+		pelvis      = "Hips",
 		parameters  = {
 			{name = "speed", kind = .Float},
 			{name = "look", kind = .Trigger},
@@ -113,6 +114,23 @@ test_graph :: proc() -> []byte {
 				joints = {{name = "Neck", weight = 1}, {name = "Spine", weight = 0.4}},
 			},
 		},
+		ik          = {
+			{
+				name = "left_foot",
+				kind = .Foot,
+				joints = {"Thigh", "Shin", "Ankle"},
+				direction = {0, 0, 1},
+				limit = math.PI,
+				foot_height = 0.08,
+			},
+			{
+				name = "gaze",
+				kind = .Look_At,
+				joints = {"Head", "", ""},
+				direction = {0, 0, 1},
+				limit = 1,
+			},
+		},
 		source_path = "game/animations/fox.animation_graph",
 	}
 	return aligned(animation_graph_write(contents, context.temp_allocator))
@@ -128,6 +146,7 @@ animation_graph_blobs_round_trip :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, blob.header.key, 7)
 	testing.expect_value(t, blob_string(data, blob.root_motion), "Root")
+	testing.expect_value(t, blob_string(data, blob.pelvis), "Hips")
 	testing.expect_value(
 		t,
 		blob_string(data, blob.source_path),
@@ -202,6 +221,17 @@ animation_graph_blobs_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, points[states[1].first_point + 1].threshold, 3)
 	testing.expect_value(t, states[1].enter_event, 2)
 	testing.expect(t, bool(states[0].loop))
+
+	ik := animation_graph_ik(data, blob)
+	testing.expect_value(t, len(ik), 2)
+	testing.expect_value(t, ik[0].kind, Animation_Graph_Ik_Kind.Foot)
+	testing.expect_value(t, ik[0].hash, animation_graph_hash("left_foot"))
+	testing.expect_value(t, blob_string(data, ik[0].joints[1]), "Shin")
+	testing.expect_value(t, ik[0].foot_height, 0.08)
+	testing.expect_value(t, ik[1].kind, Animation_Graph_Ik_Kind.Look_At)
+	testing.expect_value(t, blob_string(data, ik[1].joints[0]), "Head")
+	testing.expect_value(t, ik[1].joints[2].size, 0)
+	testing.expect_value(t, ik[1].limit, 1)
 }
 
 @(test)
@@ -271,6 +301,26 @@ animation_graph_blobs_with_bad_indices_are_refused :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "a mask's joint at a weight of %v", weight)
 	}
 	mask_joints[0].weight = 1
+
+	ik := animation_graph_ik(data, blob)
+	for limit in ([]f32{-0.1, 4, math.nan_f32()}) {
+		ik[1].limit = limit
+		_, ok = animation_graph_view(data)
+		testing.expectf(t, !ok, "a look-at's limit of %v", limit)
+	}
+	ik[1].limit = 1
+	ik[0].direction = {}
+	_, ok = animation_graph_view(data)
+	testing.expect(t, !ok, "a goal without a direction")
+	ik[0].direction = {0, 0, 1}
+	ik[0].foot_height = -1
+	_, ok = animation_graph_view(data)
+	testing.expect(t, !ok, "a foot below its joint")
+	ik[0].foot_height = 0.08
+	ik[1].joints[1] = ik[0].joints[1]
+	_, ok = animation_graph_view(data)
+	testing.expect(t, !ok, "a look-at that names a chain")
+	ik[1].joints[1] = {}
 
 	saved = clips[1].reference
 	clips[1].reference = 2

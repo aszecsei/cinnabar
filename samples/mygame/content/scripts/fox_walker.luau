@@ -6,9 +6,17 @@
 -- down. The graph only reports what it did: this behaviour moves the fox, and logs the graph's events, its footsteps and
 -- its states' entries and exits.
 --
+-- It keeps the fox on the ground and gives the graph's inverse kinematics its goals (see
+-- docs/animation/design.md#inverse-kinematics). Each tick, a ray down from above the fox puts it at the ground's
+-- height, and a ray under each paw gives that foot's goal the ground there, where it hits and the way that it faces. A
+-- foot over no ground lets go of its goal. While it stands, the fox turns its neck and head to the camera, as the head
+-- layer goes down; while it walks, it lets go, and the head layer looks about.
+--
 -- It also gives the fox a ragdoll (see docs/physics/design.md#ragdolls), whose bodies follow its bones while it walks.
--- R knocks it over: the ragdoll simulates, and a knock to its chest the tick after topples it onto the floor. After a
--- few seconds, or on R again, the pose blends from where it lies back to the animation, and it walks on from there.
+-- The rays look for the Default layer only, so they pass through those bodies. R knocks the fox over: the ragdoll
+-- simulates, the goals let go, and a knock to its chest the tick after topples it onto the floor. After a few seconds,
+-- or on R again, the pose blends from where it lies back to the animation as the fox stands on the ground again, and it
+-- walks on from there.
 local FoxWalker = Behaviour.define("FoxWalker", {
 	-- Meters a second at the top of a cycle, which the graph reaches its run at.
 	top_speed = Field.number(3),
@@ -20,6 +28,8 @@ local FoxWalker = Behaviour.define("FoxWalker", {
 	limit = Field.number(24),
 	-- How fast the head layer's weight moves, from 0 to 1, a second.
 	gaze_rate = Field.number(2),
+	-- The name of the entity that the fox looks at while it stands.
+	look_at = Field.string("Camera"),
 	-- Seconds it lies as a ragdoll before it gets up, and the seconds that getting up blends over.
 	lie = Field.number(3),
 	get_up = Field.number(0.8),
@@ -49,6 +59,17 @@ local RAGDOLL = {
 	{ joint = "b_RightLeg02_020", radius = 0.03 },
 }
 
+-- Where each paw is on the ground, from the fox's position: meters along its right and along its forward.
+local FEET = {
+	{ goal = "hind_left", right = -0.07, forward = -0.33 },
+	{ goal = "hind_right", right = 0.07, forward = -0.33 },
+	{ goal = "front_left", right = -0.07, forward = 0.18 },
+	{ goal = "front_right", right = 0.07, forward = 0.18 },
+}
+-- A ray starts this far above the fox and goes down twice as far, so it finds ground a slope's height above or below.
+local ABOVE = vector.create(0, 0.5, 0)
+local DOWN = vector.create(0, -1, 0)
+
 function FoxWalker:start()
 	self.home = self.entity.transform.position
 	self.facing = self.entity.transform.rotation
@@ -61,6 +82,8 @@ function FoxWalker:start()
 	self.logged = 0
 	self.looked = false
 	self.gaze = 0
+	-- The layers that the rays look for: not the ragdoll's, whose bodies follow the fox's bones.
+	self.ground_layers = Physics.layers("Default")
 end
 
 function FoxWalker:update(dt: number)
@@ -69,27 +92,24 @@ function FoxWalker:update(dt: number)
 	end
 end
 
--- ragdoll builds the ragdoll once the graph has loaded, knocks the fox over on R and gets it up again, and is whether
--- the ragdoll has the fox, so that it does not walk.
-function FoxWalker:ragdoll(dt: number): boolean
+-- ragdoll builds the ragdoll once the graph has loaded, knocks the fox over on R and gets it up again. It is the
+-- ragdoll's state then, or nil before the ragdoll is built.
+function FoxWalker:ragdoll(dt: number): string?
 	if not self.built then
 		self.built = Ragdoll.build(self.entity, RAGDOLL, "Ragdoll")
-		return false
+		return nil
 	end
 	local toggle = self.toggle
 	self.toggle = false
 	local state = Ragdoll.state(self.entity)
-	if state == "animated" then
-		if toggle then
-			Ragdoll.simulate(self.entity)
-			-- It gets up standing, and starts its cycle again from there.
-			Animation.set_float(self.entity, "speed", 0)
-			self.clock = 0
-			self.knocked = false
-			self.lying = 0
-			return true
-		end
-		return false
+	if state == "animated" and toggle then
+		Ragdoll.simulate(self.entity)
+		-- It gets up standing, and starts its cycle again from there. Its goals let go while it lies.
+		Animation.set_float(self.entity, "speed", 0)
+		self.clock = 0
+		self.knocked = false
+		self.lying = 0
+		self:let_go()
 	elseif state == "simulated" then
 		-- The parts are dynamic from the tick after simulate, so the knock waits a tick.
 		if not self.knocked then
@@ -105,11 +125,17 @@ function FoxWalker:ragdoll(dt: number): boolean
 			Ragdoll.blend(self.entity, self.get_up)
 		end
 	end
-	return true
+	return Ragdoll.state(self.entity)
 end
 
 function FoxWalker:fixed_update(dt: number)
-	if self:ragdoll(dt) then
+	local ragdoll = self:ragdoll(dt)
+	if ragdoll == "simulated" then
+		return
+	elseif ragdoll == "blending" then
+		-- Getting up, it stands on the ground, so the pose that it blends to has its feet there.
+		self:stand()
+		self:look(1 - self.gaze)
 		return
 	end
 	self.clock += dt
@@ -136,6 +162,58 @@ function FoxWalker:fixed_update(dt: number)
 			self.walked = 0
 			self.entity:teleport(self.home, self.facing)
 		end
+	end
+	self:stand()
+	self:look(1 - self.gaze)
+end
+
+-- Puts the fox at the height of the ground under it, and each foot's goal on the ground under its paw. move and
+-- teleport change the Transform at once, so the goals, which the fox's Transform takes to its model space, are where
+-- the fox is now.
+function FoxWalker:stand()
+	local transform = self.entity.transform
+	local ground = Physics.raycast(transform.position + ABOVE, DOWN, 2 * ABOVE.y, self.ground_layers)
+	if ground then
+		self.entity:move(vector.create(0, (ground.position - transform.position).y, 0))
+	end
+	for _, foot in FEET do
+		local paw = transform.position + transform.right * foot.right + transform.forward * foot.forward + ABOVE
+		local hit = Physics.raycast(paw, DOWN, 2 * ABOVE.y, self.ground_layers)
+		if hit then
+			Animation.set_ik_target(self.entity, foot.goal, hit.position, hit.normal)
+		end
+		Animation.set_ik_weight(self.entity, foot.goal, if hit then 1 else 0)
+	end
+end
+
+-- Turns the fox's neck and head toward the entity that it looks at: the head by weight, and the neck by half of it.
+function FoxWalker:look(weight: number)
+	local target = World.find(self.look_at)
+	local transform = if target then target.transform else nil
+	if transform then
+		Animation.set_ik_target(self.entity, "neck", transform.position)
+		Animation.set_ik_target(self.entity, "head", transform.position)
+	else
+		weight = 0
+	end
+	Animation.set_ik_weight(self.entity, "neck", weight * 0.5)
+	Animation.set_ik_weight(self.entity, "head", weight)
+end
+
+-- let_go lets go of the feet's and the head's goals, so the pose is the graph's.
+function FoxWalker:let_go()
+	for _, foot in FEET do
+		Animation.set_ik_weight(self.entity, foot.goal, 0)
+	end
+	Animation.set_ik_weight(self.entity, "neck", 0)
+	Animation.set_ik_weight(self.entity, "head", 0)
+end
+
+-- A cutscene that possesses the fox stops this behaviour, and moves the fox on its own path: the feet and the head let
+-- go, so the goals of where the fox stood do not move with it.
+function FoxWalker:on_disable()
+	if self.entity:is_alive() then
+		self:let_go()
 	end
 end
 

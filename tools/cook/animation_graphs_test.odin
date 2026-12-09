@@ -1,6 +1,7 @@
 package cook
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:os"
 import "core:slice"
@@ -197,6 +198,47 @@ layers_parse_with_their_states_masks_and_references :: proc(t: ^testing.T) {
 }
 
 @(test)
+ik_goals_parse_with_their_joints_and_defaults :: proc(t: ^testing.T) {
+	g, problems := animation_graph_parse(
+		#load("testdata/animation_graphs/ik.animation_graph", string),
+		context.temp_allocator,
+	)
+	testing.expectf(t, len(problems) == 0, "problems: %v", problems)
+	if len(problems) != 0 {
+		return
+	}
+	testing.expect_value(t, g.pelvis, "b_Hip_01")
+	testing.expect_value(t, len(g.ik), 4)
+	if len(g.ik) != 4 {
+		return
+	}
+	left, right, reach, gaze := g.ik[0], g.ik[1], g.ik[2], g.ik[3]
+	testing.expect_value(t, left.kind, format.Animation_Graph_Ik_Kind.Foot)
+	testing.expect_value(
+		t,
+		left.joints,
+		[3]string{"b_LeftLeg01_015", "b_LeftLeg02_016", "b_LeftFoot01_017"},
+	)
+	testing.expect_value(t, left.foot_height, 0.16)
+	// A chain bends toward +z, the model's forward, without a pole.
+	testing.expect_value(t, left.direction, [3]f32{0, 0, 1})
+	testing.expect_value(t, right.name, "right_foot")
+	testing.expect_value(t, reach.kind, format.Animation_Graph_Ik_Kind.Two_Bone)
+	testing.expect_value(t, reach.direction, [3]f32{0, 0, -1})
+	testing.expect_value(t, gaze.kind, format.Animation_Graph_Ik_Kind.Look_At)
+	testing.expect_value(t, gaze.joints, [3]string{"b_Head_05", "", ""})
+	// A look-at looks along +z at rest without a forward, and its limit is in degrees.
+	testing.expect_value(t, gaze.direction, [3]f32{0, 0, 1})
+	testing.expect(t, abs(gaze.limit - math.PI / 3) < 1e-6)
+
+	written := format.animation_graph_write(g, context.temp_allocator)
+	data, _ := mem.alloc_bytes(len(written), format.BLOB_ALIGN, context.temp_allocator)
+	copy(data, written)
+	_, ok := format.animation_graph_view(data)
+	testing.expect(t, ok)
+}
+
+@(test)
 an_unsaved_graphs_problems_name_its_file_and_its_lines :: proc(t: ^testing.T) {
 	cache, err := os.make_directory_temp("", "animation_graph_check_*", context.allocator)
 	testing.expect(t, err == nil)
@@ -350,6 +392,39 @@ animation_graph_mistakes_are_problems_at_their_lines :: proc(t: ^testing.T) {
 			28,
 		},
 		{HEAD + "node 2 state\n\tname = u\n\tlayer = nowhere\n\tmotion = c\n", 12},
+		{HEAD + "pelvis = b_Hip\n", 10},
+		{HEAD + "ik\n", 10},
+		{HEAD + "ik g elbow\n", 10},
+		{HEAD + "ik g look_at\n", 10},
+		{HEAD + "ik g look_at\n\tjoint = head\n", 11},
+		{HEAD + "ik g look_at\n\tjoint = \"h\"\n\tlimit = 200\n", 12},
+		{HEAD + "ik g look_at\n\tjoint = \"h\"\n\tforward = 1\n", 12},
+		{HEAD + "ik g look_at\n\tjoint = \"h\"\n\troot = \"r\"\n", 12},
+		{HEAD + "ik g two_bone\n\troot = \"a\"\n\tmiddle = \"b\"\n", 10},
+		{HEAD + "ik g two_bone\n\troot = \"a\"\n\tmiddle = \"a\"\n\tend = \"c\"\n", 12},
+		{
+			HEAD +
+			"ik g two_bone\n\troot = \"a\"\n\tmiddle = \"b\"\n\tend = \"c\"\n\tfoot_height = 1\n",
+			14,
+		},
+		{
+			HEAD +
+			"ik g foot\n\troot = \"a\"\n\tmiddle = \"b\"\n\tend = \"c\"\n\tpole = [0, 0, 0]\n",
+			14,
+		},
+		{
+			HEAD +
+			"ik g foot\n\troot = \"a\"\n\tmiddle = \"b\"\n\tend = \"c\"\n\tfoot_height = -1\n",
+			14,
+		},
+		{HEAD + "ik g look_at\n\tjoint = \"h\"\nik g look_at\n\tjoint = \"h\"\n", 12},
+		{
+			HEAD +
+			"ik a look_at\n\tjoint = \"h\"\nik b look_at\n\tjoint = \"h\"\nik c look_at\n\tjoint = \"h\"\n" +
+			"ik d look_at\n\tjoint = \"h\"\nik e look_at\n\tjoint = \"h\"\nik f look_at\n\tjoint = \"h\"\n" +
+			"ik g look_at\n\tjoint = \"h\"\nik h look_at\n\tjoint = \"h\"\nik i look_at\n\tjoint = \"h\"\n",
+			26,
+		},
 		{HEAD + UP + "node 3 transition\n\tfrom = a\n\tto = u\n\twhen = go\n", 18},
 		{
 			"animation_graph 1\nentry = u\nclip c = $00112233445566778899aabbccddeeff\nnode 1 state\n\tname = a\n\tmotion = c\n" +
@@ -381,7 +456,7 @@ animation_graph_problems_say_what_a_line_can_be :: proc(t: ^testing.T) {
 		{
 			HEAD + "param f float\n\tsize = 2\n",
 			8,
-			"an indented line belongs to a `clip`, a `mask`, a `layer` or a `node`",
+			"an indented line belongs to a `clip`, a `mask`, a `layer`, an `ik` or a `node`",
 		},
 		{
 			HEAD + "clip d = $00112233445566778899aabbccddeeff\n\treference\n",

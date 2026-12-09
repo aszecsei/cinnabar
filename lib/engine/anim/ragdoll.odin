@@ -16,7 +16,7 @@ import "cinnabar:engine/physics"
 // While the Animator animates, the bodies are kinematic and follow their joints. While the ragdoll simulates, they are
 // dynamic, and they pose their joints. A blend then moves the pose back to the animation.
 
-RAGDOLL_ID :: ecs.Component_Id(82)
+RAGDOLL_ID :: ecs.Component_Id(83)
 
 // A ragdoll has at most this many parts, so it fits in a component.
 MAX_RAGDOLL_PARTS :: 16
@@ -179,6 +179,7 @@ build_ragdoll :: proc(
 		&table,
 		a,
 		ecs.has(w, owner, Root_Motion),
+		ecs.get(w, owner, Ik_Targets),
 		1,
 		allocator,
 	); posed_ok && len(posed.locals) == len(joints) {
@@ -370,6 +371,7 @@ tick_ragdolls :: proc(s: ^State, w: ^ecs.World) {
 		entities := ecs.entities(view)
 		animators := ecs.column(view, 1, Animator)
 		motions := ecs.column(view, 2, Root_Motion)
+		targets := ecs.column(view, 3, Ik_Targets)
 		for &rd, i in ecs.column(view, 0, Ragdoll) {
 			owner := entities[i]
 			// The animation's weight over the ragdoll's pose.
@@ -386,7 +388,15 @@ tick_ragdolls :: proc(s: ^State, w: ^ecs.World) {
 					weight = blend_weight(state)
 				}
 			}
-			p := pose_animator(s, &table, &animators[i], motions != nil, 1, allocator) or_continue
+			p := pose_animator(
+				s,
+				&table,
+				&animators[i],
+				motions != nil,
+				&targets[i] if targets != nil else nil,
+				1,
+				allocator,
+			) or_continue
 			if len(p.joints) != int(rd.joint_count) {
 				continue
 			}

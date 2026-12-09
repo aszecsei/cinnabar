@@ -11,18 +11,19 @@ import "cinnabar:engine/physics"
 import "cinnabar:engine/script"
 
 // The Animation library that scripts see (see docs/animation/design.md#scripts): an Animator's parameters and its
-// layers' weights by name, its base layer's state, and its root motion in the world. A behaviour gets the graph's
-// events as on_animation_event.
+// layers' weights by name, its base layer's state, its root motion in the world, and its inverse kinematics goals'
+// targets. A behaviour gets the graph's events as on_animation_event.
 
 @(private = "file")
 REGISTRY_KEY :: "cinnabar.anim"
 
-// register_scripts defines the Animation library, which reaches s, and exposes Animator and Root_Motion. A game's
-// Register_Proc calls it, so init and every reload define them again.
+// register_scripts defines the Animation library, which reaches s, and exposes Animator, Root_Motion and Ik_Targets. A
+// game's Register_Proc calls it, so init and every reload define them again.
 register_scripts :: proc(r: ^script.Runtime, s: ^State) {
 	script.set_registry_pointer(r, REGISTRY_KEY, s)
 	script.expose(r, Animator, DEFAULT_ANIMATOR)
 	script.expose(r, Root_Motion)
+	script.expose(r, Ik_Targets)
 
 	script.define(r, "Animation.set_float", proc(L: ^luau.State) -> c.int {
 			a, index, ok := parameter_args(L, .Float, write = true)
@@ -104,6 +105,36 @@ register_scripts :: proc(r: ^script.Runtime, s: ^State) {
 			luau.pushnumber(L, f64(yaw))
 			return 2
 		}, "(entity: Entity) -> (vector, number)")
+	script.define(r, "Animation.set_ik_target", proc(L: ^luau.State) -> c.int {
+			t, index, kind, ok := ik_args(L)
+			if !ok {
+				return 0
+			}
+			w := script.runtime_of(L).world
+			transform := ecs.TRANSFORM_IDENTITY
+			if p := ecs.get(w, script.check_entity(L, 1), ecs.Transform); p != nil {
+				transform = p^
+			}
+			position := model_point(transform, script.check_position(L, 3))
+			direction: [3]f32
+			if !luau.isnoneornil(L, 4) {
+				direction = model_direction(
+					transform,
+					script.check_vector(L, 4),
+					normal = kind == .Foot,
+				)
+			}
+			set_ik_target(t, index, position, direction)
+			return 0
+		}, "(entity: Entity, goal: string, position: WorldPosition, direction: vector?) -> ()")
+	script.define(r, "Animation.set_ik_weight", proc(L: ^luau.State) -> c.int {
+			t, index, _, ok := ik_args(L)
+			if !ok {
+				return 0
+			}
+			set_ik_weight(t, index, f32(luau.L_checknumber(L, 3)))
+			return 0
+		}, "(entity: Entity, goal: string, weight: number) -> ()")
 
 	script.define(
 		r,
@@ -287,6 +318,36 @@ parameter_args :: proc(
 	}
 	if found != kind {
 		script.raise(L, fmt.tprintf("the parameter %s is a %v, not a %v", name, found, kind))
+	}
+	return
+}
+
+// ik_args reads the entity and an inverse kinematics goal's name, and gives the entity's Ik_Targets and the goal. It
+// raises an error for an entity without an Ik_Targets, and for a name that the graph does not have. While the graph
+// loads, or if it cannot load, it is not ok, and the call does nothing.
+@(private = "file")
+ik_args :: proc(
+	L: ^luau.State,
+) -> (
+	t: ^Ik_Targets,
+	index: int,
+	kind: format.Animation_Graph_Ik_Kind,
+	ok: bool,
+) {
+	a := animator_arg(L)
+	e := script.check_entity(L, 1)
+	t = ecs.get(script.runtime_of(L).world, e, Ik_Targets)
+	if t == nil {
+		script.raise(L, fmt.tprintf("entity %v has no IkTargets", e))
+	}
+	name := luau.L_checkstring(L, 2)
+	s := state_of(L)
+	if _, ready := ready_graph(s, a); !ready {
+		return
+	}
+	index, kind, ok = ik_goal(s, a, string(name))
+	if !ok {
+		script.raise(L, fmt.tprintf("the entity's animation graph has no IK goal %s", name))
 	}
 	return
 }
