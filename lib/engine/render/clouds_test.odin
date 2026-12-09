@@ -473,6 +473,11 @@ run_cloud_frame :: proc(
 	f.lights = lf
 	prepass := add_render_pass(&g, "prepass", proc(_: ^Pass_Context) {}, nil)
 	depth(&g, prepass, f.depth, .Clear)
+	// The depth's copy for the compute queue, which add_queue_depth makes after the prepass.
+	f.queue_depth = create_texture(&g, {size = f.size, format = .R32_Float, label = "queue depth"})
+	copy := add_compute_pass(&g, "queue depth", proc(_: ^Pass_Context) {}, nil)
+	read(&g, copy, f.depth)
+	write(&g, copy, f.queue_depth)
 	ambient := Ambient {
 		constant = {0.3, 0.4, 0.6},
 	}
@@ -518,6 +523,13 @@ run_cloud_frame :: proc(
 				"%s is on the %v queue",
 				node.name,
 				node.queue,
+			)
+		case "world":
+			// The march reads the depth's copy, so the world pass draws on the depth beside it.
+			testing.expect(
+				t,
+				.Compute not_in node.wait_for,
+				"the world pass waits for the compute queue",
 			)
 		}
 	}

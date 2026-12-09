@@ -245,7 +245,7 @@ Gi_Restir_Frame :: struct {
 	previous: Restir_Reservoirs,
 	temporal: Restir_Reservoirs,
 	spatial:  Restir_Reservoirs,
-	// The filter's two textures, which its steps write in turn.
+	// The filter's two textures, which its steps before the last write in turn. The last writes Gi_Frame.filtered.
 	filtered: [2]Texture,
 	// A vendor's denoise in the filter's place, or nil.
 	denoise:  ^Gi_Denoise_Frame,
@@ -681,10 +681,17 @@ add_restir_denoise :: proc(rf: ^Gi_Restir_Frame) {
 			create_texture(g, {size = f.size, format = GI_FORMAT, label = "gi restir filtered"}),
 			create_texture(g, {size = f.size, format = GI_FORMAT, label = "gi restir filtered 2"}),
 		}
+		gf.filtered = history_texture(
+			g,
+			{size = f.size, format = GI_FORMAT, label = "gi restir filtered history"},
+		)
 	}
 	input := gf.diffuse.current
 	for i in 0 ..< params.filter_passes {
 		output := rf.filtered[i % 2]
+		if i == params.filter_passes - 1 && gf.filtered.current != 0 {
+			output = gf.filtered.current
+		}
 		filter := new_clone(
 			Restir_Step {
 				restir = rf,

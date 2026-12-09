@@ -303,6 +303,10 @@ import_texture :: proc(
 				node.resting == layout,
 				"render: a texture is imported twice with different resting uses",
 			)
+			assert(
+				node.sharing.layout == start,
+				"render: a texture is imported twice, with discard and without",
+			)
 			return Texture(i + 1)
 		}
 	}
@@ -782,12 +786,12 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 				}
 			}
 			s := &node.sharing
-			if s.touched &&
-			   pass.queue == .Compute &&
-			   s.layout != use.state.layout &&
-			   !compute_layout(s.layout) {
-				// The compute queue cannot leave this layout, as after a render pass, so the texture's last pass, on the
-				// graphics queue, changes it after its work (see share), and the wait for that queue orders the change.
+			if graphics_changes(s, pass.queue, use.state.layout, use.writes) {
+				// The texture's last pass, on the graphics queue, changes the layout after its work (see share), and
+				// the wait for that queue orders the change. After a read, the graphics queue's later reads in the new
+				// layout wait for nothing and need no barrier (see transition), in the shaders of any kind of pass,
+				// so the change holds back all of its later work. After a write, they wait for the compute queue. The
+				// graphics queue has not accessed the texture since.
 				last := &g.passes[s.last]
 				if last.after == nil {
 					last.after = make([dynamic]gpu.Texture_Barrier, g.allocator)
@@ -798,14 +802,16 @@ compute_barriers :: proc(g: ^Graph) -> bool {
 					gpu.Texture_Barrier {
 						node.texture,
 						before.sync,
-						use.state.sync,
+						use.writes ? use.state.sync : {.All},
 						before.access,
 						use.state.access,
 						before.layout,
 						use.state.layout,
 					},
 				)
-				s.states[.Graphics] = use.state
+				s.states[.Graphics] = {
+					layout = use.state.layout,
+				}
 			}
 			own := shared_use(&pass, pass_index, s, use)
 			if before, needed := transition(own, use.state); needed {
@@ -849,12 +855,33 @@ Share_Step :: struct {
 	concurrent: bool,
 }
 
+// graphics_changes is whether the graphics queue changes a texture's layout for a use on the compute queue, after the
+// texture's last pass, which is on the graphics queue: when the compute queue cannot leave the layout, as after a
+// render pass, or when the use reads in a new layout what the graphics queue changed last and the compute queue has
+// not used since. The use waits for the graphics queue's change either way. In the second case, the graphics queue's
+// later reads in that layout then wait for nothing, where they would wait for the compute queue if it changed it.
+@(private = "file")
+graphics_changes :: proc(
+	s: ^Sharing,
+	queue: gpu.Queue,
+	layout: gpu.Texture_Layout,
+	writes: bool,
+) -> bool {
+	if !s.touched || queue != .Compute || layout == s.layout {
+		return false
+	}
+	return(
+		!compute_layout(s.layout) ||
+		(!writes && s.changer == .Graphics && .Compute not_in s.readers) \
+	)
+}
+
 // share moves a resource's sharing past a use on a queue, and gives what the use waits for. A use that changes the
 // contents or the layout waits for the other queue's reads since the last change, and for the last change. A read in
 // the same layout waits only for the last change, once, so reads on the two queues run side by side. A wait covers the
-// other queue's work so far, its reads too. The compute queue cannot change a texture from a layout of the graphics
-// queue's, so before a compute use, the graphics queue's last pass that used the texture changes it after its own work
-// (see compute_barriers): a change on the graphics queue, which the use waits for.
+// other queue's work so far, its reads too. Before some uses on the compute queue, the graphics queue's last pass that
+// used the texture changes its layout after its own work (see graphics_changes and compute_barriers): a change on the
+// graphics queue, which the use waits for.
 @(private)
 share :: proc(
 	s: ^Sharing,
@@ -865,7 +892,7 @@ share :: proc(
 	step: Share_Step,
 ) {
 	both := gpu.Queues{.Graphics, .Compute}
-	if s.touched && queue == .Compute && layout != s.layout && !compute_layout(s.layout) {
+	if graphics_changes(s, queue, layout, writes) {
 		s.layout, s.changer, s.unseen, s.readers = layout, .Graphics, {.Compute}, {}
 	}
 	step.found = s.layout

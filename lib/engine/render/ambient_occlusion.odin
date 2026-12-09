@@ -289,9 +289,10 @@ sync_ao_pipelines :: proc(r: ^Renderer, force: bool) {
 	)
 }
 
-// add_ao_passes adds the ambient occlusion's passes after the prepass, on the compute queue, and sets
-// Frame.ambient_occlusion to the denoiser's result, which the forward pass reads. Without its pipelines or the blue
-// noise, or with off, it adds nothing. It reads f.post, so it runs after begin_post.
+// add_ao_passes adds the ambient occlusion's passes after the prepass, and sets Frame.ambient_occlusion to the
+// denoiser's result, which the forward pass reads. They run on the compute queue, or on the graphics queue when the
+// world pass reads last frame's light, so the world pass waits for nothing on the compute queue (see light_lag.odin).
+// Without its pipelines or the blue noise, or with off, it adds nothing. It reads f.post, so it runs after begin_post.
 @(private)
 add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 	r := f.renderer
@@ -323,7 +324,7 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		frame         = f,
 		search        = a.searches[settings.technique].pipeline,
 		names         = {"gtao depth", AO_SEARCH_LABELS[settings.technique], "gtao denoise"},
-		queue         = .Compute,
+		queue         = f.light_lag ? .Graphics : .Compute,
 		size          = f.size,
 		depth         = f.queue_depth != 0 ? f.queue_depth : f.depth,
 		stencil       = f.queue_stencil,
@@ -354,7 +355,7 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		noise_slice = temporal ? f.state.ao_frame % BLUE_NOISE_SLICES : 0,
 		samples = AO_PARAMS[settings.technique][settings.level].samples,
 		steps = AO_PARAMS[settings.technique][settings.level].steps,
-		// Until the global illumination's passes are added, which set_ao_reach follows.
+		// set_ao_reach gives the reach of the technique that ran, once this is added.
 		reach = {meters = radius},
 	}
 	create_ao_textures(f.graph, af)

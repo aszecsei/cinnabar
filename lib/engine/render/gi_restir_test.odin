@@ -156,6 +156,7 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		&restir.filter,
 		&restir.guide,
 		&restir.guide_view,
+		&r.queue_depth,
 	}
 	for p in pipelines {
 		p.pipeline = platform.gpu_create_compute_pipeline({compute = code, label = "test"})
@@ -190,6 +191,9 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		denoised: bool,
 		reset:    bool,
 		guide:    Restir_Guide,
+		// Whether the forward pass read last frame's light, and what it waited for.
+		lag:      bool,
+		waits:    gpu.Queues,
 	}
 	run_frame :: proc(
 		t: ^testing.T,
@@ -242,12 +246,18 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 			return
 		}
 		f.ray_scene.accel = import_accel(&g, r.ray_scene.accel)
+		add_queue_depth(f)
 		add_gi_world_probes(f)
 		add_gi_passes(f)
-		// The forward pass reads the light on the graphics queue.
+		run.lag = lag_light(f)
+		// The forward pass reads the light on the graphics queue (see declare_lighting).
 		p := add_compute_pass(&g, "forward", proc(_: ^Pass_Context) {}, nil)
 		read(&g, p, f.gi_diffuse)
 		read(&g, p, f.gi_specular)
+		if run.lag {
+			read(&g, p, f.velocity)
+			read(&g, p, f.previous_depth)
+		}
 		keep_pass(&g, p)
 		run.passes = make(map[string]int, platform.frame_allocator)
 		for node in g.passes {
@@ -263,6 +273,11 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 			}
 		}
 		testing.expect(t, execute(&g), "the frame did not execute")
+		for node in g.passes {
+			if node.name == "forward" {
+				run.waits = node.wait_for
+			}
+		}
 		return
 	}
 
@@ -303,8 +318,11 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		// It takes one batch of hit shading, beside the world probes', and leaves room for the traced reflections.
 		testing.expect_value(t, run.batches, 2)
 		testing.expect(t, run.room)
-		// The reservoirs are last frame's from the second frame on.
+		// The reservoirs are last frame's from the second frame on, and so is the forward pass's light, which then
+		// waits for nothing on the compute queue.
 		testing.expect_value(t, run.valid, frame > 0)
+		testing.expect_value(t, run.lag, frame > 0)
+		testing.expect_value(t, run.waits, frame > 0 ? gpu.Queues{} : gpu.Queues{.Compute})
 		// The guide's keys are the world probes' boxes of this frame: with the camera at the origin, each level's first
 		// probe is half a box below it.
 		testing.expect_value(t, run.guide.level_count, GI_RESTIR_PARAMS[.Low].guide_levels)
@@ -315,10 +333,11 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 	}
 	testing.expect_value(t, r.view.gi.restir.frame, 3)
 
-	// Another level's reservoirs are of another size, and start over.
+	// Another level's reservoirs are of another size, and start over. Last frame's light is at the frame's size, and
+	// the forward pass still reads it.
 	settings.level = .Ultra
 	run := run_frame(t, r, &cache, instances, exposure, settings)
-	testing.expect(t, run.ran && !run.valid)
+	testing.expect(t, run.ran && !run.valid && run.lag)
 	testing.expect_value(
 		t,
 		run.passes["gi restir filter"],
@@ -335,6 +354,8 @@ restir_gi_runs_on_the_compute_queue_and_passes_validation :: proc(t: ^testing.T)
 		testing.expect_value(t, run.passes["gi denoise"], 1)
 		testing.expect_value(t, run.passes["gi restir filter"], 0)
 		testing.expect_value(t, run.reset, frame == 0)
+		// The denoiser's light is not a history, so the forward pass reads this frame's.
+		testing.expect(t, !run.lag)
 		free_all(platform.frame_allocator)
 	}
 	// A frame with the filter between starts the denoiser's history again.

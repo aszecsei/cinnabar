@@ -264,7 +264,9 @@ Frame_Constants :: struct {
 	previous_occlusion:           u32,
 	previous_occlusion_offset:    u32,
 	occlusion_phase:              u32,
-	_:                            u32,
+	// Whether this view finds its surfaces in last frame's light when Material_Push has last frame's depth: the
+	// camera's does, and the view model, the probes' captures and the previews do not (see light_lag.odin).
+	light_lag:                    u32,
 }
 
 // Material_Push matches Material_Push in material_common.hlsli: the forward pass's textures that exist only once the
@@ -290,6 +292,10 @@ Material_Push :: struct {
 	reflections:       u32,
 	// The aerial perspective volume, read only when Frame_Constants.aerial says so.
 	aerial:            u32,
+	// When the frame reads last frame's global illumination and reflections, the prepass's velocities and last frame's
+	// depth, and otherwise 0 (see light_lag.odin).
+	velocity:          u32,
+	previous_depth:    u32,
 }
 
 // Draw_Record matches Draw_Record in material_common.hlsli. material is its block's offset in the material table.
@@ -1796,6 +1802,7 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 	}
 	constants.gi = u32(f.gi != nil)
 	constants.reflections = u32(f.ssr != nil)
+	constants.light_lag = 1
 	soft_shadow_constants(&constants, f)
 	cube := sky_cube_reads(f)
 	constants.sky_cube_current, constants.sky_cube_previous = cube.current, cube.previous
@@ -1831,9 +1838,10 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		c := constants
 		views[v].first_draw = u32(v * sf.draws_per_view)
 		views[v].offset = constants.camera_offset
-		// Only the camera's surfaces are in the reflections' texture.
+		// Only the camera's surfaces are in the reflections' texture and the global illumination's.
 		if v != VIEW_CAMERA {
 			c.reflections = 0
+			c.light_lag = 0
 		}
 		// The soft shadows' noise needs temporal AA's history, which only the camera's views have.
 		if v != VIEW_CAMERA && v != VIEW_VIEW_MODEL {
@@ -3392,6 +3400,10 @@ material_push :: proc(f: ^Frame, pass: format.Material_Pass, group: Bin_Group) -
 	if f.gi_diffuse != 0 {
 		push.gi_diffuse = gpu.read_index(gpu_texture(g, f.gi_diffuse))
 		push.gi_specular = gpu.read_index(gpu_texture(g, f.gi_specular))
+	}
+	if f.light_lag {
+		push.velocity = gpu.read_index(gpu_texture(g, f.velocity))
+		push.previous_depth = gpu.read_index(gpu_texture(g, f.previous_depth))
 	}
 	if f.fog_volume != 0 {
 		push.fog = gpu.read_index(gpu_texture(g, f.fog_volume))
