@@ -219,7 +219,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 			return;
 		}
 	} else if (culls_occlusion) {
-		if (sphere_occluded(o, center, radius)) {
+		if (sphere_occluded(o, center, radius, 0)) {
 			cn_rw_buffer(cull.stats).InterlockedAdd(8, 1);
 			return;
 		}

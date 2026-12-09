@@ -45,10 +45,17 @@ void mark_slot_seen(Occlusion_Constants o, uint slot) {
 	cn_rw_buffer(o.slot_seen_next).InterlockedOr((slot / 32) * 4, 1u << (slot % 32));
 }
 
+// The late view tests an instance this many levels finer than an item, at most 9x9 texels (see sphere_occluded):
+// foliage's depth has holes, and a coarser texel holds the farthest depth under it (see
+// docs/rendering/gpu-scene.md#occlusion-culling).
+static const uint OCCLUSION_FINER_INSTANCES = 3;
+
 // sphere_occluded is whether a sphere, relative to the camera, is behind the pyramid's depth everywhere that it
-// covers: its box's nearest depth is farther than the farthest depth under it, at the level where the box covers at
-// most two texels across. A sphere that reaches behind the near plane is not occluded.
-bool sphere_occluded(Occlusion_Constants o, float3 center, float radius) {
+// covers: its box's nearest depth is farther than the farthest depth under it. It reads the level `finer` levels below
+// the one where the box covers at most two texels across, so at most 2^finer + 1 texels across, and stops at the first
+// texel that does not hide it. A finer level hides more where the depth has holes, as foliage's has, which a coarser
+// texel takes the farthest depth of. A sphere that reaches behind the near plane is not occluded.
+bool sphere_occluded(Occlusion_Constants o, float3 center, float radius, uint finer) {
 	float2 lo = float2(1e30, 1e30);
 	float2 hi = float2(-1e30, -1e30);
 	float nearest = 0;
@@ -72,18 +79,21 @@ bool sphere_occluded(Occlusion_Constants o, float3 center, float radius) {
 		return false;
 	}
 	float extent = max(p1.x - p0.x, p1.y - p0.y);
-	uint level = min(uint(max(ceil(log2(max(extent, 1))), 0)), o.hzb_levels - 1);
+	int coarse = int(max(ceil(log2(max(extent, 1))), 0));
+	uint level = min(uint(max(coarse - int(finer), 0)), o.hzb_levels - 1);
 	int2 first = int2(p0) >> level;
-	int2 last = int2(min(p1, size - 1)) >> level;
+	int2 last = min(int2(min(p1, size - 1)) >> level, first + int(1u << finer));
 	uint2 level_size = max(o.hzb_size >> level, 1);
 	Texture2D<float4> pyramid = cn_texture(o.hzb[level]);
-	float farthest = 1;
-	for (int y = first.y; y <= min(last.y, first.y + 1); y++) {
-		for (int x = first.x; x <= min(last.x, first.x + 1); x++) {
-			farthest = min(farthest, pyramid.Load(int3(min(uint2(x, y), level_size - 1), 0)).r);
+	for (int y = first.y; y <= last.y; y++) {
+		for (int x = first.x; x <= last.x; x++) {
+			// The depth is reversed, so the farthest is the smallest.
+			if (nearest >= pyramid.Load(int3(min(uint2(x, y), level_size - 1), 0)).r) {
+				return false;
+			}
 		}
 	}
-	return nearest < farthest;
+	return true;
 }
 
 #endif

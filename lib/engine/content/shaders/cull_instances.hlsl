@@ -210,7 +210,7 @@ void cull_cell(uint thread, uint set_index, Instance_Set_Record set, uint cell_i
 	float cell_radius = (cell.radius + reach * cell.max_scale) * entity_scale + set.bound;
 	takes = takes && sphere_in_view(view, cell_center, cell_radius);
 	// The late view first tests the whole cell, whose instances are all hidden when it is, as the tally counts them.
-	if (takes && late && occludable && sphere_occluded(o, cell_center, cell_radius)) {
+	if (takes && late && occludable && sphere_occluded(o, cell_center, cell_radius, 0)) {
 		takes = false;
 		if (thread == 0) {
 			hidden_count = cell.count;
@@ -236,7 +236,7 @@ void cull_cell(uint thread, uint set_index, Instance_Set_Record set, uint cell_i
 		bool was_seen = (early || late) && (cn_rw_buffer(o.cell_seen).Load(seen_at + (thread / 32) * 4) & bit) != 0;
 		if (early) {
 			shown = shown && was_seen;
-		} else if (late && shown && !sphere_occluded(o, center, radius)) {
+		} else if (late && shown && !sphere_occluded(o, center, radius, OCCLUSION_FINER_INSTANCES)) {
 			InterlockedOr(seen_bits[thread / 32], bit);
 			shown = !was_seen;
 		} else if (late) {

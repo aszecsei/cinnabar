@@ -124,13 +124,13 @@ bool cluster_visible(Meshlet c, Instance_Record instance, float bound, bool sour
 	if (frame.occlusion_phase != 0) {
 		float3 previous = transform_point(instance.previous_rows, sphere_center) - frame.previous_camera_offset.xyz;
 		Occlusion_Constants last = load_occlusion(frame.previous_occlusion - 1, frame.previous_occlusion_offset);
-		if (sphere_occluded(last, previous, radius) == (frame.occlusion_phase == OCCLUSION_PHASE_EARLY)) {
+		if (sphere_occluded(last, previous, radius, 0) == (frame.occlusion_phase == OCCLUSION_PHASE_EARLY)) {
 			return false;
 		}
 	}
 	// The late view of occlusion culling, the late prepass's camera and the forward pass test each meshlet against this
 	// frame's depth pyramid.
-	if (frame.occlusion != 0 && sphere_occluded(load_occlusion(frame.occlusion - 1, frame.occlusion_offset), center, radius)) {
+	if (frame.occlusion != 0 && sphere_occluded(load_occlusion(frame.occlusion - 1, frame.occlusion_offset), center, radius, 0)) {
 		return false;
 	}
 	if (frame.virtual_draw != 0 && !virtual_sphere_draws(center, radius)) {
