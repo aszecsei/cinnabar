@@ -1,0 +1,33 @@
+animation_graph 1
+# nodes: 1
+# A graph with inverse kinematics goals over its pose: two feet that stand on the ground under them and move the
+# pelvis, a hand that reaches, and a head that looks. A goal's block can come anywhere.
+entry = idle
+pelvis = "b_Hip_01"
+
+clip survey = $00112233445566778899aabbccddeeff
+
+ik left_foot foot
+	root = "b_LeftLeg01_015"
+	middle = "b_LeftLeg02_016"
+	end = "b_LeftFoot01_017"
+	foot_height = 0.16
+ik right_foot foot
+	root = "b_RightLeg01_019"
+	middle = "b_RightLeg02_020"
+	end = "b_RightFoot01_021"
+	foot_height = 0.16
+	pole = [0, 0, 1]
+
+node 1 state
+	name = idle
+	motion = survey
+
+ik reach two_bone
+	root = "b_LeftUpperArm_09"
+	middle = "b_LeftForeArm_010"
+	end = "b_LeftHand_011"
+	pole = [0, 0, -1] # the elbow bends back
+ik gaze look_at
+	joint = "b_Head_05"
+	limit = 60

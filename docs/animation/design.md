@@ -1,22 +1,24 @@
 # Animation design
 
-The animation graph poses a skeleton from clips. It takes at most one transition between states each tick, fades between them, and blends clips by a parameter. Layers over its base play state machines of their own on part of the skeleton, or add their motion to it. It also raises events at clips' times and as states change, and reports the root joint's motion. This document covers:
+The animation graph poses a skeleton from clips. It takes at most one transition between states each tick, fades between them, and blends clips by a parameter. Layers over its base play state machines of their own on part of the skeleton, or add their motion to it. It also raises events at clips' times and as states change, and reports the root joint's motion. When a frame is presented, inverse kinematics turns the pose's legs and head toward targets that gameplay gives. This document covers:
 - what the graph does and does not do;
 - the instance that it keeps for each entity;
 - how it ticks and how a pose is presented between ticks;
 - transitions and fades, blends, layers, events and root motion;
+- inverse kinematics, and where its targets come from;
 - the components and systems that run graphs on entities.
 
 Read [World: Time](../world/time.md#fixed-and-variable-rate) and [Content: Animation graphs](../content/kinds/animation-graphs.md#animation-graphs) first.
 
-**In this document:** [Design](#design) · [The instance](#the-instance) · [Ticks and presentation](#ticks-and-presentation) · [Transitions and fades](#transitions-and-fades) · [Blends](#blends) · [Layers](#layers) · [Events](#events) · [Root motion](#root-motion) · [The ECS](#the-ecs) · [Driving an Animator](#driving-an-animator) · [Events in the world](#events-in-the-world) · [Scripts](#scripts) · [The sample](#the-sample)
+**In this document:** [Design](#design) · [The instance](#the-instance) · [Ticks and presentation](#ticks-and-presentation) · [Transitions and fades](#transitions-and-fades) · [Blends](#blends) · [Layers](#layers) · [Events](#events) · [Root motion](#root-motion) · [Inverse kinematics](#inverse-kinematics) · [The ECS](#the-ecs) · [Driving an Animator](#driving-an-animator) · [Events in the world](#events-in-the-world) · [Scripts](#scripts) · [The sample](#the-sample)
 
 ## Design
 
 1. **The graph reads only what it is given.** `lib/engine/anim/graph` imports `core:math`, `core:math/linalg` and `asset/format`, and nothing from the world, scripts or the renderer. Its inputs are:
    - the graph blob and its clips' blobs;
    - an instance;
-   - a tick's seconds.
+   - a tick's seconds;
+   - when a pose is presented, the inverse kinematics targets, in the model's space.
 
    Its outputs are the instance's next state, a `Tick_Output` with the tick's events and root motion, and the pose that `present` writes. It does not read gameplay state, and it does not move an entity. Gameplay sets parameters, reads the outputs, and acts on them. The package cannot name `ecs.World` or `Transform`, so the compiler keeps this rule.
 2. **A tick makes samples, and presentation poses them.** A tick does not pose the skeleton. It keeps up to `MAX_SAMPLES` (16) samples among its layers: each is a clip, its time, the last tick's step, and its weight after the tick and before it. `present` samples each clip between the last two ticks and blends them, so a pose is posed once a presented frame, not once a tick, and only for what is drawn. A fixed tick's pose would not fit in a component: a skeleton of 24 joints is about 1 KiB a pose, and interpolating needs two.
@@ -133,6 +135,43 @@ A driven sample's root motion is reported in the same way, or is taken out of th
 
 `remove_root_motion` takes the motion out of a pose before it is composed. The root keeps its rest place along x and z in the model's space, and its rest heading, but keeps its height and tilt. The entity moves instead, if gameplay moves it, so the mesh does not walk away from its entity.
 
+## Inverse kinematics
+
+Inverse kinematics turns a presented pose's joints so that feet stand on the ground under them, a hand reaches a point, and a head looks at one. The graph's text names each goal's joints (see [Content: Animation graphs](../content/kinds/animation-graphs.md#the-text)). Gameplay gives each goal a target in `Ik_Targets`, and `present` solves the goals after the layers and the driven samples, before the pose is composed. A tick reads none of it, so a goal changes only the drawn pose, and not the graph's states, events or root motion.
+
+A graph has up to `MAX_ANIMATION_GRAPH_IK` (8) goals, each of one of three kinds:
+
+| Kind | Joints | Target | What it does |
+|---|---|---|---|
+| `two_bone` | A root, a middle and an end, each an ancestor of the next, such as a shoulder, an elbow and a wrist | A point for the end to reach, and a pole: the direction that the middle bends toward, or zero to bend as the pose does | Turns the root and the middle so that the end reaches the point. Past the chain's length, the chain points straight at it; nearer than the bones' difference, the chain folds. The end keeps its turn in the model's space. |
+| `foot` | As `two_bone`'s, from the hip to the ankle | A point on the ground under the foot, and the ground's normal, or zero for up | Stands the foot on the ground, and moves the pelvis (below). |
+| `look_at` | One joint | A point | Turns the joint so that its forward, the direction that it looks along at rest, points at the point, by at most the goal's limit from the pose. |
+
+- **Bending.** A chain bends toward its target's pole. Without one, it bends as the pose bends it, and where the pose holds it straight, toward the goal's pole from the text.
+- **Weight.** Each target has a weight from 0 to 1. At 0 the goal changes nothing, and at 1 it is solved. Between them, a chain's joints turn by that share of their turn, and a look-at turns by that share of its limited turn.
+- **Order.** `solve_ik` places the feet first, then solves the other goals in the graph's order. So a look-at sees the body where the feet put it, and a neck's goal before a head's turns the neck first and leaves the rest of the turn to the head.
+
+**Feet.** Each foot stands on the plane through its target's point, across its target's normal:
+1. **Height.** The end joint keeps the height over the plane that the pose gives it over the model's ground, y = 0, and at least the goal's foot height. So a step lifts a foot off a slope as far as off flat ground, and a foot that the pose lowers past its foot height stops there.
+2. **Pelvis.** The joint that the graph's `pelvis` names moves up or down by the smallest of the feet's moves, each times its weight. So the foot over the lowest ground reaches it, and the other legs bend.
+3. **Legs.** Each leg is then a two-bone chain to its foot's place, which bends as the pose bends it.
+
+A ground whose normal's y is below 0.1, steeper than 84 degrees, is a wall, and its foot keeps its pose.
+
+**Targets.** `Ik_Targets` holds a target for each goal, by the goal's index in the graph, in the model's space: the entity's space, by its `Transform`. Gameplay writes the targets in a tick, as it writes a `Transform`, and presentation interpolates them as it does transforms:
+- At the tick's start, `animate` copies `targets` to `previous`, as the tick copies `Transform` to `Previous_Transform`.
+- A `Fixed` system or a script's `fixed_update` then writes the tick's targets.
+- `present` takes each target between `previous` and `targets` by the clock's alpha. A target at weight 0 takes the other's point and direction, so a goal that starts or stops fades where it is. A target in the model's space moves with the entity between ticks.
+- A new blob of the graph clears both, since its goals' indices can differ. Scenes do not save the targets.
+
+**Where targets come from.** The graph reads nothing of the world, so gameplay finds each target and gives it:
+- **A foot's ground** comes from a physics query, such as a ray down under each paw, that a script or a native `Fixed` system makes. The hit's point and normal are the target. Where the query finds no ground, gameplay sets the foot's weight to 0.
+- **A look-at's point** is a place in the world, such as the camera's position.
+- **Native code** finds a goal with `ik_goal(s, animator, name)`, which gives its index and kind, and writes `Ik_Targets` with `set_ik_target` and `set_ik_weight`. `model_point` and `model_direction` take a world position and a direction into the entity's model space by its `Transform`. A normal scales the other way from a direction, so it stays across a surface that a scale stretches.
+- **Scripts** give positions and directions in the world, and `Animation.set_ik_target` takes them into the model's space (see [Scripts](#scripts)).
+
+**Joints.** When `present` loads the graph, each goal finds its joints in the skin by their names, as a mask does, and so does the pelvis. A goal whose joint the skin does not have, or whose chain's joints are not each an ancestor of the next, changes nothing, and `prepare` warns of it.
+
 ## The ECS
 
 `lib/engine/anim` runs graphs on entities. It copies parameters in and outputs out, and it is the only part that touches the world.
@@ -141,21 +180,23 @@ A driven sample's root motion is reported in the same way, or is taken out of th
 |---|---|---|
 | `Animator` | 80 | `graph`, an animation graph; `clip`, a clip that plays without a graph; `speed`, which scales each tick; `loop`, for the clip without a graph; `playing`. The editor shows `state` and `time`, the base layer's current state's index and its clip's time. The instance is a field that scenes do not save and the inspector does not show. So is `driven`, the samples of a driver that holds it. |
 | `Root_Motion` | 81 | Written only by `animate`. `translation` and `yaw` are the last tick's; `frame_translation` and `frame_yaw` are the frame's ticks one after another. An entity with it has the root motion taken out of its pose; one without it keeps the motion in the pose. |
+| `Ik_Targets` | 82 | `targets`, a target for each of the graph's inverse kinematics goals, which gameplay writes, and `previous`, the last tick's, which `animate` copies (see [Inverse kinematics](#inverse-kinematics)). Scenes do not save them, and the inspector does not show them. An entity without it gets no inverse kinematics. |
 
 The frame code calls the package around the ticks:
 
 | Call | When | What it does |
 |---|---|---|
-| `prepare` | Before the ticks | Loads each Animator's graph, its clips, their skin and its driven clips into tables in frame memory, so the system's jobs read no assets. An Animator whose graph's key differs from its instance's starts again in the entry states, with `keep_parameters`, and the warnings the cooker could not give: a root motion joint or a mask's joint that the skin does not have, and markers past their clips' ends. It starts each `Root_Motion`'s frame from nothing. |
+| `prepare` | Before the ticks | Loads each Animator's graph, its clips, their skin and its driven clips into tables in frame memory, so the system's jobs read no assets. An Animator whose graph's key differs from its instance's starts again in the entry states, with `keep_parameters`, and with its `Ik_Targets` cleared. It gives the warnings that the cooker could not give: a root motion joint, a mask's joint, an inverse kinematics goal's joint or the pelvis that the skin does not have, a goal's chain whose joints are not each an ancestor of the next, and markers past their clips' ends. It starts each `Root_Motion`'s frame from nothing. |
 | `begin_frame` | Before the ticks | Clears the frame's events. |
-| `animate` | The `Fixed` system | Moves each playing Animator whose graph is ready by `dt` times `speed`, writes its `Root_Motion`, and records its events in its job's buffer. A stopped Animator, and a driven one with `hold`, holds its pose and keeps its triggers. An Animator spawned during the ticks waits for the next `prepare`. |
+| `animate` | The `Fixed` system | Copies each `Ik_Targets`' targets to `previous`. Moves each playing Animator whose graph is ready by `dt` times `speed`, writes its `Root_Motion`, and records its events in its job's buffer. A stopped Animator, and a driven one with `hold`, holds its pose and keeps its triggers. An Animator spawned during the ticks waits for the next `prepare`. |
 | `end_frame` | At the end of the frame code, before `asset.poll` | Lets the frame's table go, since `poll` can free the blobs that it points into. Until the next `prepare`, an Animator has no graph, so a script that runs between frames, such as a main script that a reload starts or an editor's scene load, finds none. |
 | `send_events` | After each tick's physics events | Sends the tick's events to behaviours (see [Events in the world](#events-in-the-world)). |
-| `present` | At render, after `asset.poll` | Loads the blobs again, since `poll` may have changed them, and gives each mask a weight for each of the skin's joints, which only a pose reads. It poses each Animator whose instance fits its graph's key, and blends its driven samples over the pose, into a `render.Skin_Pose` for `Frame_Desc.skins`. It runs in every mode, so a driven pose shows in the editor's Edit, where no ticks run. |
+| `present` | At render, after `asset.poll` | Loads the blobs again, since `poll` may have changed them, and gives each mask a weight for each of the skin's joints, which only a pose reads. It also finds each inverse kinematics goal's joints. It poses each Animator whose instance fits its graph's key, blends its driven samples over the pose, and solves its inverse kinematics goals toward its targets between their two by alpha, into a `render.Skin_Pose` for `Frame_Desc.skins`. It runs in every mode, so a driven pose shows in the editor's Edit, where no ticks run. |
 
 **Gameplay sets parameters, and reads outputs.**
 - A `Fixed` system finds a parameter with `parameter(s, animator, name)` and sets it with `set_parameter` or `fire`. It finds a layer over the base with `layer(s, animator, name)` and sets its weight with `set_layer_weight`, which keeps it from 0 to 1. It writes `Animator`, so it does not run beside `animate`, and its registration order or `after` says which tick reads the value. The two systems never run at once.
-- Scripts' `fixed_update` runs after the `Fixed` systems, so what a script sets is read by the next tick. The root motion of a tick is in `Root_Motion` for that tick's `fixed_update`.
+- A `Fixed` system after `animate` finds an inverse kinematics goal with `ik_goal` and writes its target in `Ik_Targets` with `set_ik_target` and `set_ik_weight`, as it would write a `Transform`.
+- Scripts' `fixed_update` runs after the `Fixed` systems, so what a script sets is read by the next tick, and the targets that it sets are the tick's. The root motion of a tick is in `Root_Motion` for that tick's `fixed_update`.
 - `root_motion_world(w, e)` turns an entity's last tick of root motion into the world, by the entity's `Transform`. Applying it is gameplay's: move a kinematic body, or a character, by it.
 
 **Hot reload.** The instance is plain data in the component, and the table is remade each frame, so a code reload keeps every Animator's state. A graph's new blob has a new key, so its Animators start again with the parameters and the layers' weights that it still has. The system and the job buffer are registrations, made again by `register` in `on_reload`; the system finds the package's state through its `data` (see [World: ECS](../world/ecs.md#systems)).
@@ -201,7 +242,7 @@ A driver also reads the clips that it drives, without a token:
 
 ## Scripts
 
-`anim.register_scripts(r, &state)`, which the game's `Register_Proc` calls, defines the `Animation` library and exposes `Animator` and `Root_Motion` (read-only):
+`anim.register_scripts(r, &state)`, which the game's `Register_Proc` calls, defines the `Animation` library and exposes `Animator`, `Root_Motion` (read-only) and `IkTargets`, whose targets a script sets only through the calls below:
 
 | Call | What it does |
 |---|---|
@@ -211,8 +252,10 @@ A driver also reads the clips that it drives, without a token:
 | `Animation.state(entity)` | The base layer's current state's name, or `nil` without a graph. |
 | `Animation.set_layer_weight(entity, layer, weight)` | Sets a layer's weight, from 0 to 1, which the next tick takes. The base has no name, so it is not one of them. |
 | `Animation.root_motion(entity)` | The last tick's root motion in the world, by the entity's `Transform`, and its turn about y in radians, for the script to apply. |
+| `Animation.set_ik_target(entity, goal, position, direction?)` | Sets an inverse kinematics goal's target: a `WorldPosition`, and a `vector` in the world, a two-bone goal's pole or a foot's ground's normal, or none. It takes them into the model's space by the entity's `Transform`. |
+| `Animation.set_ik_weight(entity, goal, weight)` | Sets a goal's weight, from 0 to 1. A goal starts at 0. |
 
-- **Errors.** An entity without an `Animator`, a parameter or a layer that the graph does not have, and a parameter of another kind raise errors.
+- **Errors.** An entity without an `Animator`, a parameter, a layer or an inverse kinematics goal that the graph does not have, a parameter of another kind, and an entity without `IkTargets` for the inverse kinematics calls raise errors.
 - **Loading.** While a graph loads, a call does nothing, and the graph starts with its defaults.
 - **Names.** The calls find a parameter or a layer by its name's hash in the frame's table, so they run between `prepare` and `end_frame`, as all script phases do. Between frames, the calls find no graph.
 - **Events.** A behaviour gets the graph's events as `on_animation_event(name, ...)`, with the event's arguments.
@@ -225,12 +268,18 @@ The sample's animation scene, which F7 cycles to, has two foxes:
   - `move` blends the walk at 1 m/s and the run at 3 m/s by `speed`, with footstep markers where each hind foot is lowest.
   - The `look` trigger stops it to look about once.
   - The `head` layer plays the look about over the base under the `head` mask: the neck and head, the upper spine at 0.4, and not the front legs. Its weight starts at 0.
+  - Four `foot` goals stand the paws on the ground, with `b_Hip_01` as the pelvis. A foot's end is its ankle, and its foot height is the lowest that the walk and the run put that ankle over flat ground: 0.09 m behind and 0.045 m in front.
+  - Two `look_at` goals turn the neck by at most 40 degrees, and then the head by at most 60.
 - **`fox_walker.luau`**, the walking fox's behaviour:
   - It ramps `speed` from standing to a run and back over each cycle, and pulls `look` partway up.
   - It moves the fox along its facing by `speed` while the graph is in `move`.
   - It turns the `head` layer up while the fox moves, and down while it stands, by 2 a second, so the fox looks about with its head as it walks.
+  - Each tick, it casts a ray down from above the fox and moves the fox to the ground's height. It casts a ray down under each paw, and gives that foot's goal the hit's point and normal at weight 1, or weight 0 where the ray hits nothing.
+  - It gives the `neck` and `head` goals the camera's position, at half and the whole of the weight that the `head` layer does not have. So the fox looks at the camera while it stands, and looks about while it walks.
+  - A cutscene that possesses the fox stops the behaviour, so its `on_disable` sets every goal's weight to 0, and the cutscene's path poses the feet and the head.
   - It logs the events.
 - **The Khronos Fox's clips are in place**, so the graph names no root motion joint: the behaviour, not the clips, moves the fox.
+- **The hill.** The walking fox's path crosses a hill of two 10 degree slopes, 4.2 m from its start. The floor and the slopes have colliders for the rays. The intro cutscene walks the fox 4 m from where it stands with the behaviour stopped, so its feet keep the clip's pose and do not follow the hill: from the fox's start, that path ends before the hill.
 - **The running fox** plays its clip without a graph.
 
 The guard scene's fox plays `models/fox/guard.animation_graph`, the walking fox's states with a `bark` state that the `bark` trigger enters from any state. It plays the survey clip quickly once, under a second name with a `bark` marker, whose event plays the bark's sound. The agent's body sets `speed` from the velocity that the crowd chose ([AI: The sample](../ai/README.md#the-sample)).

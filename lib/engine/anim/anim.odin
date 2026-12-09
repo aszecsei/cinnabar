@@ -1,8 +1,9 @@
 // Package anim plays animation graphs, and clips without one, on skinned meshes. An Animator's graph moves in fixed
 // ticks by the parameters that gameplay sets, and gives its events, which go to the entity's behaviours, and its root
 // motion, which gameplay reads from Root_Motion; each presented frame poses the entity between the last two ticks into
-// a palette, which the renderer skins its mesh with. What a graph does is lib/engine/anim/graph's, which reads nothing
-// of the world; this package only copies parameters in and outputs out (see docs/animation/design.md#the-ecs).
+// a palette, which the renderer skins its mesh with, after inverse kinematics turns it toward the targets in Ik_Targets.
+// What a graph does is lib/engine/anim/graph's, which reads nothing of the world; this package only copies parameters
+// and targets in and outputs out (see docs/animation/design.md#the-ecs).
 package anim
 
 import "base:runtime"
@@ -22,6 +23,7 @@ import "cinnabar:engine/script"
 // The animation components' stable IDs (see docs/world/ecs.md#component-registry). 80 to 95 are animation's.
 ANIMATOR_ID :: ecs.Component_Id(80)
 ROOT_MOTION_ID :: ecs.Component_Id(81)
+IK_TARGETS_ID :: ecs.Component_Id(82)
 
 // Animator plays an animation graph on its entity's skinned Mesh_Renderer, or without a graph, a clip, looping or
 // held. The graph's clips' skin is the mesh's. It moves in fixed ticks, by speed times the tick.
@@ -107,6 +109,20 @@ Root_Motion :: struct {
 	frame_yaw:         f32 `editor:"read" script:"read"`,
 }
 
+// An Ik_Targets holds a target for each of a graph's inverse kinematics goals, by the goal's index.
+MAX_IK_TARGETS :: format.MAX_ANIMATION_GRAPH_IK
+
+// Ik_Targets is what gameplay gives its entity's graph's inverse kinematics goals: a target for each, by the goal's
+// index in the graph, in the model's space (see docs/animation/design.md#inverse-kinematics). Gameplay writes targets
+// in a tick, as it moves a Transform: animate copies them to previous at the tick's start, and presentation
+// interpolates between the two. A new blob of the graph clears both. Scenes do not save it, and scripts set it through
+// Animation.set_ik_target and Animation.set_ik_weight.
+Ik_Targets :: struct {
+	targets:  [MAX_IK_TARGETS]anim_graph.Ik_Target `editor:"-" script:"-"`,
+	previous: [MAX_IK_TARGETS]anim_graph.Ik_Target `editor:"-" script:"-"`,
+}
+#assert(size_of(Ik_Targets) <= ecs.MAX_COMPONENT_SIZE)
+
 // Event_Value is an event's argument.
 Event_Value :: union {
 	f64,
@@ -126,7 +142,7 @@ Event :: struct {
 
 // Resolved is an Animator's graph and its clips' blobs, loaded, which a frame's ticks read, or a clip without a graph.
 // It is ready when every blob is loaded and the clips fit one skin. Only a graph loaded to pose, as present's are, has
-// its masks' weights.
+// its masks' weights and its inverse kinematics chains.
 @(private)
 Resolved :: struct {
 	graph_guid: format.Guid,
@@ -181,6 +197,7 @@ State :: struct {
 register_components :: proc(r: ^ecs.Registry) {
 	ecs.register_component(r, Animator, ANIMATOR_ID, DEFAULT_ANIMATOR, category = "Animation")
 	ecs.register_component(r, Root_Motion, ROOT_MOTION_ID, category = "Animation")
+	ecs.register_component(r, Ik_Targets, IK_TARGETS_ID, category = "Animation")
 }
 
 // register makes the queries, the events' job buffer and the animate system. Call it after the world's components
@@ -188,7 +205,11 @@ register_components :: proc(r: ^ecs.Registry) {
 register :: proc(s: ^State, w: ^ecs.World, assets: ^asset.Assets) {
 	s.assets, s.world = assets, w
 	s.graphs, s.driven_clips = nil, nil
-	terms := []ecs.Term{ecs.write(w, Animator), ecs.optional(ecs.write(w, Root_Motion))}
+	terms := []ecs.Term {
+		ecs.write(w, Animator),
+		ecs.optional(ecs.write(w, Root_Motion)),
+		ecs.optional(ecs.write(w, Ik_Targets)),
+	}
 	s.animators = ecs.query(w, terms)
 	s.job_events = ecs.register_job_buffer(
 		w,
@@ -212,16 +233,18 @@ destroy :: proc(s: ^State) {
 }
 
 // prepare loads each Animator's graph and clips into the frame's table, so the animate system's jobs read no assets,
-// and starts the instance of an Animator whose graph is new or changed, keeping the parameters that it still has. It
-// starts each Root_Motion's frame from nothing. Call it in the frame code before the ticks.
+// and starts the instance of an Animator whose graph is new or changed, keeping the parameters that it still has, and
+// clears its Ik_Targets, whose goals the new graph may number otherwise. It starts each Root_Motion's frame from
+// nothing. Call it in the frame code before the ticks.
 prepare :: proc(s: ^State, w: ^ecs.World) {
 	table := make([dynamic]Resolved, w.platform.frame_allocator)
 	driven_clips := make([dynamic]Driven_Clip, w.platform.frame_allocator)
 	it := ecs.query_iter(w, s.animators)
 	for view in ecs.query_next(&it) {
 		motions := ecs.column(view, 1, Root_Motion)
+		targets := ecs.column(view, 2, Ik_Targets)
 		for &a, i in ecs.column(view, 0, Animator) {
-			slot := resolve(s, &table, &a, w.platform.frame_allocator, masks = false)
+			slot := resolve(s, &table, &a, w.platform.frame_allocator, pose = false)
 			a.slot = u16(slot)
 			r := &table[slot]
 			if r.ready && !anim_graph.fits(&a.instance, r.key) {
@@ -229,6 +252,9 @@ prepare :: proc(s: ^State, w: ^ecs.World) {
 				anim_graph.init(&r.graph, &a.instance, r.key)
 				anim_graph.keep_parameters(&r.graph, &a.instance, &old)
 				a.state, a.time = a.instance.layers[0].state, current_time(&a.instance)
+				if targets != nil {
+					targets[i] = {}
+				}
 				warn_graph(r)
 			}
 			if d, driven := a.driven.?; driven {
@@ -273,7 +299,9 @@ begin_frame :: proc(s: ^State) {
 	clear_events(s, &s.frame_events)
 }
 
-// animate moves each playing Animator whose graph is ready by a tick, and records its events and root motion.
+// animate moves each playing Animator whose graph is ready by a tick, and records its events and root motion. First, it
+// copies each Ik_Targets' targets to their previous, as the tick copies Transform to Previous_Transform, so what
+// gameplay writes after it in the tick is the tick's targets.
 animate :: proc(ctx: ^ecs.System_Context) {
 	s := (^State)(ctx.data)
 	events: ^[dynamic]Job_Event
@@ -286,7 +314,11 @@ animate :: proc(ctx: ^ecs.System_Context) {
 	for view in ecs.query_next(&it) {
 		entities := ecs.entities(view)
 		motions := ecs.column(view, 1, Root_Motion)
+		targets := ecs.column(view, 2, Ik_Targets)
 		for &a, i in ecs.column(view, 0, Animator) {
+			if targets != nil {
+				targets[i].previous = targets[i].targets
+			}
 			d, driven := &a.driven.?
 			r, ready := ready_graph(s, &a)
 			if !ready {
@@ -496,7 +528,7 @@ clip_motion_of :: proc(
 	if ready, in_frame := ready_graph(s, a); in_frame {
 		r = ready^
 	} else {
-		r = load_graph(s, a, allocator, masks = false)
+		r = load_graph(s, a, allocator, pose = false)
 		if !r.ready {
 			return
 		}
@@ -775,8 +807,9 @@ send_events :: proc(s: ^State, w: ^ecs.World, r: ^script.Runtime) {
 }
 
 // present poses every Animator whose graph is ready between the last two ticks, by the clock's alpha, into a pose for
-// the renderer, without the root motion of those with a Root_Motion. It loads the blobs again, since asset.poll may
-// have changed them since prepare. The poses and their palettes are in allocator, which is frame memory.
+// the renderer, without the root motion of those with a Root_Motion, and solves its inverse kinematics goals toward its
+// Ik_Targets' targets, between their two by alpha. It loads the blobs again, since asset.poll may have changed them
+// since prepare. The poses and their palettes are in allocator, which is frame memory.
 present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.Skin_Pose {
 	poses := make([dynamic]render.Skin_Pose, allocator)
 	table := make([dynamic]Resolved, allocator)
@@ -784,8 +817,9 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 	for view in ecs.query_next(&it) {
 		entities := ecs.entities(view)
 		motions := ecs.column(view, 1, Root_Motion)
+		targets := ecs.column(view, 2, Ik_Targets)
 		for &a, i in ecs.column(view, 0, Animator) {
-			slot := resolve(s, &table, &a, allocator, masks = true)
+			slot := resolve(s, &table, &a, allocator, pose = true)
 			r := &table[slot]
 			ready := r.ready && anim_graph.fits(&a.instance, r.key)
 			d, driven := a.driven.?
@@ -832,6 +866,15 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 					locals,
 					allocator,
 				)
+			}
+			if ready && targets != nil && len(r.graph.ik) > 0 {
+				t := &targets[i]
+				solved: [MAX_IK_TARGETS]anim_graph.Ik_Target
+				goals := solved[:min(len(r.graph.ik), MAX_IK_TARGETS)]
+				for &g, k in goals {
+					g = anim_graph.lerp_target(t.previous[k], t.targets[k], w.clock.alpha)
+				}
+				anim_graph.solve_ik(&r.graph, joints, goals, locals)
 			}
 			sphere := anim_graph.compose(joints, locals, models, palette)
 			append(
@@ -935,7 +978,7 @@ preview_pose :: proc(
 	s := State {
 		assets = assets,
 	}
-	r := load_graph(&s, &Animator{}, allocator, masks = true, graph_bytes = data)
+	r := load_graph(&s, &Animator{}, allocator, pose = true, graph_bytes = data)
 	if !r.ready {
 		return
 	}
@@ -960,14 +1003,14 @@ preview_pose :: proc(
 }
 
 // resolve is the index in a table of an Animator's graph, which it loads and adds if the table does not have it, with
-// its masks' weights if it is to pose.
+// what only a pose reads if it is to pose.
 @(private)
 resolve :: proc(
 	s: ^State,
 	table: ^[dynamic]Resolved,
 	a: ^Animator,
 	allocator: mem.Allocator,
-	masks: bool,
+	pose: bool,
 ) -> int {
 	for &r, i in table {
 		if r.graph_guid == a.graph &&
@@ -975,19 +1018,20 @@ resolve :: proc(
 			return i
 		}
 	}
-	append(table, load_graph(s, a, allocator, masks))
+	append(table, load_graph(s, a, allocator, pose))
 	return len(table) - 1
 }
 
 // load_graph loads an Animator's graph and its clips, or its clip without a graph, and their skin, and finds the root
-// motion joint by its name. With masks, it makes each mask's weights for the skin's joints, which only a pose reads.
-// With graph_bytes, those are the graph's blob, and the Animator names none.
+// motion joint by its name. With pose, it makes what only a pose reads: each mask's weights for the skin's joints, and
+// each inverse kinematics goal's chain of them. With graph_bytes, those are the graph's blob, and the Animator names
+// none.
 @(private)
 load_graph :: proc(
 	s: ^State,
 	a: ^Animator,
 	allocator: mem.Allocator,
-	masks: bool,
+	pose: bool,
 	graph_bytes: []byte = nil,
 ) -> (
 	r: Resolved,
@@ -998,6 +1042,7 @@ load_graph :: proc(
 		loop       = a.loop,
 	}
 	r.graph.root, r.graph.root_parent, r.graph.root_parent_rotation = -1, 1, 1
+	r.graph.pelvis = -1
 	clips: []anim_graph.Clip
 	ok: bool
 	if a.graph != {} || graph_bytes != nil {
@@ -1045,7 +1090,7 @@ load_graph :: proc(
 	if r.graph.blob != nil {
 		find_root(&r, joints, format.blob_string(r.graph.data, r.graph.blob.root_motion))
 	}
-	if r.graph.blob != nil && masks {
+	if r.graph.blob != nil && pose {
 		r.graph.masks = make(
 			[][]f32,
 			len(format.animation_graph_masks(r.graph.data, r.graph.blob)),
@@ -1055,6 +1100,12 @@ load_graph :: proc(
 			weights = make([]f32, len(joints), allocator)
 			anim_graph.mask_weights(&r.graph, i, r.skin_data, joints, weights)
 		}
+		r.graph.ik = make(
+			[]anim_graph.Ik_Chain,
+			len(format.animation_graph_ik(r.graph.data, r.graph.blob)),
+			allocator,
+		)
+		r.graph.pelvis = anim_graph.ik_chains(&r.graph, r.skin_data, joints, r.graph.ik)
 	}
 	r.ready = true
 	return
@@ -1105,8 +1156,9 @@ joint_rest :: proc(j: format.Skin_Joint) -> anim_graph.Joint_Pose {
 	}
 }
 
-// warn_graph tells of what the cooker could not check, when an Animator starts a graph: a root motion joint or a
-// mask's joint that the skin does not have, and markers past their clips' ends.
+// warn_graph tells of what the cooker could not check, when an Animator starts a graph: a root motion joint, a mask's
+// joint, an inverse kinematics goal's joint or the pelvis that the skin does not have, a goal's chain whose joints are
+// not each an ancestor of the next, and markers past their clips' ends.
 @(private)
 warn_graph :: proc(r: ^Resolved) {
 	g := &r.graph
@@ -1132,6 +1184,34 @@ warn_graph :: proc(r: ^Resolved) {
 				path,
 				name,
 				format.blob_string(g.data, m.name),
+			)
+		}
+	}
+	if name := format.blob_string(g.data, g.blob.pelvis);
+	   name != "" && anim_graph.find_joint(r.skin_data, joints, name) < 0 {
+		log.warnf("anim: %s: the skin has no joint %s for the pelvis", path, name)
+	}
+	for goal in format.animation_graph_ik(g.data, g.blob) {
+		found: [3]int
+		missing := false
+		for joint, k in goal.joints {
+			name := format.blob_string(g.data, joint)
+			found[k] = anim_graph.find_joint(r.skin_data, joints, name)
+			if name != "" && found[k] < 0 {
+				missing = true
+				log.warnf(
+					"anim: %s: the skin has no joint %s for the IK goal %s",
+					path,
+					name,
+					format.blob_string(g.data, goal.name),
+				)
+			}
+		}
+		if !missing && goal.kind != .Look_At && !anim_graph.is_chain(joints, found) {
+			log.warnf(
+				"anim: %s: the IK goal %s's joints are not a chain, each an ancestor of the next",
+				path,
+				format.blob_string(g.data, goal.name),
 			)
 		}
 	}
@@ -1218,6 +1298,60 @@ set_layer_weight :: proc(a: ^Animator, index: int, weight: f32) {
 	if index > 0 && index < int(a.instance.layer_count) {
 		a.instance.layers[index].weight = min(weight if weight >= 0 else 0, 1)
 	}
+}
+
+// ik_goal is the index of an Animator's graph's inverse kinematics goal by its name, in the frame's table, and its kind.
+// It is safe in Fixed systems' jobs, which may then set its target with set_ik_target and set_ik_weight.
+ik_goal :: proc(
+	s: ^State,
+	a: ^Animator,
+	name: string,
+) -> (
+	index: int,
+	kind: format.Animation_Graph_Ik_Kind,
+	ok: bool,
+) {
+	r := ready_graph(s, a) or_return
+	if r.graph.blob == nil {
+		return
+	}
+	hash := format.animation_graph_hash(name)
+	for g, i in format.animation_graph_ik(r.graph.data, r.graph.blob) {
+		if g.hash == hash {
+			return i, g.kind, true
+		}
+	}
+	return
+}
+
+// set_ik_target sets the target of an inverse kinematics goal, in the model's space: its point, and its direction, as
+// anim_graph.Ik_Target has them. Write it in a tick, after animate, as a Transform is written.
+set_ik_target :: proc(t: ^Ik_Targets, index: int, position, direction: [3]f32) {
+	if index >= 0 && index < MAX_IK_TARGETS {
+		t.targets[index].position, t.targets[index].direction = position, direction
+	}
+}
+
+// set_ik_weight sets the weight of an inverse kinematics goal's target, from 0, the graph's pose, to 1, the goal solved.
+set_ik_weight :: proc(t: ^Ik_Targets, index: int, weight: f32) {
+	if index >= 0 && index < MAX_IK_TARGETS {
+		t.targets[index].weight = min(weight if weight >= 0 else 0, 1)
+	}
+}
+
+// model_point is a point in the world in an entity's model space, by its Transform, as Ik_Targets takes it.
+model_point :: proc(t: ecs.Transform, p: ecs.World_Position) -> [3]f32 {
+	return(
+		linalg.quaternion_mul_vector3(conj(t.rotation), ecs.position_sub(p, t.position)) /
+		t.scale \
+	)
+}
+
+// model_direction is a direction in the world in an entity's model space, by its Transform. A normal, such as a foot's
+// ground's, scales the other way from a direction, so it stays across a surface that a scale stretches.
+model_direction :: proc(t: ecs.Transform, direction: [3]f32, normal := false) -> [3]f32 {
+	d := linalg.quaternion_mul_vector3(conj(t.rotation), direction)
+	return d * t.scale if normal else d / t.scale
 }
 
 // state_name is the name of an Animator's base layer's current state, or "" without a graph or before it is ready.

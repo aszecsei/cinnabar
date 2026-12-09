@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:sync"
@@ -59,7 +60,7 @@ near :: proc(a, b: f32) -> bool {
 
 // setup makes a world with the animation's components and system, and a cache of a skin of one joint, Root; a walk,
 // a clip of a second that moves Root 2 m along z with markers at 0.5 s; an idle that stands; and a graph of the
-// two, idle then walk while speed > 0.1.
+// two, idle then walk while speed > 0.1, whose gaze turns Root to look at its target.
 @(private = "file")
 setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 	sync.lock(&lock)
@@ -243,6 +244,15 @@ setup :: proc(t: ^testing.T, scripts := false) -> ^Fixture {
 				},
 				layers      = {{name = "upper", mask = 0, weight = 0, entry = 2}},
 				masks       = {{name = "top", joints = {{name = "Root", weight = 0.5}}}},
+				ik          = {
+					{
+						name = "gaze",
+						kind = .Look_At,
+						joints = {"Root", "", ""},
+						direction = {0, 0, 1},
+						limit = math.PI,
+					},
+				},
 				transitions = {
 					{
 						from = 0,
@@ -557,7 +567,7 @@ a_layer_blends_by_its_mask_on_the_skin_and_the_weight_that_gameplay_sets :: proc
 	}
 	// The mask names Root, the skin's one joint, at half its weight, which only a graph loaded to pose has.
 	testing.expect(t, len(r.graph.masks) == 0, "the ticks read no mask")
-	posed := load_graph(&f.animation, animator, f.platform.frame_allocator, masks = true)
+	posed := load_graph(&f.animation, animator, f.platform.frame_allocator, pose = true)
 	testing.expect(t, len(posed.graph.masks) == 1 && near(posed.graph.masks[0][0], 0.5))
 	// At its weight of 0, the layer adds nothing to idle, which stands at the origin.
 	poses := present(&f.animation, &f.world, f.platform.frame_allocator)
@@ -575,6 +585,86 @@ a_layer_blends_by_its_mask_on_the_skin_and_the_weight_that_gameplay_sets :: proc
 	if testing.expect_value(t, len(poses), 1) {
 		testing.expect(t, near(poses[0].palette[0][2][3], 0.5 * 2 * 2.5 * tick_seconds(f)))
 	}
+}
+
+// A script gives a target in the world, which the Ik_Targets keeps in the model's space. The next tick's start makes it
+// the previous, and presentation looks at the target between the two, by alpha.
+@(test)
+a_script_gives_ik_targets_that_presentation_interpolates_from_the_ticks_start :: proc(
+	t: ^testing.T,
+) {
+	f := setup(t, scripts = true)
+	defer teardown(t, f)
+	a := DEFAULT_ANIMATOR
+	a.graph = guid(GRAPH)
+	f.entity = spawn(f, a)
+	ecs.add(&f.world, f.entity, Ik_Targets{})
+	// Turned a quarter about y, so the model's +x is the world's -z.
+	ecs.get(&f.world, f.entity, ecs.Transform).rotation = linalg.quaternion_angle_axis_f32(
+		math.PI / 2,
+		{0, 1, 0},
+	)
+	context.user_ptr = f
+	_, ok := script.spawn_source(
+		&f.runtime,
+		"=looker",
+		`
+local Looker = Behaviour.define("Looker")
+function Looker:fixed_update(dt)
+	if not self.set then
+		self.set = true
+		Animation.set_ik_target(self.entity, "gaze", WorldPosition.from_meters(0, 0, -1))
+		Animation.set_ik_weight(self.entity, "gaze", 1)
+		Test.report("unknown", (pcall(Animation.set_ik_weight, self.entity, "nose", 1)))
+	end
+end
+Test.entity():add(Looker)
+`,
+	)
+	testing.expect(t, ok)
+	// look is the direction that Root's +z looks along in the presented pose.
+	look :: proc(f: ^Fixture) -> [3]f32 {
+		poses := present(&f.animation, &f.world, f.platform.frame_allocator)
+		if len(poses) != 1 {
+			return {}
+		}
+		m := poses[0].palette[0]
+		return {m[0][2], m[1][2], m[2][2]}
+	}
+	frame(f, 1)
+	targets := ecs.get(&f.world, f.entity, Ik_Targets)
+	testing.expect_value(t, len(f.reports), 1)
+	if len(f.reports) == 1 {
+		testing.expect_value(
+			t,
+			f.reports[0],
+			fmt.tprintf("%d unknown false", f.world.clock.tick - 1),
+		)
+	}
+	position := targets.targets[0].position
+	testing.expectf(
+		t,
+		near(position.x, 1) && near(position.z, 0),
+		"the target is at %v in the model",
+		position,
+	)
+	testing.expect_value(t, targets.previous[0].weight, 0)
+	// Halfway into the next tick, the goal weighs half, from where its target is, so Root turns 45° toward +x.
+	half := look(f)
+	testing.expectf(
+		t,
+		near(half.x, math.SQRT_TWO / 2) && near(half.z, math.SQRT_TWO / 2),
+		"it looks along %v",
+		half,
+	)
+	frame(f, 1)
+	testing.expect(
+		t,
+		targets.previous[0] == targets.targets[0],
+		"the tick's start keeps the last tick's targets",
+	)
+	whole := look(f)
+	testing.expectf(t, near(whole.x, 1) && near(whole.z, 0), "it looks along %v", whole)
 }
 
 // Once the frame ends, the graphs that prepare made are gone, since asset.poll can free their blobs: an Animator finds

@@ -1,6 +1,7 @@
 package asset_format
 
 import "core:hash"
+import "core:math"
 import "core:mem"
 
 import "cinnabar:core/layout"
@@ -8,7 +9,8 @@ import "cinnabar:core/layout"
 // An animation graph is an .animation_graph text file: parameters that gameplay sets, the clips that the graph plays,
 // with the events at their times, and layers of state machines, whose states each play a clip or a blend of clips by a
 // parameter, and whose transitions cross-fade between them. Each layer over the first blends over the layers below it,
-// by its weight and its mask of joints (see docs/content/kinds/animation-graphs.md).
+// by its weight and its mask of joints. Its inverse kinematics goals turn joints toward targets that gameplay gives (see
+// docs/content/kinds/animation-graphs.md).
 ANIMATION_GRAPH_EXTENSION :: ".animation_graph"
 
 // A graph has at most this many parameters, so that its triggers fit in a u32.
@@ -19,6 +21,8 @@ MAX_ANIMATION_GRAPH_POINTS :: 8
 MAX_ANIMATION_GRAPH_ARGS :: 2
 // A graph has at most this many layers, the base among them.
 MAX_ANIMATION_GRAPH_LAYERS :: 4
+// A graph has at most this many inverse kinematics goals.
+MAX_ANIMATION_GRAPH_IK :: 8
 // An index into a graph's records that is not there: a state's missing event, a transition from any state, or a layer's
 // missing mask.
 ANIMATION_GRAPH_NONE :: max(u32)
@@ -207,6 +211,35 @@ Animation_Graph_Mask_Joint :: struct {
 }
 #assert(size_of(Animation_Graph_Mask_Joint) == 16)
 
+// Animation_Graph_Ik_Kind is what an inverse kinematics goal solves: a chain of two bones whose end reaches a point, a
+// joint that turns to look at a point, or a leg whose foot stands on the ground under it.
+Animation_Graph_Ik_Kind :: enum u32 {
+	Two_Bone,
+	Look_At,
+	Foot,
+}
+
+// Animation_Graph_Ik is an inverse kinematics goal, which the game solves after the graph's pose toward a target that
+// gameplay gives. Its joints are names, which the game finds in the skin when it loads the graph (see
+// docs/animation/design.md#inverse-kinematics).
+Animation_Graph_Ik :: struct {
+	name:        Slice,
+	// animation_graph_hash of the name, which gameplay finds the goal by.
+	hash:        u32,
+	kind:        Animation_Graph_Ik_Kind,
+	// Two_Bone and Foot: the chain's root, middle and end joints. Look_At: the joint that turns, then two empty names.
+	joints:      [3]Slice,
+	// Two_Bone and Foot: the direction in the model's space that the middle joint bends toward where the pose does not
+	// bend the chain. Look_At: the direction in the model's space that the joint looks along at rest. Not zero.
+	direction:   [3]f32,
+	// Look_At: the largest turn from the pose, in radians, from 0 to π.
+	limit:       f32,
+	// Foot: the end joint's height over the ground when the foot stands on it, in meters, from 0.
+	foot_height: f32,
+	padding:     u32,
+}
+#assert(size_of(Animation_Graph_Ik) == 64)
+
 // Animation_Graph_Blob is the start of an animation graph blob (see docs/content/blobs-and-loading.md#blob-format).
 Animation_Graph_Blob :: struct {
 	header:      Blob_Header,
@@ -227,6 +260,10 @@ Animation_Graph_Blob :: struct {
 	layers:      Slice,
 	masks:       Slice,
 	mask_joints: Slice,
+	ik:          Slice,
+	// The joint that foot placement moves up or down so that the lowest foot reaches its ground, by name, or empty for
+	// none.
+	pelvis:      Slice,
 	// The path relative to the content root, prefixed with the root's name, such as "game/animations/fox.animation_graph".
 	source_path: Slice,
 }
@@ -247,11 +284,13 @@ animation_graph_layout :: proc() -> u64 {
 	h ~= layout.hash(Animation_Graph_Layer) * 27512614111
 	h ~= layout.hash(Animation_Graph_Mask) * 852891037441
 	h ~= layout.hash(Animation_Graph_Mask_Joint) * 26439622160671
+	h ~= layout.hash(Animation_Graph_Ik) * 819628286980801
 	return h
 }
 
 // animation_graph_view checks an animation graph blob: its header, its layout, that its slices and records are inside
-// it, that every index between its records is in range, and that each layer's transitions stay among its states.
+// it, that every index between its records is in range, that each layer's transitions stay among its states, and that
+// each inverse kinematics goal's numbers are in range.
 animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: bool) {
 	blob = blob_open(
 		data,
@@ -260,6 +299,7 @@ animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: 
 		Animation_Graph_Blob,
 	) or_return
 	if !slice_fits(data, blob.root_motion, 1, 1) ||
+	   !slice_fits(data, blob.pelvis, 1, 1) ||
 	   !slice_fits(data, blob.source_path, 1, 1) ||
 	   !slice_fits(
 			   data,
@@ -326,7 +366,8 @@ animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: 
 			   blob.mask_joints,
 			   size_of(Animation_Graph_Mask_Joint),
 			   align_of(Animation_Graph_Mask_Joint),
-		   ) {
+		   ) ||
+	   !slice_fits(data, blob.ik, size_of(Animation_Graph_Ik), align_of(Animation_Graph_Ik)) {
 		return nil, false
 	}
 	parameters := animation_graph_parameters(data, blob)
@@ -340,6 +381,7 @@ animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: 
 	layers := animation_graph_layers(data, blob)
 	masks := animation_graph_masks(data, blob)
 	mask_joints := animation_graph_mask_joints(data, blob)
+	ik := animation_graph_ik(data, blob)
 	range :: proc(first, count: u32, length: int) -> bool {
 		return u64(first) + u64(count) <= u64(length)
 	}
@@ -347,6 +389,7 @@ animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: 
 		return index == ANIMATION_GRAPH_NONE || int(index) < length
 	}
 	if len(parameters) > MAX_ANIMATION_GRAPH_PARAMETERS ||
+	   len(ik) > MAX_ANIMATION_GRAPH_IK ||
 	   len(layers) == 0 ||
 	   len(layers) > MAX_ANIMATION_GRAPH_LAYERS ||
 	   int(blob.first_any) > len(transitions) {
@@ -386,6 +429,25 @@ animation_graph_view :: proc(data: []byte) -> (blob: ^Animation_Graph_Blob, ok: 
 	for j in mask_joints {
 		if !slice_fits(data, j.name, 1, 1) || !(j.weight >= 0 && j.weight <= 1) {
 			return nil, false
+		}
+	}
+	for g in ik {
+		length :=
+			g.direction.x * g.direction.x +
+			g.direction.y * g.direction.y +
+			g.direction.z * g.direction.z
+		if !slice_fits(data, g.name, 1, 1) ||
+		   g.kind > max(Animation_Graph_Ik_Kind) ||
+		   !(length > 0 && length < max(f32)) ||
+		   !(g.limit >= 0 && g.limit <= math.PI) ||
+		   !(g.foot_height >= 0 && g.foot_height < max(f32)) {
+			return nil, false
+		}
+		for j, i in g.joints {
+			// A look-at names one joint, and a chain names three.
+			if !slice_fits(data, j, 1, 1) || (j.size == 0) != (g.kind == .Look_At && i > 0) {
+				return nil, false
+			}
 		}
 	}
 	for p in parameters {
@@ -552,6 +614,13 @@ animation_graph_mask_joints :: proc "contextless" (
 	return blob_records(data, blob.mask_joints, Animation_Graph_Mask_Joint)
 }
 
+animation_graph_ik :: proc "contextless" (
+	data: []byte,
+	blob: ^Animation_Graph_Blob,
+) -> []Animation_Graph_Ik {
+	return blob_records(data, blob.ik, Animation_Graph_Ik)
+}
+
 Animation_Graph_Parameter_Contents :: struct {
 	name:    string,
 	kind:    Animation_Graph_Parameter_Kind,
@@ -623,12 +692,24 @@ Animation_Graph_Mask_Contents :: struct {
 	joints: []Animation_Graph_Mask_Joint_Contents,
 }
 
+// Animation_Graph_Ik_Contents is an inverse kinematics goal as animation_graph_write takes it. A look-at's last two joints
+// are empty.
+Animation_Graph_Ik_Contents :: struct {
+	name:        string,
+	kind:        Animation_Graph_Ik_Kind,
+	joints:      [3]string,
+	direction:   [3]f32,
+	limit:       f32,
+	foot_height: f32,
+}
+
 Animation_Graph_Contents :: struct {
 	guid:        Guid,
 	key:         u64,
 	// The base layer's entry state.
 	entry:       u32,
 	root_motion: string,
+	pelvis:      string,
 	parameters:  []Animation_Graph_Parameter_Contents,
 	clips:       []Animation_Graph_Clip_Contents,
 	events:      []Animation_Graph_Event_Contents,
@@ -639,6 +720,7 @@ Animation_Graph_Contents :: struct {
 	// The layers over the base, in their order.
 	layers:      []Animation_Graph_Layer_Contents,
 	masks:       []Animation_Graph_Mask_Contents,
+	ik:          []Animation_Graph_Ik_Contents,
 	source_path: string,
 }
 
@@ -676,6 +758,7 @@ animation_graph_write :: proc(
 	layers := reserve_records(&buffer, Animation_Graph_Layer, layer_count)
 	masks := reserve_records(&buffer, Animation_Graph_Mask, len(contents.masks))
 	mask_joints := reserve_records(&buffer, Animation_Graph_Mask_Joint, mask_joint_count)
+	ik := reserve_records(&buffer, Animation_Graph_Ik, len(contents.ik))
 	text :: proc(buffer: ^[dynamic]byte, s: string) -> Slice {
 		return append_bytes(buffer, transmute([]byte)s)
 	}
@@ -839,7 +922,23 @@ animation_graph_write :: proc(
 		}
 	}
 
+	for g, i in contents.ik {
+		record := Animation_Graph_Ik {
+			name        = text(&buffer, g.name),
+			hash        = animation_graph_hash(g.name),
+			kind        = g.kind,
+			direction   = g.direction,
+			limit       = g.limit,
+			foot_height = g.foot_height,
+		}
+		for j, k in g.joints {
+			record.joints[k] = text(&buffer, j)
+		}
+		put_record(&buffer, ik, i, &record)
+	}
+
 	root_motion := text(&buffer, contents.root_motion)
+	pelvis := text(&buffer, contents.pelvis)
 	source_path := text(&buffer, contents.source_path)
 	blob := Animation_Graph_Blob {
 		header = {
@@ -862,6 +961,8 @@ animation_graph_write :: proc(
 		layers = layers,
 		masks = masks,
 		mask_joints = mask_joints,
+		ik = ik,
+		pelvis = pelvis,
 		source_path = source_path,
 	}
 	mem.copy(raw_data(buffer), &blob, size_of(blob))
