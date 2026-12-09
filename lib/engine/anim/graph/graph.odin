@@ -134,6 +134,10 @@ Graph :: struct {
 	// Each of the blob's masks' weights, one for each joint of the skin, which the caller makes with mask_weights for
 	// present; a tick reads none. A layer whose mask is not here, or has no weights, poses nothing.
 	masks:                [][]f32,
+	// Each of the blob's inverse kinematics goals with its joints in the skin, which the caller makes with ik_chains
+	// for present, and the pelvis joint that foot placement moves, or -1. A tick reads neither.
+	ik:                   []Ik_Chain,
+	pelvis:               int,
 	// Without a blob: whether the clip loops.
 	loop:                 bool,
 	// The root motion joint, or -1; its parent's rest matrix in the model's space, and the matrix's rotation; and

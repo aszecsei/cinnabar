@@ -62,6 +62,7 @@ public sealed partial class AnimationGraphFileTests : IDisposable
     [InlineData("quirks")]
     [InlineData("mistakes")]
     [InlineData("layers")]
+    [InlineData("ik")]
     public void TheCooksFilesWriteBackAsTheyWereWithEveryLineEnding(string name)
     {
         var text = Corpus(name);
@@ -78,6 +79,7 @@ public sealed partial class AnimationGraphFileTests : IDisposable
     [InlineData("quirks")]
     [InlineData("mistakes")]
     [InlineData("layers")]
+    [InlineData("ik")]
     public void NodesAreTheOnesTheCookerReadsAndProblemsLinesFindThem(string name)
     {
         var text = Corpus(name);

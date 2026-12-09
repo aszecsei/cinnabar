@@ -4,7 +4,12 @@ animation_graph 1
 # place, so the graph names no root motion joint: fox_walker.luau moves the fox by its speed. The footsteps are when
 # each hind foot is lowest. Over the base, the head layer plays the look about on the fox's neck and head, and partly
 # on its upper spine, but not on its front legs, so it looks about while it walks; fox_walker.luau sets its weight.
+# Over both, inverse kinematics puts the four feet on the ground under them and lowers the hips for the lowest, and
+# turns the neck and then the head toward a point (see docs/animation/design.md#inverse-kinematics). fox_walker.luau
+# gives each goal its ground or its point and its weight. A foot's end is its ankle, which the walk and the run lower to
+# 0.09 m (hind) and 0.045 m (front) over flat ground, so those are its foot heights.
 entry = idle
+pelvis = "b_Hip_01"
 
 param speed float 0
 param look trigger
@@ -22,6 +27,36 @@ mask head
 	joint "b_RightUpperArm_06" 0
 	joint "b_LeftUpperArm_09" 0
 	joint "b_Neck_04"
+
+ik hind_left foot
+	root = "b_LeftLeg01_015"
+	middle = "b_LeftLeg02_016"
+	end = "b_LeftFoot01_017"
+	foot_height = 0.09
+ik hind_right foot
+	root = "b_RightLeg01_019"
+	middle = "b_RightLeg02_020"
+	end = "b_RightFoot01_021"
+	foot_height = 0.09
+ik front_left foot
+	root = "b_LeftUpperArm_09"
+	middle = "b_LeftForeArm_010"
+	end = "b_LeftHand_011"
+	foot_height = 0.045
+	pole = [0, 0, -1] # the elbow bends back
+ik front_right foot
+	root = "b_RightUpperArm_06"
+	middle = "b_RightForeArm_07"
+	end = "b_RightHand_08"
+	foot_height = 0.045
+	pole = [0, 0, -1]
+# The neck turns first, and the head turns the rest of the way.
+ik neck look_at
+	joint = "b_Neck_04"
+	limit = 40
+ik head look_at
+	joint = "b_Head_05"
+	limit = 60
 
 layer head
 	entry = gaze

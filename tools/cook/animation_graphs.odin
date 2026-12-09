@@ -2,6 +2,7 @@ package cook
 
 import "core:fmt"
 import "core:hash"
+import "core:math"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -10,12 +11,12 @@ import "core:strings"
 import format "cinnabar:engine/asset/format"
 
 // Animation graphs are .animation_graph text files: parameters, the clips that the graph plays with the events at
-// their times, the layers over the base state machine and the masks of joints that they blend on, and nodes of the
-// state machines, their states, blends and transitions (see docs/content/kinds/animation-graphs.md#animation-graphs).
-// The cooker parses one and writes an Animation_Graph blob. It does not read the clips' or the skin's blobs, so a marker
-// past its clip's end, and a root motion joint or a mask's joint that the skin does not have, are found when the game
-// loads the graph.
-ANIMATION_GRAPH_COOK_VERSION :: "animation graphs 2"
+// their times, the layers over the base state machine and the masks of joints that they blend on, the inverse
+// kinematics goals, and nodes of the state machines, their states, blends and transitions (see
+// docs/content/kinds/animation-graphs.md#animation-graphs). The cooker parses one and writes an Animation_Graph blob. It
+// does not read the clips' or the skin's blobs, so a marker past its clip's end, and a joint that the skin does not have,
+// are found when the game loads the graph.
+ANIMATION_GRAPH_COOK_VERSION :: "animation graphs 3"
 
 // ANIMATION_GRAPH_TEMPLATE is a new graph's text: a speed parameter, and one state that plays a clip whose GUID the
 // author fills in.
@@ -94,10 +95,11 @@ Graph_Block_Kind :: enum {
 	Transition,
 	Layer,
 	Mask,
+	Ik,
 }
 
-// Graph_Block is a clip, a layer, a mask or a node, with the lines indented under it. A mask's lines are its joints,
-// each keyed by its name, with its weight.
+// Graph_Block is a clip, a layer, a mask, an IK goal or a node, with the lines indented under it. A mask's lines are its
+// joints, each keyed by its name, with its weight.
 @(private = "file")
 Graph_Block :: struct {
 	kind:  Graph_Block_Kind,
@@ -110,6 +112,8 @@ Graph_Block :: struct {
 	index: int,
 	// How many lines are indented under it, whether they read or not.
 	body:  int,
+	// An IK goal's kind.
+	ik:    format.Animation_Graph_Ik_Kind,
 }
 
 @(private = "file")
@@ -123,12 +127,14 @@ Graph_Parse :: struct {
 	// The layers over the base, and their masks.
 	layers:      [dynamic]format.Animation_Graph_Layer_Contents,
 	masks:       [dynamic]format.Animation_Graph_Mask_Contents,
+	ik:          [dynamic]format.Animation_Graph_Ik_Contents,
 	// Indices by name, and the line where each was named. A layer's index is the blob's, from 1 past the base.
 	parameter:   map[string]int,
 	clip:        map[string]int,
 	state:       map[string]int,
 	layer:       map[string]int,
 	mask:        map[string]int,
+	ik_goal:     map[string]int,
 	blocks:      [dynamic]Graph_Block,
 	// Each node's block, by its ID.
 	nodes:       map[int]int,
@@ -163,7 +169,7 @@ animation_graph_parse :: proc(
 	}
 	header := false
 	entry_name, entry_line := "", 0
-	root_motion := ""
+	root_motion, pelvis := "", ""
 	current := -1
 	for raw, index in strings.split_lines(text) {
 		line := index + 1
@@ -189,7 +195,7 @@ animation_graph_parse :: proc(
 				problem(
 					&p,
 					line,
-					"an indented line belongs to a `clip`, a `mask`, a `layer` or a `node`",
+					"an indented line belongs to a `clip`, a `mask`, a `layer`, an `ik` or a `node`",
 				)
 				continue
 			}
@@ -208,26 +214,30 @@ animation_graph_parse :: proc(
 			current = named_line(&p, .Layer, fields[1:], line)
 		case "mask":
 			current = named_line(&p, .Mask, fields[1:], line)
+		case "ik":
+			current = ik_line(&p, fields[1:], line)
 		case:
 			key, _, value := strings.partition(trimmed, "=")
 			key, value = strings.trim_space(key), strings.trim_space(value)
 			v, message := parse_graph_value(value)
 			switch {
-			case message != "" && (key == "entry" || key == "root_motion"):
+			case message != "" && (key == "entry" || key == "root_motion" || key == "pelvis"):
 				problem(&p, line, "%s", message)
 			case key == "entry" && v.kind == .Word:
 				entry_name, entry_line = v.text, line
 			case key == "root_motion" && v.kind == .Text:
 				root_motion = v.text
+			case key == "pelvis" && v.kind == .Text:
+				pelvis = v.text
 			case key == "entry":
 				problem(&p, line, "entry is the name of a state")
-			case key == "root_motion":
-				problem(&p, line, "root_motion is a joint's name in quotes")
+			case key == "root_motion" || key == "pelvis":
+				problem(&p, line, "%s is a joint's name in quotes", key)
 			case:
 				problem(
 					&p,
 					line,
-					"expected `param`, `clip`, `layer`, `mask`, `node`, `entry = <state>` or `root_motion = \"<joint>\"`",
+					"expected `param`, `clip`, `layer`, `mask`, `ik`, `node`, `entry = <state>`, `root_motion = \"<joint>\"` or `pelvis = \"<joint>\"`",
 				)
 			}
 		}
@@ -253,6 +263,7 @@ animation_graph_parse :: proc(
 	contents = {
 		entry       = u32(entry),
 		root_motion = root_motion,
+		pelvis      = pelvis,
 		parameters  = p.parameters[:],
 		clips       = p.clips[:],
 		events      = p.events[:],
@@ -260,6 +271,7 @@ animation_graph_parse :: proc(
 		transitions = p.transitions[:],
 		layers      = p.layers[:],
 		masks       = p.masks[:],
+		ik          = p.ik[:],
 	}
 	slice.stable_sort_by(
 		found[:],
@@ -406,6 +418,32 @@ named_line :: proc(p: ^Graph_Parse, kind: Graph_Block_Kind, fields: []string, li
 	return len(p.blocks) - 1
 }
 
+// ik_line reads `ik <name> two_bone|look_at|foot` and starts its block.
+@(private = "file")
+ik_line :: proc(p: ^Graph_Parse, fields: []string, line: int) -> int {
+	if len(fields) != 2 || !is_identifier(fields[0]) {
+		problem(p, line, "an IK goal is `ik <name> two_bone|look_at|foot`")
+		return -1
+	}
+	kind: format.Animation_Graph_Ik_Kind
+	switch fields[1] {
+	case "two_bone":
+		kind = .Two_Bone
+	case "look_at":
+		kind = .Look_At
+	case "foot":
+		kind = .Foot
+	case:
+		problem(p, line, "an IK goal is two_bone, look_at or foot")
+		return -1
+	}
+	append(
+		&p.blocks,
+		Graph_Block{kind = .Ik, line = line, name = fields[0], index = -1, ik = kind},
+	)
+	return len(p.blocks) - 1
+}
+
 // node_line reads `node <id> state|blend_1d|transition` and starts its block.
 @(private = "file")
 node_line :: proc(p: ^Graph_Parse, fields: []string, line: int) -> int {
@@ -436,8 +474,8 @@ node_line :: proc(p: ^Graph_Parse, fields: []string, line: int) -> int {
 }
 
 // block_line reads a line indented under a clip, `event <time> <name> [<argument>]...` or `reference = <clip>`, under
-// a mask, `joint "<joint>" [<weight>]`, or under a layer or a node, `<field> = <value>`, where an indexed field is
-// `<field>.<index>`.
+// a mask, `joint "<joint>" [<weight>]`, or under a layer, an IK goal or a node, `<field> = <value>`, where an indexed
+// field is `<field>.<index>`.
 @(private = "file")
 block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 	b.body += 1
@@ -451,7 +489,7 @@ block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 	case .Mask:
 		joint_line(p, b, text, line)
 		return
-	case .State, .Blend, .Transition, .Layer:
+	case .State, .Blend, .Transition, .Layer, .Ik:
 	}
 	what := "node"
 	#partial switch b.kind {
@@ -459,6 +497,8 @@ block_line :: proc(p: ^Graph_Parse, b: ^Graph_Block, text: string, line: int) {
 		what = "clip"
 	case .Layer:
 		what = "layer"
+	case .Ik:
+		what = "IK goal"
 	}
 	key, _, value := strings.partition(text, "=")
 	key, value = strings.trim_space(key), strings.trim_space(value)
@@ -574,8 +614,8 @@ split_tokens :: proc(text: string) -> (tokens: []string, ok: bool) {
 	return result[:], true
 }
 
-// resolve_graph turns the blocks into the graph's clips, masks, layers, states and transitions, now that every name is
-// known. It makes the states layer by layer, the base's first, so each layer's are together.
+// resolve_graph turns the blocks into the graph's clips, masks, IK goals, layers, states and transitions, now that every
+// name is known. It makes the states layer by layer, the base's first, so each layer's are together.
 @(private = "file")
 resolve_graph :: proc(p: ^Graph_Parse) {
 	for &b in p.blocks {
@@ -624,6 +664,11 @@ resolve_graph :: proc(p: ^Graph_Parse) {
 	for &b in p.blocks {
 		if b.kind == .Mask {
 			resolve_mask(p, &b)
+		}
+	}
+	for &b in p.blocks {
+		if b.kind == .Ik {
+			resolve_ik(p, &b)
 		}
 	}
 	for &b in p.blocks {
@@ -810,6 +855,123 @@ resolve_mask :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
 	}
 	p.mask[b.name] = len(p.masks)
 	append(&p.masks, format.Animation_Graph_Mask_Contents{name = b.name, joints = joints})
+}
+
+// resolve_ik reads an IK goal: a chain's root, middle and end joints and the pole that it bends toward, and a foot's
+// height; or a look-at's joint, the direction that it looks along at rest, and its limit in degrees.
+@(private = "file")
+resolve_ik :: proc(p: ^Graph_Parse, b: ^Graph_Block) {
+	chain := b.ik != .Look_At
+	for l in b.lines {
+		switch l.key {
+		case "root", "middle", "end", "pole":
+			if chain {
+				continue
+			}
+		case "foot_height":
+			if b.ik == .Foot {
+				continue
+			}
+		case "joint", "forward", "limit":
+			if !chain {
+				continue
+			}
+		}
+		switch b.ik {
+		case .Two_Bone:
+			problem(p, l.line, "a two_bone goal has a root, a middle, an end and a pole")
+		case .Foot:
+			problem(
+				p,
+				l.line,
+				"a foot goal has a root, a middle, an end, a pole and a foot_height",
+			)
+		case .Look_At:
+			problem(p, l.line, "a look_at goal has a joint, a forward and a limit")
+		}
+	}
+	if _, taken := p.ik_goal[b.name]; taken {
+		problem(p, b.line, "another IK goal is named %s", b.name)
+		return
+	}
+	for other in p.ik {
+		if format.animation_graph_hash(other.name) == format.animation_graph_hash(b.name) {
+			problem(
+				p,
+				b.line,
+				"the IK goals %s and %s have the same hash: rename one",
+				other.name,
+				b.name,
+			)
+			return
+		}
+	}
+	if len(p.ik) == format.MAX_ANIMATION_GRAPH_IK {
+		problem(
+			p,
+			b.line,
+			"an animation graph has at most %d IK goals",
+			format.MAX_ANIMATION_GRAPH_IK,
+		)
+		return
+	}
+	goal := format.Animation_Graph_Ik_Contents {
+		name      = b.name,
+		kind      = b.ik,
+		direction = {0, 0, 1},
+		limit     = math.PI,
+	}
+	keys: []string = {"root", "middle", "end"} if chain else {"joint"}
+	for key, i in keys {
+		l, found := find_line(b, key)
+		if !found {
+			problem(p, b.line, "a %s goal has `%s = \"<joint>\"`", ik_word(b.ik), key)
+			continue
+		}
+		if l.value.kind != .Text || l.value.text == "" {
+			problem(p, l.line, "%s is a joint's name in quotes", key)
+			continue
+		}
+		if slice.contains(goal.joints[:i], l.value.text) {
+			problem(p, l.line, "the goal names %s twice", l.value.text)
+			continue
+		}
+		goal.joints[i] = l.value.text
+	}
+	direction := "pole" if chain else "forward"
+	if l, found := find_line(b, direction); found {
+		v := l.value
+		if v.kind != .Numbers ||
+		   v.count != 3 ||
+		   (v.numbers[0] == 0 && v.numbers[1] == 0 && v.numbers[2] == 0) {
+			problem(p, l.line, "%s is a direction of three numbers, such as [0, 0, 1]", direction)
+		} else {
+			goal.direction = {f32(v.numbers[0]), f32(v.numbers[1]), f32(v.numbers[2])}
+		}
+	}
+	if !chain {
+		degrees, _ := number_field(p, b, "limit", 180, most = 180)
+		goal.limit = degrees * math.PI / 180
+	}
+	if b.ik == .Foot {
+		goal.foot_height, _ = number_field(p, b, "foot_height", 0)
+	}
+	b.index = len(p.ik)
+	p.ik_goal[b.name] = b.index
+	append(&p.ik, goal)
+}
+
+@(private = "file")
+ik_word :: proc(kind: format.Animation_Graph_Ik_Kind) -> string {
+	switch kind {
+	case .Two_Bone:
+		return "two_bone"
+	case .Look_At:
+		return "look_at"
+	case .Foot:
+		return "foot"
+	}
+	return ""
 }
 
 // resolve_layer reads a layer's blend, weight and mask. Its entry is read once the states are known.
