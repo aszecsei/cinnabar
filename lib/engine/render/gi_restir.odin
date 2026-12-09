@@ -112,7 +112,7 @@ GI_RESTIR_PARAMS := [Quality_Level]Gi_Restir_Params {
 		guide_mix = 0.35,
 	},
 	.Ultra = {
-		tile = {1, 1},
+		tile = {2, 2},
 		reach = 128,
 		temporal_max_m = 20,
 		max_age = 50,
