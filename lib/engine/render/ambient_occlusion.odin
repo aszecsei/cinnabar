@@ -355,7 +355,7 @@ add_ao_passes :: proc(f: ^Frame, settings: Ao_Settings) {
 		noise_slice = temporal ? f.state.ao_frame % BLUE_NOISE_SLICES : 0,
 		samples = AO_PARAMS[settings.technique][settings.level].samples,
 		steps = AO_PARAMS[settings.technique][settings.level].steps,
-		// Until the global illumination's passes are added, which set_ao_reach follows.
+		// set_ao_reach gives the reach of the technique that ran, once this is added.
 		reach = {meters = radius},
 	}
 	create_ao_textures(f.graph, af)

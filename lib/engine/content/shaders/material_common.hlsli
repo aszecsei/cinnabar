@@ -353,7 +353,7 @@ struct Material_Push {
 	// The aerial perspective volume, read when Frame_Constants.aerial says so (see fog_at.hlsli).
 	uint aerial;
 	// When the frame reads last frame's global illumination and reflections, the prepass's velocities and last frame's
-	// depth, and otherwise 0 (see lag_light in material_forward.hlsli).
+	// depth, and otherwise 0 (see light_place in material_forward.hlsli).
 	uint velocity;
 	uint previous_depth;
 };
