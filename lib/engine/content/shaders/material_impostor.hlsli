@@ -27,12 +27,23 @@ struct Impostor_Varyings {
 	// Centroid, as a pixel shader that writes a depth no nearer than the quad's needs (see Impostor_Targets): the same
 	// as the pixel's center in the single-sampled targets that the impostor draws into.
 	noperspective centroid float4 position : SV_Position;
-	// The point of the quad, relative to the camera.
-	float3 world : POSITION1;
+	// The pixel's ray in the sphere's space, in its radii from its center: a point of it, and its direction, which
+	// impostor_surface normalizes. Each is affine in the quad's point, so it interpolates to the pixel's own.
+	float3 ray_origin : RAY_ORIGIN;
+	float3 ray_direction : RAY_DIRECTION;
+	// The three frames nearest the direction that the sphere is seen from, which every pixel of the quad shares: each
+	// frame's x and y in 3 bits, from the lowest, and a frame's side in texels from IMPOSTOR_SIZE_SHIFT.
+	nointerpolation uint frames : FRAMES;
+	// The first two frames' weights. The third's is the rest of 1.
+	nointerpolation float2 weights : WEIGHTS;
+	// The mesh's atlas, a read index.
+	nointerpolation uint atlas : ATLAS;
 	nointerpolation uint draw : DRAW;
 	// The instance ID, which an instanced draw's instance is (see draw_instance).
 	nointerpolation uint instance : INSTANCE;
 };
+
+static const uint IMPOSTOR_SIZE_SHIFT = 18;
 
 // The quad's two triangles, which cull no faces.
 static const float2 IMPOSTOR_CORNERS[6] = {float2(-1, -1), float2(-1, 1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(1, -1)};
@@ -64,8 +75,18 @@ void view_ray(float3 p, out float3 origin, out float3 direction) {
 	}
 }
 
+// inverse3 is the inverse of the rows' rotation and scale: its columns are the cross products of the rows.
+float3x3 inverse3(float3x3 m) {
+	float3 r0 = cross(m[1], m[2]);
+	float3 r1 = cross(m[2], m[0]);
+	float3 r2 = cross(m[0], m[1]);
+	return transpose(float3x3(r0, r1, r2)) / dot(m[0], r0);
+}
+
 // impostor_vertex is a corner of the quad: in front of the sphere, toward the view, as wide as the sphere, so it covers
-// the sphere's outline from a point outside it.
+// the sphere's outline from a point outside it. It finds what the quad's pixels share, so that they only search: the
+// ray through the corner in the sphere's space, and the three frames nearest the direction that the sphere is seen
+// from, and their weights, which are the same at each corner.
 Impostor_Varyings impostor_vertex(uint vertex_id, uint instance_id) {
 	Draw_Record d = load_draw();
 	Mesh_Record m = load_mesh(d);
@@ -79,11 +100,44 @@ Impostor_Varyings impostor_vertex(uint vertex_id, uint instance_id) {
 	float3 right, up;
 	impostor_basis(direction, right, up);
 	float2 corner = IMPOSTOR_CORNERS[vertex_id];
+	float3 world = center + (right * corner.x + up * corner.y + direction) * radius;
 	Impostor_Varyings o;
-	o.world = center + (right * corner.x + up * corner.y + direction) * radius;
-	o.position = clip_position(o.world);
+	o.position = clip_position(world);
 	o.draw = CN_DRAW_ID;
 	o.instance = instance_id;
+	o.atlas = m.impostor;
+
+	float3x3 rotation = float3x3(instance.rows[0].xyz, instance.rows[1].xyz, instance.rows[2].xyz);
+	float3x3 inverse = inverse3(rotation);
+	float3 translation = float3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - frame.camera_offset.xyz;
+	float4 sphere = m.impostor_sphere;
+	view_ray(world, origin, toward);
+	float3 q = (mul(inverse, origin - translation) - sphere.xyz) / sphere.w;
+	float3 ray = mul(inverse, toward);
+	o.ray_origin = q;
+	o.ray_direction = ray;
+	float3 seen = frame.cull_eye.w != 0 ? normalize(q) : -normalize(ray);
+
+	// The three frames nearest the direction that the sphere is seen from, and their weights.
+	float2 g = (octahedral_encode(seen) * 0.5 + 0.5) * (IMPOSTOR_FRAMES - 1);
+	float2 cell = min(floor(g), IMPOSTOR_FRAMES - 2);
+	float2 f = g - cell;
+	uint2 frames[3];
+	if (f.x + f.y < 1) {
+		frames[0] = uint2(cell);
+		frames[1] = uint2(cell) + uint2(1, 0);
+		frames[2] = uint2(cell) + uint2(0, 1);
+		o.weights = float2(1 - f.x - f.y, f.x);
+	} else {
+		frames[0] = uint2(cell) + uint2(1, 1);
+		frames[1] = uint2(cell) + uint2(0, 1);
+		frames[2] = uint2(cell) + uint2(1, 0);
+		o.weights = float2(f.x + f.y - 1, 1 - f.x);
+	}
+	o.frames = m.impostor_size << IMPOSTOR_SIZE_SHIFT;
+	for (uint k = 0; k < 3; k++) {
+		o.frames |= (frames[k].x | frames[k].y << 3) << (k * 6);
+	}
 	return o;
 }
 
@@ -99,20 +153,11 @@ Impostor_Varyings vs_impostor_depth(uint vertex_id : SV_VertexID, uint instance_
 	return impostor_vertex(vertex_id, instance_id);
 }
 
-// inverse3 is the inverse of the rows' rotation and scale: its columns are the cross products of the rows.
-float3x3 inverse3(float3x3 m) {
-	float3 r0 = cross(m[1], m[2]);
-	float3 r1 = cross(m[2], m[0]);
-	float3 r2 = cross(m[0], m[1]);
-	return transpose(float3x3(r0, r1, r2)) / dot(m[0], r0);
-}
-
 // impostor_texel reads a frame's texel at a point of its plane, in the sphere's radii from its center.
-Impostor_Texel impostor_texel(Mesh_Record m, uint2 frame_index, float2 p) {
-	uint size = m.impostor_size;
+Impostor_Texel impostor_texel(uint atlas, uint size, uint2 frame_index, float2 p) {
 	uint2 texel = min(uint2(saturate(float2(p.x, -p.y) * 0.5 + 0.5) * size), size - 1);
 	uint index = ((frame_index.y * IMPOSTOR_FRAMES + frame_index.x) * size + texel.y) * size + texel.x;
-	return cn_buffer(m.impostor).Load<Impostor_Texel>(index * sizeof(Impostor_Texel));
+	return cn_buffer(atlas).Load<Impostor_Texel>(index * sizeof(Impostor_Texel));
 }
 
 // impostor_noise is a number from 0 to 1 for a pixel, different in each frame: interleaved gradient noise.
@@ -132,45 +177,20 @@ struct Impostor_Surface {
 
 // impostor_surface finds the surface that a pixel of an impostor sees, or fails where it sees none of its submesh.
 // The pixel's ray meets the chosen frame's plane through the sphere's center, then the plane at the depth found there,
-// twice, so the texel is where the ray meets the surface that the frame saw. bias moves the point away from the view
-// along the ray, in the frame's texels, which a shadow map's depth takes.
+// twice, so the texel is where the ray meets the surface that the frame saw. Only a pixel that finds a texel of the
+// mesh loads its draw and its instance. bias moves the point away from the view along the ray, in the frame's texels,
+// which a shadow map's depth takes.
 bool impostor_surface(Impostor_Varyings i, float bias, out Impostor_Surface hit) {
 	hit = (Impostor_Surface)0;
-	Draw_Record d = cn_buffer(frame.draws).Load<Draw_Record>(i.draw * sizeof(Draw_Record));
-	Mesh_Record m = load_mesh(d);
-	Instance_Record instance = draw_instance(d, i.instance);
-	float3x3 rotation = float3x3(instance.rows[0].xyz, instance.rows[1].xyz, instance.rows[2].xyz);
-	float3x3 inverse = inverse3(rotation);
-	float3 translation = float3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - frame.camera_offset.xyz;
-	float3 origin, toward;
-	view_ray(i.world, origin, toward);
-	// The ray in the sphere's space: from its center, in its radii.
-	float4 sphere = m.impostor_sphere;
-	float3 q = (mul(inverse, origin - translation) - sphere.xyz) / sphere.w;
-	float3 ray = normalize(mul(inverse, toward));
-	float3 seen = frame.cull_eye.w != 0 ? normalize(q) : -ray;
-
-	// The three frames nearest the direction that the pixel is seen from, and their weights.
-	float2 g = (octahedral_encode(seen) * 0.5 + 0.5) * (IMPOSTOR_FRAMES - 1);
-	float2 cell = min(floor(g), IMPOSTOR_FRAMES - 2);
-	float2 f = g - cell;
-	uint2 frames[3];
-	float3 weights;
-	if (f.x + f.y < 1) {
-		frames[0] = uint2(cell);
-		frames[1] = uint2(cell) + uint2(1, 0);
-		frames[2] = uint2(cell) + uint2(0, 1);
-		weights = float3(1 - f.x - f.y, f.x, f.y);
-	} else {
-		frames[0] = uint2(cell) + uint2(1, 1);
-		frames[1] = uint2(cell) + uint2(0, 1);
-		frames[2] = uint2(cell) + uint2(1, 0);
-		weights = float3(f.x + f.y - 1, 1 - f.x, 1 - f.y);
-	}
+	float3 q = i.ray_origin;
+	float3 ray = normalize(i.ray_direction);
 	float noise = impostor_noise(i.position.xy);
-	uint k = noise < weights.x ? 0 : (noise < weights.x + weights.y ? 1 : 2);
+	uint k = noise < i.weights.x ? 0 : (noise < i.weights.x + i.weights.y ? 1 : 2);
+	uint bits = i.frames >> (k * 6);
+	uint2 frame_index = uint2(bits & 7, (bits >> 3) & 7);
+	uint size = i.frames >> IMPOSTOR_SIZE_SHIFT;
 
-	float3 direction = impostor_direction(frames[k]);
+	float3 direction = impostor_direction(frame_index);
 	float3 right, up;
 	impostor_basis(direction, right, up);
 	float facing = dot(ray, direction);
@@ -186,18 +206,22 @@ bool impostor_surface(Impostor_Varyings i, float bias, out Impostor_Surface hit)
 		if (any(abs(p) > 1)) {
 			return false;
 		}
-		texel = impostor_texel(m, frames[k], p);
+		texel = impostor_texel(i.atlas, size, frame_index, p);
 		if ((texel.depth_flags >> 16 & 0xff) == 0) {
 			return false;
 		}
 		depth = f16tof32(texel.depth_flags);
 	}
+	Draw_Record d = cn_buffer(frame.draws).Load<Draw_Record>(i.draw * sizeof(Draw_Record));
 	uint submesh = d.mesh >> ID_ENTITY_BITS;
 	if ((texel.depth_flags >> 16 & 0xff) != submesh + 1) {
 		return false;
 	}
+	Mesh_Record m = load_mesh(d);
+	Instance_Record instance = draw_instance(d, i.instance);
+	float4 sphere = m.impostor_sphere;
 	float3 local = sphere.xyz + sphere.w * (right * p.x + up * p.y + direction * depth);
-	local += ray * (bias * 2 * sphere.w / m.impostor_size);
+	local += ray * (bias * 2 * sphere.w / size);
 	float3 normal = octahedral(snorm16(texel.normal));
 	float3 tangent = octahedral(snorm16(texel.tangent));
 	float sign = (texel.depth_flags >> 16 & IMPOSTOR_TEXEL_FLIP) != 0 ? -1 : 1;
