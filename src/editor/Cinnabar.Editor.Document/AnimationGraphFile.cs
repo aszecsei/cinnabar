@@ -46,6 +46,12 @@ public sealed class AnimationGraphClip : LineBlock
     static bool IsReference(TextLine line) => line.Code.Contains('=') && line.Key == "reference";
 }
 
+/// <summary>
+/// A <c>layer &lt;name&gt;</c> line and the lines of its fields: its <c>entry</c>, which is one of its own states,
+/// and its <c>blend</c>, <c>weight</c> and <c>mask</c>.
+/// </summary>
+public sealed class AnimationGraphLayer : FieldBlock;
+
 /// <summary>A <c>node &lt;id&gt; &lt;kind&gt;</c> line and the lines of its fields.</summary>
 public sealed class AnimationGraphNode(int id, AnimationGraphNodeKind kind) : GraphNodeBlock(id)
 {
@@ -78,6 +84,8 @@ public sealed class AnimationGraphFile : IndentedLineFile, ITextFile<AnimationGr
     public IEnumerable<AnimationGraphParam> Params => _blocks.OfType<AnimationGraphParam>();
 
     public IEnumerable<AnimationGraphClip> Clips => _blocks.OfType<AnimationGraphClip>();
+
+    public IEnumerable<AnimationGraphLayer> Layers => _blocks.OfType<AnimationGraphLayer>();
 
     private protected override string HeaderWord => "animation_graph";
 
@@ -134,7 +142,7 @@ public sealed class AnimationGraphFile : IndentedLineFile, ITextFile<AnimationGr
         return file.Read(text) is { } problem ? (null, problem) : (file, null);
     }
 
-    private protected override bool HasIndentedLines(LineBlock block) => block is AnimationGraphClip or AnimationGraphNode;
+    private protected override bool HasIndentedLines(LineBlock block) => block is AnimationGraphClip or AnimationGraphNode or AnimationGraphLayer;
 
     private protected override LineBlock? ReadBlock(TextLine line, string[] fields, HashSet<int> ids)
     {
@@ -145,6 +153,8 @@ public sealed class AnimationGraphFile : IndentedLineFile, ITextFile<AnimationGr
             case "clip":
                 var name = line.Key["clip".Length..].Trim();
                 return MaterialFile.IsIdentifier(name) && line.Code.Contains('=') && GraphValue.Parse(line.Value) is GraphAsset ? new AnimationGraphClip() : null;
+            case "layer":
+                return fields is [_, var layer] && MaterialFile.IsIdentifier(layer) ? new AnimationGraphLayer() : null;
             case "node":
                 if (fields.Length != 3 || !TryParseId(fields[1], out var id) || id <= 0)
                 {
