@@ -846,8 +846,8 @@ step_character :: proc(
 }
 
 // character_moves: a character without the backend's gravity moves by its velocity, high above the ground, and the
-// results report it with its user value; a pose teleports it, a disabled one stays, body commands refuse its handle,
-// and a destroyed one is stale. The null backend passes it too. The backend logs what it refuses, so run it with a
+// results report it with its user value; a pose teleports it, a disabled one stays and takes a new size, body commands
+// refuse its handle, and a destroyed one is stale. The null backend passes it too. The backend logs what it refuses, so run it with a
 // quiet host.
 character_moves :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	w := world(t, api)
@@ -891,10 +891,18 @@ character_moves :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 		"a disabled character stays",
 	)
 
+	list = physics.command_list(context.temp_allocator)
+	physics.cmd_set_character_size(&list, CHARACTER, 0.3, 1)
+	testing.expect(t, physics.submit(api, w, list), "a character takes another capsule")
+	list = physics.command_list(context.temp_allocator)
+	physics.cmd_set_character_size(&list, CHARACTER, 0.5, 0.9)
+	testing.expect(t, !physics.submit(api, w, list), "but not one that is not a capsule")
+
 	bad := physics.command_list(context.temp_allocator)
 	physics.cmd_set_velocity(&bad, CHARACTER, {1, 0, 0}, {})
 	physics.cmd_destroy_body(&bad, CHARACTER)
 	physics.cmd_destroy_character(&bad, GROUND)
+	physics.cmd_set_character_size(&bad, GROUND, 0.3, 1)
 	testing.expect(
 		t,
 		!physics.submit(api, w, bad),
@@ -998,6 +1006,65 @@ character_walks_into_wall :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 		s.position.z > 0.5 && s.position.x < 2.5,
 		"it slides along the wall: %v",
 		s.position,
+	)
+}
+
+// character_changes_size: a character walks into a slab whose underside is 1.3 m up, which stops its 1.8 m capsule,
+// and a 1 m capsule then walks under it at the velocity that it had, on the ground with its feet where they were. A ray
+// down hits the top of the smaller capsule, so its inner body changed too, and of the tall one when it grows back.
+character_changes_size :: proc(t: ^testing.T, api: ^physics.Physics_API) {
+	w := world(t, api)
+	defer api.world_destroy(w)
+	SLAB_SHAPE :: physics.Shape{2, 1}
+	list := physics.command_list(context.temp_allocator)
+	// From x = 2 to 4, and from 1.3 m up to 2.3 m.
+	physics.cmd_create_shape(&list, SLAB_SHAPE, .Box, {1, 0.5, 2})
+	physics.cmd_create_body(&list, physics.body_desc({3, 1}, SLAB_SHAPE, .Static, {3, 1.8, 0}))
+	physics.cmd_create_character(&list, physics.character_desc(CHARACTER, {0, 0.1, 0}))
+	physics.cmd_set_character_velocity(&list, CHARACTER, {2, 0, 0}, {.Gravity})
+	testing.expect(t, physics.submit(api, w, list))
+	s, _ := step_character(t, api, w, CHARACTER, 90)
+	testing.expectf(
+		t,
+		s.position.x > 1.4 && s.position.x < 1.8,
+		"the slab stops the tall capsule: %v",
+		s.position,
+	)
+
+	list = physics.command_list(context.temp_allocator)
+	physics.cmd_set_character_size(&list, CHARACTER, 0.3, 1)
+	testing.expect(t, physics.submit(api, w, list))
+	s, _ = step_character(t, api, w, CHARACTER, 120)
+	testing.expectf(t, s.position.x > 4.5, "the short one walks under it: %v", s.position)
+	testing.expectf(t, abs(s.position.y) < 0.1, "with its feet on the ground: %v", s.position)
+	testing.expect_value(t, s.ground, physics.Ground_State.Ground)
+
+	down := physics.Ray {
+		origin       = {s.position.x, 10, s.position.z},
+		direction    = {0, -1, 0},
+		max_distance = 20,
+	}
+	hit: physics.Ray_Hit
+	testing.expect(t, bool(api.raycast(w, &down, nil, &hit)))
+	testing.expect_value(t, hit.body, CHARACTER)
+	testing.expectf(
+		t,
+		abs(hit.position.y - s.position.y - 1) < 0.05,
+		"a ray hits the top of the short capsule: %v",
+		hit.position,
+	)
+
+	list = physics.command_list(context.temp_allocator)
+	physics.cmd_set_character_size(&list, CHARACTER, 0.3, 1.8)
+	testing.expect(t, physics.submit(api, w, list))
+	s, _ = step_character(t, api, w, CHARACTER, 1)
+	down.origin = {s.position.x, 10, s.position.z}
+	testing.expect(t, bool(api.raycast(w, &down, nil, &hit)))
+	testing.expectf(
+		t,
+		abs(hit.position.y - s.position.y - 1.8) < 0.05,
+		"and of the tall one again: %v",
+		hit.position,
 	)
 }
 

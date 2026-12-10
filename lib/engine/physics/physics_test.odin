@@ -1163,8 +1163,8 @@ characters_walk :: proc(t: ^testing.T) {
 	)
 }
 
-// On the null backend, a character moves by its velocity. A Transform write teleports it, an inactive one stays, and a
-// change of its Character makes it again with a new handle.
+// On the null backend, a character moves by its velocity. A Transform write teleports it, an inactive one stays, a new
+// size keeps it, at its velocity, and another change of its Character makes it again with a new handle.
 @(test)
 characters_change :: proc(t: ^testing.T) {
 	f := setup(t, null = true)
@@ -1204,8 +1204,22 @@ characters_change :: proc(t: ^testing.T) {
 	ecs.set_active(&f.world, e, true)
 
 	old := ecs.get(&f.world, e, Physics_Character).body
+	before := position(f, e).x
 	c := ecs.get(&f.world, e, Character)
-	c.radius = 0.5
+	c.radius, c.height = 0.4, 1
+	ticks(f, 1)
+	pc := ecs.get(&f.world, e, Physics_Character)
+	testing.expect_value(t, pc.body, old)
+	testing.expect(t, pc.radius == 0.4 && pc.height == 1, "a new size is the capsule's")
+	testing.expectf(
+		t,
+		abs(position(f, e).x - (before + 1.0 / 60)) < 1e-3,
+		"and keeps the character at its velocity: %v",
+		position(f, e),
+	)
+
+	c = ecs.get(&f.world, e, Character)
+	c.max_slope = 30
 	ticks(f, 1)
 	testing.expect(
 		t,

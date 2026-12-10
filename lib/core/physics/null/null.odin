@@ -329,6 +329,10 @@ run :: proc(w: ^Null_World, command: physics.Command) -> bool {
 		}
 		b.position, b.rotation = c.position, c.rotation
 		return true
+	case .Set_Character_Size:
+		// The null backend has no shapes, so it only checks the capsule, as a backend that has them does.
+		c := physics.payload(command, physics.Set_Character_Size)
+		return find_character(w, c.body) != nil && c.radius > 0 && c.height > 2 * c.radius
 	case .Create_Joint:
 		c := physics.payload(command, physics.Create_Joint)
 		if c.joint.generation == 0 ||

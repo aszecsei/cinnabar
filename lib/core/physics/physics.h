@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define CN_PHYSICS_API_VERSION 9
+#define CN_PHYSICS_API_VERSION 10
 #define CN_PHYSICS_MAX_COMPOUND_CHILDREN 1024
 #define CN_PHYSICS_MAX_LAYERS 32
 #define CN_PHYSICS_MAX_QUERY_IGNORE 8
@@ -88,6 +88,7 @@ enum cn_command_kind {
     CN_CMD_DESTROY_CHARACTER,
     CN_CMD_SET_CHARACTER_VELOCITY,
     CN_CMD_SET_CHARACTER_POSE,
+    CN_CMD_SET_CHARACTER_SIZE,
 };
 
 enum cn_joint_kind { CN_JOINT_FIXED, CN_JOINT_POINT, CN_JOINT_HINGE, CN_JOINT_SLIDER, CN_JOINT_DISTANCE, CN_JOINT_CONE, CN_JOINT_SIX_DOF };
@@ -193,6 +194,9 @@ typedef struct cn_create_character {
 enum cn_character_move_flag { CN_CHARACTER_MOVE_GRAVITY = 1u << 0 };
 
 typedef struct cn_set_character_velocity { cn_body body; float velocity[3]; uint32_t flags; } cn_set_character_velocity;
+
+// A character's new capsule, in place: it keeps its feet, its velocity and its ground, and tests nothing.
+typedef struct cn_set_character_size { cn_body body; float radius, height; } cn_set_character_size;
 
 enum cn_ground_state { CN_GROUND_AIR, CN_GROUND_GROUND, CN_GROUND_STEEP };
 
@@ -367,6 +371,7 @@ static inline uint32_t cn_physics_layout(void)
         (uint32_t)sizeof(cn_set_character_velocity),
         (uint32_t)sizeof(cn_character_state),
         (uint32_t)sizeof(cn_height_field_desc),
+        (uint32_t)sizeof(cn_set_character_size),
     };
     uint32_t h = 0x811c9dc5u;
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
@@ -397,6 +402,7 @@ static_assert(sizeof(cn_body_state) == 88);
 static_assert(sizeof(cn_step_results) == 48);
 static_assert(sizeof(cn_create_character) == 88);
 static_assert(sizeof(cn_set_character_velocity) == 24);
+static_assert(sizeof(cn_set_character_size) == 16);
 static_assert(sizeof(cn_character_state) == 112);
 static_assert(sizeof(cn_create_joint) == 192);
 static_assert(sizeof(cn_set_joint) == 24);

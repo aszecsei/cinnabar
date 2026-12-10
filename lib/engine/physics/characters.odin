@@ -54,8 +54,11 @@ Physics_Character :: struct {
 	// The pose last sent to the backend or written from it, so that a move by a script or the editor shows.
 	position:        ecs.World_Position `editor:"-"`,
 	rotation:        quaternion128 `editor:"-"`,
-	// A hash of the Character that it was made from.
+	// A hash of the Character that it was made from, but for its size, and the size of the capsule last sent, which
+	// changes in place.
 	source:          u64 `editor:"-"`,
+	radius:          f32 `editor:"-"`,
+	height:          f32 `editor:"-"`,
 	velocity:        [3]f32 `editor:"read"`,
 	// What it stands on: the ground's normal, its velocity under the character, and its entity. They are zero in the air.
 	ground:          Ground_State `editor:"read"`,
@@ -99,8 +102,9 @@ add_characters :: proc(
 	}
 }
 
-// update_characters makes again the characters whose Character changed, and teleports those that someone else moved,
-// a script or the editor.
+// update_characters makes again the characters whose Character changed, gives a new capsule in place to those whose
+// Character changed only its size, as a crouch does, and teleports those that someone else moved, a script or the
+// editor.
 @(private)
 update_characters :: proc(s: ^State, w: ^ecs.World, list: ^core_physics.Command_List) {
 	it := ecs.query_iter(w, s.queries.characters)
@@ -115,6 +119,13 @@ update_characters :: proc(s: ^State, w: ^ecs.World, list: ^core_physics.Command_
 				}
 				create_character(s, w, list, e, pose, pc)
 				continue
+			}
+			radius, height := character_size(ecs.get(w, e, Character)^)
+			if radius != pc.radius || height != pc.height {
+				if pc.body.generation != 0 {
+					core_physics.cmd_set_character_size(list, pc.body, radius, height)
+				}
+				pc.radius, pc.height = radius, height
 			}
 			if pc.body.generation == 0 || !moved(pc.position, pc.rotation, pose) {
 				continue
@@ -141,10 +152,14 @@ create_character :: proc(
 	pose: ecs.Transform,
 	pc: ^Physics_Character,
 ) {
+	c := ecs.get(w, e, Character)^
+	radius, height := character_size(c)
 	pc^ = {
 		position = pose.position,
 		rotation = pose.rotation,
 		source   = character_hash(w, e),
+		radius   = radius,
+		height   = height,
 	}
 	if !has_feature(s, .Characters, "a Character makes no character") {
 		return
@@ -155,7 +170,6 @@ create_character :: proc(
 			e,
 		)
 	}
-	c := ecs.get(w, e, Character)^
 	handle := core_physics.Body(pool_alloc(&s.bodies))
 	desc := core_physics.character_desc(
 		handle,
@@ -164,7 +178,7 @@ create_character :: proc(
 		c.layer,
 	)
 	desc.rotation = to_rotation(pose.rotation)
-	desc.radius, desc.height = character_size(c)
+	desc.radius, desc.height = radius, height
 	desc.max_slope = math.to_radians(c.max_slope)
 	desc.step_height = c.step_height
 	desc.stick_to_floor = c.stick_to_floor
@@ -220,14 +234,17 @@ write_back_characters :: proc(s: ^State, w: ^ecs.World, states: []core_physics.C
 	}
 }
 
-// character_hash is what a character is made from: its Character.
+// character_hash is what a character is made from: its Character, but for its radius and its height, which a
+// character changes in place.
 @(private)
 character_hash :: proc(w: ^ecs.World, e: ecs.Entity) -> u64 {
-	c := ecs.get(w, e, Character)
-	if c == nil {
+	found := ecs.get(w, e, Character)
+	if found == nil {
 		return 0
 	}
-	return hash.fnv64a(([^]byte)(c)[:size_of(Character)])
+	c := found^
+	c.radius, c.height = 0, 0
+	return hash.fnv64a(([^]byte)(&c)[:size_of(Character)])
 }
 
 @(private)

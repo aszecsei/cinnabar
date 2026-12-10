@@ -15,7 +15,7 @@ import "cinnabar:core/jobs"
 import "cinnabar:core/layout"
 
 // The version of Physics_API and the command format. The host refuses a backend whose info reports another one.
-API_VERSION :: 9
+API_VERSION :: 10
 
 // A handle with generation 0 is the nil handle. The engine allocates Body and Shape handles itself, before the
 // backend knows them, so a command can name a body that an earlier command in the same list creates.
@@ -166,6 +166,7 @@ Command_Kind :: enum u16 {
 	Destroy_Character,
 	Set_Character_Velocity,
 	Set_Character_Pose,
+	Set_Character_Size,
 }
 
 // size includes the header and the padding after the payload. Payloads start 8-byte aligned.
@@ -461,6 +462,16 @@ Set_Character_Velocity :: struct {
 	flags:    Character_Move_Flags,
 }
 
+// Set_Character_Size gives a character a capsule of another radius and height, as Create_Character's, in place: it
+// keeps its feet, its velocity and its ground, and its inner body takes the same capsule. It does not test the new
+// capsule against the world, so the caller sees that there is room, for example with an overlap query, before it makes
+// a character taller.
+Set_Character_Size :: struct {
+	body:   Body,
+	radius: f32,
+	height: f32,
+}
+
 // Command_List is a stream of commands in chunks from its allocator, normally frame memory. It has no destroy
 // procedure: its memory is freed with the allocator's memory. A backend reads each chunk as bytes (see submit).
 Command_List :: struct {
@@ -678,6 +689,14 @@ cmd_set_character_pose :: proc(
 	)
 }
 
+cmd_set_character_size :: proc(list: ^Command_List, body: Body, radius, height: f32) {
+	push(
+		list,
+		.Set_Character_Size,
+		Set_Character_Size{body = body, radius = radius, height = height},
+	)
+}
+
 cmd_create_joint :: proc(list: ^Command_List, desc: Create_Joint) {
 	push(list, .Create_Joint, desc)
 }
@@ -772,6 +791,7 @@ Format :: struct {
 	set_enabled:     Set_Enabled,
 	character:       Create_Character,
 	move_character:  Set_Character_Velocity,
+	character_size:  Set_Character_Size,
 	character_state: Character_State,
 	world_desc:      World_Desc,
 	info:            Backend_Info,
@@ -832,6 +852,7 @@ layout_signature :: proc "contextless" () -> u32 {
 		u32(size_of(Set_Character_Velocity)),
 		u32(size_of(Character_State)),
 		u32(size_of(Height_Field_Desc)),
+		u32(size_of(Set_Character_Size)),
 	}
 	h: u32 = 0x811c9dc5
 	for s in sizes {
