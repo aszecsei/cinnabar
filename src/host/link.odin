@@ -231,6 +231,8 @@ handle_taken :: proc(l: ^Link, taken: serve.Taken, game: core.Game_API, state: r
 		for pad in 0 ..< core.MAX_GAMEPADS {
 			core.queue_input({{kind = .Gamepad, pad = u8(pad)}})
 		}
+		// Nor holds the mouse.
+		core.queue_input({{kind = .Mouse_Unlocked}})
 		clear(&l.captures)
 		if l.capture != nil {
 			capture_disconnect(l.capture)
@@ -280,6 +282,11 @@ handle_taken :: proc(l: ^Link, taken: serve.Taken, game: core.Game_API, state: r
 		send_captures(l)
 		send_stats(l)
 	}
+	// The Game view holds the mouse in shared mode, so what the game asked of the lock goes to it. Without an editor,
+	// link_send drops it, and the lock stays as it was.
+	if locked, asked := core.take_mouse_lock_request(); asked {
+		link_send(l, link.Mouse_Lock_Request{locked = locked})
+	}
 }
 
 // is_host_message is true for the messages that the host handles itself: they need no game state. The game's
@@ -305,7 +312,8 @@ is_host_message :: proc(kind: u16) -> bool {
 	     link.kind_of(link.Profile_Summary),
 	     link.kind_of(link.Profile_Capture),
 	     link.kind_of(link.Capture_Result),
-	     link.kind_of(link.Render_Out_Written):
+	     link.kind_of(link.Render_Out_Written),
+	     link.kind_of(link.Mouse_Lock_Request):
 		// Only the host sends these, so handle_message reports them.
 		return true
 	}
@@ -399,7 +407,8 @@ handle_message :: proc(l: ^Link, message: link.Message, connection: u64) {
 	     link.Profile_Summary,
 	     link.Profile_Capture,
 	     link.Capture_Result,
-	     link.Render_Out_Written:
+	     link.Render_Out_Written,
+	     link.Mouse_Lock_Request:
 		log.warnf(
 			"host: editor link: the editor sent a message that only the host sends: %v",
 			message,
@@ -501,4 +510,5 @@ handle_message :: proc(l: ^Link, message: link.Message, connection: u64) {
 #assert(len(link.Input_Event_Kind) == len(core.Input_Event_Kind))
 #assert(int(link.Input_Event_Kind.Release_All) == int(core.Input_Event_Kind.Release_All))
 #assert(int(link.Input_Event_Kind.Composition) == int(core.Input_Event_Kind.Composition))
+#assert(int(link.Input_Event_Kind.Mouse_Unlocked) == int(core.Input_Event_Kind.Mouse_Unlocked))
 #assert(len(core.Gamepad_Axis) == 6 && size_of(core.Gamepad_Buttons) == size_of(u16))

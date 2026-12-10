@@ -431,9 +431,21 @@ handle_input :: proc(s: ^State, input: core.Input, now: f64) {
 		strings.clone(core.input_text_string(&input.composition), s.platform.frame_allocator) if s.input.edit != nil else ""
 	s.input.composition_cursor = int(input.composition_cursor)
 
+	// While the game holds the mouse, the cursor is hidden at a point that means nothing, and its buttons fire the
+	// game's weapons: the UI has no pointer, no mouse buttons and no wheel (see docs/core/input.md#mouse-lock).
+	locked := input.mouse_locked
+	if locked {
+		MOUSE_BUTTONS :: core.Keys{.Mouse_Left, .Mouse_Right, .Mouse_Middle, .Mouse_4, .Mouse_5}
+		input.pressed -= MOUSE_BUTTONS
+		input.released -= MOUSE_BUTTONS
+		input.scroll = 0
+		s.input.pressed = NO_NODE
+		s.input.drag = NO_NODE
+	}
+
 	// The pointer.
 	mouse := input.mouse_position
-	if mouse != s.input.last_mouse || .Mouse_Left in input.pressed {
+	if !locked && (mouse != s.input.last_mouse || .Mouse_Left in input.pressed) {
 		s.input.modality = .Pointer
 	}
 	s.input.last_mouse = mouse
@@ -444,6 +456,9 @@ handle_input :: proc(s: ^State, input: core.Input, now: f64) {
 	// The document that the pointer is over: the one with what it hovers, or else the first that covers it.
 	pointer, covering := i32(-1), i32(-1)
 	for i in in_scope {
+		if locked {
+			break
+		}
 		d := &s.documents[i]
 		n, part, covered := hit(s, d, 0, mouse)
 		if n != NONE {

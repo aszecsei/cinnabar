@@ -246,9 +246,15 @@ Input :: struct {
 	// in both, and not in down.
 	pressed:            Keys,
 	released:           Keys,
-	// In pixels from the client area's top-left corner.
+	// In pixels from the client area's top-left corner. It stays where it was while the mouse is locked.
 	mouse_position:     [2]f32,
+	// The mouse's motion since the previous frame: in pixels, or while the mouse is locked, in the mouse's own counts,
+	// with no acceleration.
 	mouse_delta:        [2]f32,
+	// Whether the platform holds the mouse for the game: the cursor is hidden and kept still, and mouse_delta is the
+	// mouse's raw motion, for a first-person camera (see docs/core/input.md#mouse-lock). Platform_API.set_mouse_locked
+	// asks for it; losing the focus ends it.
+	mouse_locked:       bool,
 	// Wheel notches, positive away from the user.
 	scroll:             f32,
 	gamepads:           [MAX_GAMEPADS]Gamepad,
@@ -430,6 +436,11 @@ Input_Event_Kind :: enum u8 {
 	Text,
 	// An IME composes text, with cursor bytes of it before the cursor. Empty text ends the composition.
 	Composition,
+	// The mouse moved by position, in the mouse's own counts, while the editor holds it locked. The position stays.
+	Mouse_Delta,
+	// The editor locked the mouse for the game, or ended the lock.
+	Mouse_Locked,
+	Mouse_Unlocked,
 }
 
 // Input_Event is a change of the input that does not come from the window: in shared mode, the editor's
@@ -438,7 +449,7 @@ Input_Event_Kind :: enum u8 {
 Input_Event :: struct {
 	kind:     Input_Event_Kind,
 	key:      Key,
-	// Mouse_Move: in pixels from the frame's top-left corner.
+	// Mouse_Move: in pixels from the frame's top-left corner. Mouse_Delta: the motion, in the mouse's own counts.
 	position: [2]f32,
 	// Scroll: wheel notches, positive away from the user.
 	scroll:   f32,
@@ -474,5 +485,11 @@ input_apply :: proc "contextless" (input: ^Input, event: Input_Event) {
 		input_text_append(&input.text, input_text_string(&event.text))
 	case .Composition:
 		input_set_composition(input, event.text, event.cursor)
+	case .Mouse_Delta:
+		input.mouse_delta += event.position
+	case .Mouse_Locked:
+		input.mouse_locked = true
+	case .Mouse_Unlocked:
+		input.mouse_locked = false
 	}
 }

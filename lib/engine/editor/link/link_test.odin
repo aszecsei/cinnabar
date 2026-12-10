@@ -26,6 +26,7 @@ every_message_round_trips :: proc(t: ^testing.T) {
 		Refused{reason = "versions differ", protocol = 2},
 		Log{level = .Warning, time = -5, location = "host.odin:12:main()", text = "ünïcode"},
 		Game_Reloaded{kind = .Soft_Restart},
+		Mouse_Lock_Request{locked = true},
 		Game_Size{width = 1920, height = -1},
 		Open_Viewport{viewport = 2, kind = .Game, width = 640, height = 360},
 		Viewport_Target {

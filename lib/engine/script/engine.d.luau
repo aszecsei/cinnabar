@@ -125,8 +125,16 @@ declare Input: {
 	is_down: (key: number) -> boolean,
 	was_pressed: (key: number) -> boolean,
 	was_released: (key: number) -> boolean,
+	-- In pixels from the window's top-left corner. It stays where it was while the mouse is locked.
 	mouse_position: vector,
+	-- The motion since the last frame: in pixels, or while the mouse is locked, in the mouse's own counts with no
+	-- acceleration. Every fixed tick of a frame sees the frame's whole delta, so turn a camera with it in update.
 	mouse_delta: vector,
+	-- Whether the host holds the mouse for the game: the cursor is hidden and stays, for a first-person camera.
+	mouse_locked: boolean,
+	-- Asks the host to lock the mouse, or to stop, from a later frame (see docs/core/input.md#mouse-lock). Losing the
+	-- focus ends the lock, and in the editor's Game view so do Esc, Pause and Stop; ask again, as on a click.
+	set_mouse_locked: (locked: boolean) -> (),
 	scroll: number,
 	-- Pads are in slots 1 to 4. A slot with no pad has nothing down and every axis at 0.
 	gamepad_connected: (pad: number) -> boolean,

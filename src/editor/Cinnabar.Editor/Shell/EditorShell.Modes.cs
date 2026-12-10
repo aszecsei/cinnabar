@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Cinnabar.Editor.Model;
 using Cinnabar.Editor.Panels;
+using Cinnabar.Editor.Viewport;
 using EditorInput = Cinnabar.Editor.Link.Protocol.EditorInput;
 using EditorMode = Cinnabar.Editor.Link.Protocol.EditorMode;
 using InputEvent = Cinnabar.Editor.Link.Protocol.InputEvent;
@@ -27,6 +28,9 @@ public sealed partial class EditorShell
 
     /// <summary>The mode changed.</summary>
     public event Action? ModeChanged;
+
+    /// <summary>The Game view's hold on the mouse for the game (see docs/core/input.md#mouse-lock), which Play arms and leaving Play ends.</summary>
+    public GameMouseLock MouseLock { get; }
 
     /// <summary>Starts playing the world that the game has, or goes on after a pause.</summary>
     public void Play()
@@ -110,6 +114,14 @@ public sealed partial class EditorShell
 
     void OnModeChanged()
     {
+        if (Mode == EditorMode.Play)
+        {
+            MouseLock.Arm();
+        }
+        else
+        {
+            MouseLock.Release();
+        }
         Context.Set("mode.play", Mode != EditorMode.Edit);
         Landscape.CancelStroke();
         Landscape.Sync();

@@ -71,6 +71,33 @@ a_click_is_a_press_and_a_release_over_the_same_element :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.ui.input.modality, Modality.Pointer)
 }
 
+@(test)
+a_locked_mouse_hovers_and_clicks_nothing :: proc(t: ^testing.T) {
+	f := setup(t)
+	defer teardown(t, f)
+	show(t, f, MENU, GRID)
+	step(f)
+	// The game holds the mouse: its hidden cursor stays over a, and its button is the game's.
+	step(f, {mouse_position = {50, 20}, mouse_locked = true})
+	testing.expect_value(t, f.ui.input.hovered, NO_NODE)
+	step(
+		f,
+		{
+			mouse_position = {50, 20},
+			mouse_locked = true,
+			down = {.Mouse_Left},
+			pressed = {.Mouse_Left},
+		},
+	)
+	step(f, {mouse_position = {50, 20}, mouse_locked = true, released = {.Mouse_Left}})
+	testing.expect_value(t, events(f), "")
+	// Unlocked, the same pointer clicks.
+	step(f, {mouse_position = {50, 20}})
+	step(f, {mouse_position = {50, 20}, down = {.Mouse_Left}, pressed = {.Mouse_Left}})
+	step(f, {mouse_position = {50, 20}, released = {.Mouse_Left}})
+	testing.expect_value(t, events(f), "pick(a) ")
+}
+
 @(private = "file")
 find_node_of :: proc(f: ^Fixture, id: string) -> u32 {
 	for &d in f.ui.documents {

@@ -32,7 +32,7 @@ To add a message: add a struct to the `Message` union in `lib/engine/editor/link
 | Views | `Open_Viewport` and `Close_Viewport`, which the editor sends as a viewport's control shows and hides, for up to five viewports (`MAX_VIEWPORTS`), `Viewport_Target`, which the game sends for each open viewport, and `Viewport_Acknowledged`, which the host handles (see [Viewport](viewport.md#views)) |
 | Game size | `Game_Size`, the Game view's size in physical pixels, which the host handles (see [Viewport](viewport.md#views)) |
 | Capture source | `Capture_Source`, the viewport that the host's screenshots and history ring read, which the host handles (see [Capture](capture.md#capture)) |
-| Mode | `Set_Mode`, `Step_Frame`, and `Editor_Input`, which the host handles |
+| Mode | `Set_Mode`, `Step_Frame`, and `Editor_Input`, which the host handles; `Mouse_Lock_Request`, which the host sends for the game (see [Input: Mouse lock](../core/input.md#mouse-lock)) |
 | Stats | `Host_Stats`, which the host sends, and `Game_Stats` |
 | Profile | `Profile_Summary`, `Profile_Capture_Request`, `Profile_Capture` and `Profile_Recording`, which the host handles (see [Profile](#profile)) |
 | Previews | `Open_Preview`, `Preview_Settings`, `Close_Preview`, `Preview_Target`, and `Preview_Acknowledged`, which the host handles (see [Rendering](../rendering/materials.md#material-previews)) |
@@ -104,7 +104,7 @@ A new link, from a start, a restart or a crash, and a soft restart both give the
 
   | What | Message |
   |---|---|
-  | The mode, which the editor resets to Edit, as the game does | none |
+  | The mode, which the editor resets to Edit, as the game does, which ends the Game view's mouse lock | `Editor_Input` with `Mouse_Unlocked`, if the lock was held |
   | The open scene | `Load_Scene` |
   | Each shown viewport | `Open_Viewport` |
   | Each shown scene view's camera, gizmo and box handles | `Editor_Camera`, `Gizmo_State`, `Box_Handles` |

@@ -124,6 +124,9 @@ Platform :: struct {
 	input_queue:        [dynamic]Input_Event,
 	// What the pads' motors were asked to do and were last told. begin_frame and the game's gamepad_rumble change it.
 	rumble:             Rumbles,
+	// What the game asked of the mouse lock in this frame, which only set_mouse_locked writes. The next begin_frame
+	// takes it to the window, or in shared mode, take_mouse_lock_request takes it for the editor first.
+	mouse_lock_request: Maybe(bool),
 	// What the physics backend calls. The backend keeps its address.
 	physics_host:       physics.Host,
 	// What the audio backend calls. The backend keeps its address.
@@ -285,6 +288,7 @@ init :: proc(
 		time_seconds                    = time_seconds,
 		input                           = _window_input,
 		gamepad_rumble                  = gamepad_rumble,
+		set_mouse_locked                = set_mouse_locked,
 		file_read                       = file_read,
 		file_read_range                 = file_read_range,
 		file_modified                   = file_modified,
@@ -491,7 +495,10 @@ begin_frame :: proc() -> (dt: time.Duration, keep_running: bool) {
 	runtime.arena_free_all(temp)
 	profile.frame_boundary()
 	profile.zone_text("Begin frame", .Frame)
-	keep_running = _window_poll()
+	// In shared mode the editor holds the mouse, and a request that the host did not take for it ends here.
+	mouse_lock := platform.mouse_lock_request
+	platform.mouse_lock_request = nil
+	keep_running = _window_poll(nil if platform.shared_mode else mouse_lock)
 	_window_apply_input(platform.input_queue[:])
 	clear(&platform.input_queue)
 	rumble_frame()
@@ -619,6 +626,9 @@ level_generation :: proc() -> u64 {
 // the audio backend's voices, sounds and buses, which the old game may have left, and frees all permanent allocations.
 soft_restart :: proc() {
 	rumble_send(rumble_stop_all(&platform.rumble))
+	// The new game did not ask for the mouse. In shared mode the editor ends its lock when the game restarts.
+	platform.mouse_lock_request = nil
+	_window_unlock_mouse()
 	if count := platform.api.audio.reset(); count > 0 {
 		log.debugf("core: stopped %d audio voices that the game left playing", count)
 	}
@@ -645,6 +655,24 @@ soft_restart :: proc() {
 @(private = "file")
 gamepad_rumble :: proc(slot: int, low, high: f32, seconds: f64) {
 	rumble_set(&platform.rumble, slot, low, high, seconds, time.tick_now())
+}
+
+// set_mouse_locked is Platform_API.set_mouse_locked. The last request of a frame is the one that counts.
+@(private = "file")
+set_mouse_locked :: proc(locked: bool) {
+	platform.mouse_lock_request = locked
+}
+
+// take_mouse_lock_request gives the host what the game asked of the mouse lock in this frame, in shared mode, where
+// the editor's Game view holds the mouse (see docs/core/input.md#mouse-lock). Outside shared mode the window takes the
+// request, and this gives nothing.
+take_mouse_lock_request :: proc() -> (locked, ok: bool) {
+	if !platform.shared_mode {
+		return
+	}
+	locked, ok = platform.mouse_lock_request.?
+	platform.mouse_lock_request = nil
+	return
 }
 
 // rumble_frame ends the rumbles that are over and tells the pads whose motors changed. Only the foreground window

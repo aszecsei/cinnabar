@@ -150,6 +150,7 @@ Message :: union {
 	Render_Out_Frame,
 	Render_Out_Ended,
 	Render_Out_Written,
+	Mouse_Lock_Request,
 }
 
 // Editor to host, first: the editor's protocol version and its name.
@@ -1163,12 +1164,16 @@ Input_Event_Kind :: enum u8 {
 	Gamepad,
 	Text,
 	Composition,
+	Mouse_Delta,
+	Mouse_Locked,
+	Mouse_Unlocked,
 }
 
 Input_Event :: struct {
 	kind:      Input_Event_Kind,
 	key:       Input_Key,
-	// Mouse_Move: in pixels from the frame's top-left corner.
+	// Mouse_Move: in pixels from the frame's top-left corner. Mouse_Delta: the mouse's raw motion while the Game view
+	// holds it locked, in the mouse's own counts.
 	position:  [2]f32,
 	// Scroll: wheel notches, positive away from the user.
 	scroll:    f32,
@@ -2499,4 +2504,11 @@ Render_Out_Written :: struct {
 	path:   string,
 	width:  u32,
 	height: u32,
+}
+
+// Host to editor: the game asked for the mouse lock, or to end it (see docs/core/input.md#mouse-lock). The Game view
+// answers with Editor_Input's Mouse_Locked or Mouse_Unlocked, or not at all when it refuses, as when it does not have
+// the focus.
+Mouse_Lock_Request :: struct {
+	locked: bool,
 }
