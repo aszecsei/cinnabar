@@ -179,8 +179,13 @@ install-agility:
     [ -f "{{agility_dir}}/D3D12Core.dll" ] && [ -f "{{agility_dir}}/LICENSE.txt" ] && exit 0
     mkdir -p "{{agility_dir}}"
     curl -sSfL -o "{{agility_dir}}/d3d12.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/{{agility_version}}"
+    # A nupkg is a zip. Windows' own tar reads one: GitHub's runner image has no unzip from 20261207 on, and Git's tar is
+    # GNU tar, which does not read a zip. It cannot drop an entry's folders and keep its name, so the DLLs, four folders
+    # deep, and the files at the top come out in two calls.
+    tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+    "$tar" -xf "{{agility_dir}}/d3d12.nupkg" -C "{{agility_dir}}" --strip-components 4 build/native/bin/x64/D3D12Core.dll build/native/bin/x64/d3d12SDKLayers.dll
     # The licence and the list of the files that it lets a game redistribute go with an SDK package (just sdk).
-    unzip -qjo "{{agility_dir}}/d3d12.nupkg" build/native/bin/x64/D3D12Core.dll build/native/bin/x64/d3d12SDKLayers.dll         LICENSE.txt "distributable files.txt" -d "{{agility_dir}}"
+    "$tar" -xf "{{agility_dir}}/d3d12.nupkg" -C "{{agility_dir}}" LICENSE.txt "distributable files.txt"
     rm "{{agility_dir}}/d3d12.nupkg"
     echo "✓ Agility SDK {{agility_version}}"
 
@@ -192,11 +197,12 @@ install-dxc:
     [ -f "{{dxc}}" ] && [ -f "$dir/LICENSE-MS.txt" ] && exit 0
     mkdir -p "$dir"
     curl -sSfL -o "$dir/dxc.zip" "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v{{dxc_version}}/{{dxc_release}}.zip"
-    # The archive uses backslash separators, so unzip warns and exits with 1. The check below catches real failures.
-    # The licences go with an SDK package (just sdk).
-    unzip -qjo "$dir/dxc.zip" 'bin?x64?dxc.exe' 'bin?x64?dxcompiler.dll' 'bin?x64?dxil.dll' 'LICEN?E-*.txt' -d "$dir" 2>/dev/null || true
+    # Windows' own tar, as in install-agility. It reads the archive's backslash separators as folders, so the DLLs come
+    # out of bin/x64 in one call and the licences at the top in another. The licences go with an SDK package (just sdk).
+    tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+    "$tar" -xf "$dir/dxc.zip" -C "$dir" --strip-components 2 bin/x64/dxc.exe bin/x64/dxcompiler.dll bin/x64/dxil.dll
+    "$tar" -xf "$dir/dxc.zip" -C "$dir" 'LICEN?E-*.txt'
     rm "$dir/dxc.zip"
-    [ -f "{{dxc}}" ] || { echo "error: dxc.exe is missing from the archive" >&2; exit 1; }
     echo "✓ DXC {{dxc_version}}"
 
 # Download the FidelityFX API's loader and FSR's library, both MIT-licensed (see vendor/fidelityfx/README.md)
@@ -939,14 +945,16 @@ intel-unpack:
     src=samples/intel/downloads
     dst=samples/intel/content/.unpacked
     mkdir -p "$dst"
+    # Windows' own tar, as in install-agility.
+    tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
     for zip in main_sponza.zip pkg_a_curtains.zip JungleRuins_1_0_1b.zip; do
         if [ ! -f "$src/$zip" ]; then
             echo "skipped $zip: not in $src (see samples/intel/README.md)"
             continue
         fi
         echo "unpacking $zip"
-        # unzip's wildcards stop at a slash, so it leaves files out by extension instead of picking folders.
-        unzip -o -q "$src/$zip" -d "$dst" -x '*.max' '*.fbx' '*.blend' '*.blend1' '*.gltf' '*.bin' '*.pdf' '*/Render_*.png' '*/desktop.ini'
+        # An --exclude pattern matches a file in any folder, so it leaves files out by extension wherever they are.
+        "$tar" -xf "$src/$zip" -C "$dst" --exclude '*.max' --exclude '*.fbx' --exclude '*.blend' --exclude '*.blend1' --exclude '*.gltf' --exclude '*.bin' --exclude '*.pdf' --exclude '*/Render_*.png' --exclude '*/desktop.ini'
     done
 
 # Report what the Intel sample's stages make, against the renderer's limits (see docs/rendering/assets.md#gpu-residency)
