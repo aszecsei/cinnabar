@@ -34,7 +34,10 @@ jobs:
           set -euo pipefail
           temp=$(cygpath -u "$RUNNER_TEMP")
           curl -sSfL -o "$temp/ols.zip" "https://github.com/DanielGavin/ols/releases/download/$OLS_VERSION/ols-x86_64-pc-windows-msvc.zip"
-          unzip -q "$temp/ols.zip" -d "$temp/ols"
+          # Windows' own tar reads a zip. The runner image has no unzip from 20261207 on, and Git's tar is GNU tar,
+          # which does not read one.
+          mkdir -p "$temp/ols"
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$temp/ols.zip" -C "$temp/ols"
           mv "$temp/ols/odinfmt-x86_64-pc-windows-msvc.exe" "$temp/ols/odinfmt.exe"
           cygpath -w "$temp/ols" >> "$GITHUB_PATH"
       - run: just fmt
