@@ -117,7 +117,7 @@ public sealed partial class AnimationGraphFileTests : IDisposable
     }
 
     [Fact]
-    public void AClipsReferenceIsNoneOfItsEventsAndItsLayersAndMasksWriteBackAsTheyWere()
+    public void AClipsReferenceIsNoneOfItsEventsAndALayersFieldsAreItsOwn()
     {
         var file = Read(Corpus("layers"));
         var breathe = file.Clips.Single(c => c.Name == "breathe");
@@ -126,6 +126,10 @@ public sealed partial class AnimationGraphFileTests : IDisposable
         Assert.Null(file.Clips.First().Reference);
         // A state names its layer as a field, which the editor keeps as it does any other.
         Assert.Equal("upper", file.Find(5)!.Get("layer"));
+        // A layer's lines are its fields by their keys, as the cooker reads them. A layer's line that the cooker refuses
+        // starts no layer, and the lines under it are no layer's.
+        Assert.Equal(["gaze", "breath"], file.Layers.Select(l => l.Get("entry")));
+        Assert.Empty(Read("animation_graph 1\nlayer two words\n\tentry = a\n").Layers);
 
         // A reference line without an = is no reference, but an event's line, which the cooker reports.
         var bare = Read("animation_graph 1\nclip c = $00112233445566778899aabbccddeeff\n\treference\n").Clips.Single();

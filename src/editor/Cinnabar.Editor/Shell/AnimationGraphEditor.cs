@@ -324,7 +324,10 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
         Document.Edit(label, g => g.Find(node)?.Set(key, string.IsNullOrEmpty(value) ? null : value));
     }
 
-    /// <summary>Renames a state, and in the transitions and the entry that name it. It returns false for a name that a state cannot have.</summary>
+    /// <summary>
+    /// Renames a state, and in the transitions, the graph's entry and the layers' entries that name it. It returns false
+    /// for a name that a state cannot have.
+    /// </summary>
     public bool RenameState(int id, string name)
     {
         if (File.Find(id) is not { Kind: AnimationGraphNodeKind.State } state)
@@ -361,6 +364,10 @@ public sealed class AnimationGraphEditor : PreviewOwner, IGraphEditor, IGraphCan
             if (g.Entry == old)
             {
                 g.SetEntry(name);
+            }
+            foreach (var layer in g.Layers.Where(l => l.Get("entry") == old))
+            {
+                layer.Set("entry", name);
             }
         });
         return true;

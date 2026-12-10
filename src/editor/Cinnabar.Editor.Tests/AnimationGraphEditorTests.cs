@@ -448,6 +448,32 @@ public sealed class AnimationGraphEditorTests : IDisposable
     }
 
     [Fact]
+    public void AStatesNewNameReachesTheLayersWhoseEntryItIs()
+    {
+        var text = Graph + """
+
+            node 30 state
+            	name = gaze
+            	layer = head
+            	motion = walk
+            layer head
+            	entry = gaze # where the head starts
+            	weight = 0.5
+
+            """.ReplaceLineEndings("\n");
+        var (shell, editor) = Open(text);
+        using var _ = shell;
+
+        Assert.True(editor.RenameState(30, "glance"));
+        // The layer's line keeps its indent and its comment.
+        Assert.Contains("\n\tentry = glance # where the head starts\n", editor.Document.Text);
+        Assert.Single(editor.Document.History);
+        // One undo gives back the state's name and the layer's line.
+        editor.Document.Undo();
+        Assert.Equal(text, editor.Document.Text);
+    }
+
+    [Fact]
     public void ATransitionStaysInItsLayerAndIsTriedAmongItsLayersTransitions()
     {
         var (shell, editor) = Open(Graph + """

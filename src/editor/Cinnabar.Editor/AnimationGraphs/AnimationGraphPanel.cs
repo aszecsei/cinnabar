@@ -96,7 +96,7 @@ sealed class AnimationGraphPanel : ScrollViewer
         }
 
         // What is on no node and on no row here.
-        var general = _editor.Problems.Where(p => p.Node == null && Graph.BlockAt(p.Line) is null or OtherBlock).ToList();
+        var general = _editor.Problems.Where(p => p.Node == null && Graph.BlockAt(p.Line) is null or OtherBlock or AnimationGraphLayer).ToList();
         if (general.Count > 0)
         {
             _content.Children.Add(Heading("Problems"));
