@@ -128,6 +128,43 @@ one_cook_at_a_time_uses_a_cache :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", cache, LOCK_FILE)))
 }
 
+// A cook that lets go of a lock leaves its file for Windows to delete. For a moment after, Windows refuses to make the
+// lock again, as it refuses to make one in a folder that cannot be written to. Threads that take one cache's lock and
+// let go of it, as two cooks of one root do with the root's lock, find it held then, never the folder read-only.
+@(test)
+a_lock_that_a_cook_lets_go_of_is_never_read_only :: proc(t: ^testing.T) {
+	tree := make_tree(t, {})
+	defer remove_tree(tree)
+	Takes :: struct {
+		cache:  string,
+		failed: int,
+	}
+	takes := Takes {
+		cache = fmt.tprintf("%s/cache", tree.dir),
+	}
+	threads: [8]^thread.Thread
+	for &th in threads {
+		th = thread.create_and_start_with_poly_data(&takes, proc(takes: ^Takes) {
+			for _ in 0 ..< 250 {
+				lock, result := lock_cache(takes.cache)
+				switch result {
+				case .Locked:
+					unlock(&lock)
+				case .Held:
+				case .Failed:
+					sync.atomic_add(&takes.failed, 1)
+				}
+				free_all(context.temp_allocator)
+			}
+		})
+	}
+	for th in threads {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	testing.expect_value(t, takes.failed, 0)
+}
+
 // Root_Cook is a cook of scripts on a thread of its own, as another cook process would be, such as a release cook
 // while the daemon runs.
 @(private = "file")
