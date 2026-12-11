@@ -11,6 +11,11 @@
 // found by the velocity, as the screen cascades' gather does, and a history whose depth is not where this frame's
 // point was last frame starts over. The view model's pixels take the light around the camera.
 //
+// A pixel whose history is young, as where the camera's motion just brought it into view, would show one reservoir's
+// sample, and so the light of the few rays that found a bright place, as sparks. It gathers the reservoirs of its
+// surface on a disk around it instead, by the same tests, and the disk narrows as its history grows, so its light and
+// its history start from the mean of many samples.
+//
 // With a vendor's denoiser, the resolve also writes its inputs (see docs/rendering/global-illumination.md#denoising):
 // this frame's diffuse light before the history, with the distance to its sample, the view depth, and the normal and
 // roughness. It writes its history's light into the denoiser's output, which the denoiser overwrites where it
@@ -19,6 +24,18 @@
 
 // A history counts while its depth is within this share of the pixel's.
 static const float HISTORY_TOLERANCE = 0.05;
+
+// A pixel whose history holds fewer frames than this gathers the reservoirs on a disk of YOUNG_TAPS taps around it, as
+// many reservoirs in radius as YOUNG_RADIUS without a history, and less as its history grows. YOUNG_FRAMES is below
+// every level's history_frames (GI_RESTIR_PARAMS), or no pixel would stop being young. Each tap counts by a Gaussian of
+// its distance, half the radius wide, and only while its sample's solid angle at the pixel is within YOUNG_JACOBIAN
+// times its own either way, as the resolve leaves out the Jacobian.
+static const float YOUNG_FRAMES = 8;
+static const float YOUNG_RADIUS = 8;
+static const uint YOUNG_TAPS = 24;
+static const float YOUNG_JACOBIAN = 2;
+// The golden angle, which spreads a disk's taps evenly.
+static const float GOLDEN_ANGLE = 2.39996323;
 
 // The view depth that marks a pixel with nothing to denoise: past DENOISE_RANGE in lib/engine/render/gi_denoise.odin.
 static const float NO_SURFACE_Z = 1e9;
@@ -52,6 +69,42 @@ float3 restir_contribution(Restir_Reservoir r, float3 p, float3 normal) {
 	return r.light * saturate(dot(normal, restir_direction(r, p))) * r.W / RESTIR_PI;
 }
 
+// Resolve_Sum is the light that a pixel gathers from reservoirs, the distance to their samples, and their weights.
+struct Resolve_Sum {
+	float3 diffuse;
+	float hit;
+	float total;
+};
+
+// resolve_tap adds a reservoir's light at a pixel's surface to a sum, with a weight, when the reservoir is on the
+// pixel's surface, within the plane's tolerance, and its sample faces the pixel. The weight takes how alike their
+// normals are. A wide tap counts only while the reuse changes its sample's solid angle by at most YOUNG_JACOBIAN.
+void resolve_tap(Restir_Grid g, int2 q, float3 position, float3 normal, float z, float w, bool wide, inout Resolve_Sum s) {
+	float3 pq;
+	float3 nq;
+	float zq;
+	if (!restir_surface(g, q, pq, nq, zq) || abs(dot(pq - position, normal)) > PLANE_TOLERANCE * z) {
+		return;
+	}
+	w *= pow(saturate(dot(nq, normal)), 8);
+	if (w <= 0) {
+		return;
+	}
+	Restir_Reservoir r = restir_load(push.sample_in, push.light_in, push.normal_in, q);
+	if (r.M <= 0 || (!r.infinite && dot(r.normal, position - r.position) <= 0)) {
+		return;
+	}
+	if (wide) {
+		float jacobian = restir_jacobian(position, pq, r);
+		if (!(jacobian <= YOUNG_JACOBIAN && jacobian >= 1 / YOUNG_JACOBIAN)) {
+			return;
+		}
+	}
+	s.diffuse += restir_contribution(r, position, normal) * w;
+	s.hit += restir_hit_distance(r, position, g.reach) * w;
+	s.total += w;
+}
+
 [numthreads(8, 8, 1)]
 void cs_main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= constants.size)) {
@@ -81,46 +134,65 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	Restir_Grid g = restir_grid();
 	float3 reflected = reflect(from_camera(position), normal);
 
+	// The history first, as how many frames it holds says how wide the pixel gathers.
+	bool has_history = false;
+	float4 history_diffuse = 0;
+	float4 history_specular = 0;
+	if (constants.valid != 0) {
+		float2 uv = (float2(pixel) + 0.5) / float2(constants.size);
+		float2 previous_uv = uv - cn_texture(constants.velocity).Load(int3(pixel, 0)).rg;
+		float expected = previous_view_z(position);
+		if (all(previous_uv == saturate(previous_uv))) {
+			int2 previous_pixel = min(int2(previous_uv * float2(constants.size)), int2(constants.size) - 1);
+			history_diffuse = cn_texture(constants.history_diffuse).Load(int3(previous_pixel, 0));
+			history_specular = cn_texture(constants.history_specular).Load(int3(previous_pixel, 0));
+			has_history = abs(history_diffuse.a - expected) <= HISTORY_TOLERANCE * expected;
+		}
+	}
+	float held = has_history ? history_specular.a : 0;
+
 	float3 diffuse = 0;
 	float hit = 0;
 	float total = 0;
-	if (all(g.tile == 1)) {
+	// A reservoir's ray is from the pixel at its tile's rotation.
+	float2 grid = float2(pixel - int2(g.rotation)) / float2(g.tile);
+	if (held < YOUNG_FRAMES) {
+		// A young history: the reservoirs on a disk around the pixel, the nearest first, then YOUNG_TAPS along the golden
+		// angle, turned for each pixel.
+		float radius = YOUNG_RADIUS * (1 - held / YOUNG_FRAMES);
+		float spread = 2 * pow(max(radius * 0.5, 0.5), 2);
+		float turn = float(lowbias32(uint(pixel.x) * 0x8da6b343u ^ uint(pixel.y) * 0xd8163841u) & 0xffffu) / 65536.0 * 2 * RESTIR_PI;
+		Resolve_Sum s = (Resolve_Sum)0;
+		for (uint t = 0; t <= YOUNG_TAPS; t++) {
+			float2 offset = 0;
+			if (t > 0) {
+				float angle = turn + float(t) * GOLDEN_ANGLE;
+				offset = radius * sqrt((float(t) - 0.5) / float(YOUNG_TAPS)) * float2(cos(angle), sin(angle));
+			}
+			resolve_tap(g, int2(round(grid + offset)), position, normal, z, exp(-dot(offset, offset) / spread), true, s);
+		}
+		total = s.total;
+		diffuse = total > 1e-4 ? s.diffuse / total : 0;
+		hit = total > 1e-4 ? s.hit / total : 0;
+	} else if (all(g.tile == 1)) {
 		Restir_Reservoir r = restir_load(push.sample_in, push.light_in, push.normal_in, pixel);
 		diffuse = restir_contribution(r, position, normal);
 		hit = restir_hit_distance(r, position, g.reach);
 		total = r.M > 0 ? 1 : 0;
 	} else {
-		// A reservoir's ray is from the pixel at its tile's rotation.
-		float2 grid = float2(pixel - int2(g.rotation)) / float2(g.tile);
 		int2 base = int2(floor(grid));
 		float2 f = grid - float2(base);
+		Resolve_Sum s = (Resolve_Sum)0;
 		[unroll] for (uint n = 0; n < 4; n++) {
 			int2 offset = int2(n & 1, n >> 1);
-			int2 q = base + offset;
-			float3 pq;
-			float3 nq;
-			float zq;
-			if (!restir_surface(g, q, pq, nq, zq) || abs(dot(pq - position, normal)) > PLANE_TOLERANCE * z) {
-				continue;
-			}
 			// A reservoir of the pixel's surface a whole tile away still counts a little, for a pixel whose nearer
 			// reservoirs are another surface's.
 			float2 w2 = lerp(1 - f, f, float2(offset));
-			float alike = pow(saturate(dot(nq, normal)), 8);
-			float w = max(w2.x * w2.y, 1e-3) * alike;
-			if (w <= 0) {
-				continue;
-			}
-			Restir_Reservoir r = restir_load(push.sample_in, push.light_in, push.normal_in, q);
-			if (r.M <= 0 || (!r.infinite && dot(r.normal, position - r.position) <= 0)) {
-				continue;
-			}
-			diffuse += restir_contribution(r, position, normal) * w;
-			hit += restir_hit_distance(r, position, g.reach) * w;
-			total += w;
+			resolve_tap(g, base + offset, position, normal, z, max(w2.x * w2.y, 1e-3), false, s);
 		}
-		diffuse = total > 1e-4 ? diffuse / total : 0;
-		hit = total > 1e-4 ? hit / total : 0;
+		total = s.total;
+		diffuse = total > 1e-4 ? s.diffuse / total : 0;
+		hit = total > 1e-4 ? s.hit / total : 0;
 	}
 	if (total <= 1e-4) {
 		diffuse = surrounding_light(position, normal);
@@ -132,20 +204,10 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 
 	float4 diffuse_result = float4(diffuse, z);
 	float4 specular_result = float4(specular, 1);
-	if (constants.valid != 0) {
-		float2 uv = (float2(pixel) + 0.5) / float2(constants.size);
-		float2 previous_uv = uv - cn_texture(constants.velocity).Load(int3(pixel, 0)).rg;
-		float expected = previous_view_z(position);
-		if (all(previous_uv == saturate(previous_uv))) {
-			int2 previous_pixel = min(int2(previous_uv * float2(constants.size)), int2(constants.size) - 1);
-			float4 history_diffuse = cn_texture(constants.history_diffuse).Load(int3(previous_pixel, 0));
-			float4 history_specular = cn_texture(constants.history_specular).Load(int3(previous_pixel, 0));
-			if (abs(history_diffuse.a - expected) <= HISTORY_TOLERANCE * expected) {
-				float frames = min(history_specular.a + 1, constants.max_frames);
-				diffuse_result.rgb = lerp(history_diffuse.rgb, diffuse, 1 / frames);
-				specular_result = float4(lerp(history_specular.rgb, specular, 1 / frames), frames);
-			}
-		}
+	if (has_history) {
+		float frames = min(held + 1, constants.max_frames);
+		diffuse_result.rgb = lerp(history_diffuse.rgb, diffuse, 1 / frames);
+		specular_result = float4(lerp(history_specular.rgb, specular, 1 / frames), frames);
 	}
 	out_diffuse[pixel] = diffuse_result;
 	out_specular[pixel] = specular_result;
