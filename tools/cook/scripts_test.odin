@@ -1,7 +1,9 @@
 package cook
 
+import "core:crypto"
 import "core:fmt"
 import "core:log"
+import "core:math/rand"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
@@ -69,12 +71,24 @@ Tree :: struct {
 	dir: string,
 }
 
+// make_tree makes a tree of files in a new temporary directory. The runner gives every test one random seed, so the
+// test's own generator gives every test the same names in the same order, and the first is often a tree that another
+// test is still deleting. Windows refuses to make a directory that is being deleted, and make_directory_temp then
+// fails rather than try the next name. The name comes from the system's generator instead. A tree that cannot be made
+// ends the test: an empty path is the working directory, which the test would otherwise cook in and then remove.
 @(private)
 make_tree :: proc(t: ^testing.T, files: []struct {
 		path, text: string,
 	}) -> Tree {
-	temp, err := os.make_directory_temp("", "cook_test_*", context.temp_allocator)
-	testing.expect(t, err == nil)
+	temp: string
+	err: os.Error
+	{
+		context.random_generator = crypto.random_generator()
+		temp, err = os.make_directory_temp("", "cook_test_*", context.temp_allocator)
+	}
+	if err != nil {
+		testing.fail_now(t, fmt.tprintf("cannot make a temporary directory: %v", err))
+	}
 	dir, _ := os.get_absolute_path(temp, context.temp_allocator)
 	tree := Tree{forward_slashes(dir)}
 	for f in files {
@@ -87,9 +101,41 @@ make_tree :: proc(t: ^testing.T, files: []struct {
 	return tree
 }
 
+// remove_tree deletes a tree. core:os's remove_all asks the shell on Windows, which takes seconds while other tests
+// delete theirs, and all that time the tree's name is one that make_directory_temp cannot make. The shell also moves
+// the process's working directory when it deletes that one. This deletes each file and directory itself, and is done
+// when it returns.
 @(private)
 remove_tree :: proc(tree: Tree) {
-	os.remove_all(tree.dir)
+	remove_directory(tree.dir)
+}
+
+@(private = "file")
+remove_directory :: proc(dir: string) {
+	entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+	for e in entries {
+		if e.type == .Directory {
+			remove_directory(e.fullpath)
+		} else {
+			os.remove(e.fullpath)
+		}
+	}
+	os.remove(dir)
+}
+
+// The runner gives every test one random seed, so every test's generator gives the same names in the same order. A
+// tree's directory must still be its own, even when the directory of that name was a tree that another test removed a
+// moment ago.
+@(test)
+each_tree_gets_a_directory_of_its_own_whatever_the_seed :: proc(t: ^testing.T) {
+	seed := rand.uint64()
+	rand.reset(seed)
+	first := make_tree(t, {{"content/a.luau", "return 1"}})
+	remove_tree(first)
+	rand.reset(seed)
+	second := make_tree(t, {})
+	defer remove_tree(second)
+	testing.expectf(t, second.dir != first.dir, "both trees are in %s", first.dir)
 }
 
 @(private)
