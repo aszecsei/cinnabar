@@ -1,6 +1,9 @@
 package cook
 
+import "base:runtime"
+import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import win "core:sys/windows"
 
@@ -16,6 +19,54 @@ move_file :: proc(from, to: string) -> (error: string) {
 		return os.error_string(os.Platform_Error(win.GetLastError()))
 	}
 	return ""
+}
+
+// read_root_file reads a file in a content root, which another cook may be renaming into place with write_blob while
+// it reads, as two cooks of one root do with a new .meta file, and an operation of the daemon's does with a script
+// whose requires it rewrites. Windows refuses to open a file that is being renamed, until the rename lets go of it,
+// unless the open lets others delete it, which core:os's open does not. This open does, so it finds the file there,
+// or not there.
+read_root_file :: proc(
+	path: string,
+	allocator: runtime.Allocator,
+) -> (
+	data: []byte,
+	err: os.Error,
+) {
+	// Like core:os, it gives Windows a path of 248 bytes or more as \\?\ and backslashes, which a path of MAX_PATH
+	// or more needs.
+	name := path
+	if len(path) >= 248 && filepath.is_abs(path) && !strings.has_prefix(path, "//") {
+		name, _ = strings.replace_all(
+			fmt.tprintf(`\\?\%s`, path),
+			"/",
+			`\`,
+			context.temp_allocator,
+		)
+	}
+	handle := win.CreateFileW(
+		win.utf8_to_wstring(name, context.temp_allocator),
+		win.GENERIC_READ,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_ATTRIBUTE_NORMAL,
+		nil,
+	)
+	if handle == win.INVALID_HANDLE_VALUE {
+		// As core:os gives them.
+		switch e := win.GetLastError(); e {
+		case win.ERROR_FILE_NOT_FOUND, win.ERROR_PATH_NOT_FOUND:
+			return nil, .Not_Exist
+		case win.ERROR_ACCESS_DENIED, win.ERROR_SHARING_VIOLATION:
+			return nil, .Permission_Denied
+		case:
+			return nil, os.Platform_Error(e)
+		}
+	}
+	f := os.new_file(uintptr(handle), path)
+	defer os.close(f)
+	return os.read_entire_file_from_file(f, allocator)
 }
 
 // recycle sends files and directories to the Recycle Bin, without asking.

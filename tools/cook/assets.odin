@@ -274,7 +274,7 @@ asset_source :: proc(pass: ^Pass, index: int) -> []byte {
 	if source, read := a.source.?; read {
 		return source
 	}
-	source, err := os.read_entire_file(a.path, context.temp_allocator)
+	source, err := read_root_file(a.path, context.temp_allocator)
 	if err != nil {
 		// The file went or cannot be read: the asset's cook then reports the problems of an empty source, and the next
 		// pass, which the change starts, sees what happened to it.
@@ -597,7 +597,7 @@ Read_Result :: enum {
 
 @(private)
 read_asset :: proc(root_dir: string, a: ^Asset_Source, problems: ^Problems) -> Read_Result {
-	source, err := os.read_entire_file(a.path, context.temp_allocator)
+	source, err := read_root_file(a.path, context.temp_allocator)
 	if err != nil {
 		report_error(problems, a.path, 0, 0, "%v", err)
 		return .Failed
@@ -605,7 +605,7 @@ read_asset :: proc(root_dir: string, a: ^Asset_Source, problems: ^Problems) -> R
 	a.source = source
 	a.hash = hash.fnv64a(source)
 	meta_path := fmt.tprintf("%s%s", a.path, format.META_EXTENSION)
-	meta_bytes, meta_err := os.read_entire_file(meta_path, context.temp_allocator)
+	meta_bytes, meta_err := read_root_file(meta_path, context.temp_allocator)
 	if meta_err == .Not_Exist {
 		result: Read_Result
 		if meta_bytes, result = assign_guid(root_dir, a, meta_path, problems); result != .Read {
