@@ -285,7 +285,7 @@ pair_orphans :: proc(
 		if fmt.tprintf("%s%s", path, format.META_EXTENSION) in records {
 			continue
 		}
-		data, err := os.read_entire_file(path, context.temp_allocator)
+		data, err := read_root_file(path, context.temp_allocator)
 		if err != nil {
 			continue
 		}
