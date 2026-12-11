@@ -1,11 +1,10 @@
 package cook
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
-
-import stbi "vendor:stb/image"
 
 import format "cinnabar:engine/asset/format"
 
@@ -15,15 +14,11 @@ write_color :: proc(t: ^testing.T, tree: Tree, path: string, width, height: int,
 	for &p in pixels {
 		p = color
 	}
-	full := strings.clone_to_cstring(
-		fmt.tprintf("%s/content/%s", tree.dir, path),
-		context.temp_allocator,
-	)
-	testing.expectf(
+	write_image(
 		t,
-		stbi.write_png(full, i32(width), i32(height), 4, raw_data(pixels), i32(width * 4)) != 0,
-		"cannot write %s",
+		tree,
 		path,
+		png_encode(mem.slice_to_bytes(pixels), {width, height}, context.temp_allocator),
 	)
 }
 

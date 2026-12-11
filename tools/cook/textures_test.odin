@@ -1,6 +1,8 @@
 package cook
 
+import "base:runtime"
 import "core:bytes"
+import "core:c"
 import "core:encoding/endian"
 import "core:fmt"
 import "core:hash"
@@ -18,32 +20,50 @@ import format "cinnabar:engine/asset/format"
 // pass 1.
 @(private)
 write_test_image :: proc(t: ^testing.T, tree: Tree, path: string, width, height: int) {
-	full := strings.clone_to_cstring(
-		fmt.tprintf("%s/content/%s", tree.dir, path),
-		context.temp_allocator,
-	)
-	written: i32
 	if strings.has_suffix(path, ".hdr") {
 		pixels := make([]f32, width * height * 3, context.temp_allocator)
 		for &v, i in pixels {
 			v = f32(i % 7) * 0.75
 		}
-		written = stbi.write_hdr(full, i32(width), i32(height), 3, raw_data(pixels))
+		write_image(t, tree, path, hdr_encode(pixels, width, height))
 	} else {
 		pixels := make([]u8, width * height * 4, context.temp_allocator)
 		for &v, i in pixels {
 			v = u8(i * 37 % 256)
 		}
-		written = stbi.write_png(
-			full,
-			i32(width),
-			i32(height),
-			4,
-			raw_data(pixels),
-			i32(width * 4),
-		)
+		write_image(t, tree, path, png_encode(pixels, {width, height}, context.temp_allocator))
 	}
-	testing.expectf(t, written != 0, "cannot write %s", path)
+}
+
+// write_image writes an encoded image into the tree through core:os. stb's file writers open the file through the C
+// runtime, with a handle that lets no other handle open the file and that passes to any process that starts while it is
+// open. Other tests start DXC to cook shaders at the same time, and a DXC that gets the handle keeps the image locked
+// until it exits, so a cook that reads the image before then fails.
+@(private)
+write_image :: proc(t: ^testing.T, tree: Tree, path: string, encoded: []byte) {
+	full := fmt.tprintf("%s/content/%s", tree.dir, path)
+	testing.expectf(
+		t,
+		len(encoded) > 0 && os.write_entire_file(full, encoded) == nil,
+		"cannot write %s",
+		path,
+	)
+}
+
+// hdr_encode is RGB float pixels as a Radiance HDR file.
+@(private = "file")
+hdr_encode :: proc(pixels: []f32, width, height: int) -> []byte {
+	Sink :: struct {
+		out:      [dynamic]byte,
+		context_: runtime.Context,
+	}
+	sink := Sink{make([dynamic]byte, context.temp_allocator), context}
+	stbi.write_hdr_to_func(proc "c" (data: rawptr, bytes: rawptr, count: c.int) {
+			sink := (^Sink)(data)
+			context = sink.context_
+			append(&sink.out, ..([^]byte)(bytes)[:count])
+		}, &sink, c.int(width), c.int(height), 3, raw_data(pixels))
+	return sink.out[:]
 }
 
 texture_blob :: proc(
@@ -282,10 +302,6 @@ resampling_keeps_flat_images_flat :: proc(t: ^testing.T) {
 // stays above 0.5. The density's slant keeps whole columns of texels from crossing a cutoff together in small mips.
 @(private = "file")
 write_foliage_image :: proc(t: ^testing.T, tree: Tree, path: string, size: int) {
-	full := strings.clone_to_cstring(
-		fmt.tprintf("%s/content/%s", tree.dir, path),
-		context.temp_allocator,
-	)
 	pixels := make([][4]u8, size * size, context.temp_allocator)
 	state := u32(2166136261)
 	for &p, i in pixels {
@@ -294,8 +310,12 @@ write_foliage_image :: proc(t: ^testing.T, tree: Tree, path: string, size: int) 
 		set := f32(state >> 8) / f32(1 << 24) < 0.55 * (0.7 * x + 0.3 * y)
 		p = {40, 120, 30, set ? 255 : 0}
 	}
-	written := stbi.write_png(full, i32(size), i32(size), 4, raw_data(pixels), i32(size * 4))
-	testing.expectf(t, written != 0, "cannot write %s", path)
+	write_image(
+		t,
+		tree,
+		path,
+		png_encode(mem.slice_to_bytes(pixels), {size, size}, context.temp_allocator),
+	)
 }
 
 // mip_coverages decodes a cooked color texture's mips, and gives the coverage of each at a cutoff, to the last mip that
@@ -499,15 +519,11 @@ write_pixels :: proc(
 	width, height: int,
 	pixels: [][4]u8,
 ) {
-	full := strings.clone_to_cstring(
-		fmt.tprintf("%s/content/%s", tree.dir, path),
-		context.temp_allocator,
-	)
-	testing.expectf(
+	write_image(
 		t,
-		stbi.write_png(full, i32(width), i32(height), 4, raw_data(pixels), i32(width * 4)) != 0,
-		"cannot write %s",
+		tree,
 		path,
+		png_encode(mem.slice_to_bytes(pixels), {width, height}, context.temp_allocator),
 	)
 }
 
