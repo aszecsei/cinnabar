@@ -99,10 +99,11 @@ lock_file :: proc(path: string) -> (lock: Lock, result: Lock_Result) {
 	)
 	if handle == win.INVALID_HANDLE_VALUE {
 		error := win.GetLastError()
-		// Windows refuses a lock that another cook holds, and a file that it has not yet deleted, with
-		// ERROR_ACCESS_DENIED too. A folder that cannot be written to, as a read-only engine's content, has no lock
-		// file at all.
-		if error == win.ERROR_ACCESS_DENIED && !lock_exists(path) {
+		// Windows refuses a lock that another cook holds, and one that a cook has let go of and Windows has not yet
+		// deleted, with ERROR_ACCESS_DENIED too. So does a folder that cannot be written to, as a read-only engine's
+		// content. Whether the lock file is there does not tell them apart, as Windows may delete it a moment later,
+		// so the folder does.
+		if error == win.ERROR_ACCESS_DENIED && !can_add_files(filepath.dir(path)) {
 			log.errorf(
 				"cook: %s is read-only, and a cook must write .meta files there. Give each asset in it a .meta file.",
 				filepath.dir(path),
@@ -118,11 +119,21 @@ lock_file :: proc(path: string) -> (lock: Lock, result: Lock_Result) {
 	return {handle}, .Locked
 }
 
+// can_add_files is whether the folder lets this process make files in it.
 @(private = "file")
-lock_exists :: proc(path: string) -> bool {
-	if win.GetFileAttributesW(win.utf8_to_wstring(path)) != win.INVALID_FILE_ATTRIBUTES {
-		return true
+can_add_files :: proc(dir: string) -> bool {
+	handle := win.CreateFileW(
+		win.utf8_to_wstring(dir),
+		win.FILE_ADD_FILE,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_FLAG_BACKUP_SEMANTICS,
+		nil,
+	)
+	if handle == win.INVALID_HANDLE_VALUE {
+		return false
 	}
-	error := win.GetLastError()
-	return error != win.ERROR_FILE_NOT_FOUND && error != win.ERROR_PATH_NOT_FOUND
+	win.CloseHandle(handle)
+	return true
 }
