@@ -323,6 +323,11 @@ register_scripts :: proc(r: ^script.Runtime) {
 	// A fume's asset is hidden, as every asset field is: a script spawns a prefab that has one.
 	script.expose(r, render.Fume_Renderer, render.DEFAULT_FUME_RENDERER)
 	script.expose(r, render.Light_Options, render.DEFAULT_LIGHT_OPTIONS)
+	script.expose(r, render.Point_Light, render.DEFAULT_POINT_LIGHT)
+	script.expose(r, render.Spot_Light, render.DEFAULT_SPOT_LIGHT)
+	script.expose(r, render.Quad_Light, render.DEFAULT_QUAD_LIGHT)
+	script.expose(r, render.Disk_Light, render.DEFAULT_DISK_LIGHT)
+	script.expose(r, render.Line_Light, render.DEFAULT_LINE_LIGHT)
 	ui.register_scripts(r, &g.ui)
 	camera.register_scripts(r, &g.views, &g.renderer)
 	define_scene_bindings(r)
