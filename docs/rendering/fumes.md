@@ -668,7 +668,7 @@ The composite (`transparency_composite.hlsl`) writes `scene · e^−b0 + (1 − 
   - **Without a `view_model_near` of the camera's own,** that is the view model's own depth. A volume in front of the view model draws over it, and a volume behind it does not.
   - **With a nearer `view_model_near`,** the march reads the view model as farther than it is, by `near / view_model_near`. So a volume up to that far behind it draws over it as well.
   - **The check.** In the glass scene, with the puff where #713 placed it, a temporary `View_Model` cube 1 m from the camera stood in front of the puff, which starts 1.25 m away. With the camera's near plane of 0.05, the overdraw view counted no volume on the cube's pixels. With a `view_model_near` of 0.01, the march read the cube 5 m away, and counted the puff there.
-  - **Glass differs.** The transparent surfaces test the view model's stencil bit, so they never draw over it. The march and the sprites do not test it.
+  - **Glass differs.** The world's transparent surfaces test the view model's stencil bit, so they never draw over it. The view model's own glass draws over it and over the world (see [Layers and output: View model](layers-and-output.md#view-model)). The march and the sprites do not test it.
 
 ### The upscalers' mask
 
