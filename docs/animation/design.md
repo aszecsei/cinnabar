@@ -348,7 +348,7 @@ The sample's animation scene, which F7 cycles to, has two foxes:
 - **The hill.** The walking fox's path crosses a hill of two 10 degree slopes, 4.2 m from its start. The floor and the slopes have colliders for the rays. The floor is 24 m square, so the walk stays on it when the fox gets up from its ragdoll facing another way. The intro cutscene walks the fox 4 m from where it stands with the behaviour stopped, so its feet keep the clip's pose and do not follow the hill: from the fox's start, that path ends before the hill.
 - **The running fox** plays its clip without a graph.
 
-Its head carries a small marker cube, `Head Marker`, a child of the walking fox with a `Joint_Attach` on `b_Head_05`, and its own child, a smaller cube in front of it, which follows in the same frame. The placement moves them as the head turns toward the camera.
+Above its head hangs a small marker cube, `Head Marker`, a child of the walking fox with a `Joint_Attach` on `b_Head_05`, 0.25 m up its frame's +y, and its own child, a smaller cube on top of it, which follows in the same frame. The placement moves them as the head turns toward the camera.
 
 The guard scene's fox plays `models/fox/guard.animation_graph`, the walking fox's states with a `bark` state that the `bark` trigger enters from any state. It plays the survey clip quickly once, under a second name with a `bark` marker, whose event plays the bark's sound. The agent's body sets `speed` from the velocity that the crowd chose ([AI: The sample](../ai/README.md#the-sample)).
 
