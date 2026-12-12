@@ -6,10 +6,10 @@
 // direction, which the trace stored, and the ray's light over that pdf teaches the ray guide's cell of the pixel (see
 // guide_deposit). Last frame's reservoir counts while the surface that it was for is this one, by its depth, and while
 // its sample is younger than the grid's max_age, and counts as at most temporal_max_m samples, so the light follows a
-// change within a few frames. Dropping it by its sample's age chooses the reservoirs to drop by their samples, which
-// makes the light a little too bright, by an amount that moves with the rays' pdf (see
-// docs/rendering/global-illumination.md#ray-guiding). Its sample point moves back by the camera's motion, as the
-// points are relative to the camera.
+// change within a few frames, and as fewer where the surface stretched on the screen (see restir_stretch). Dropping it
+// by its sample's age chooses the reservoirs to drop by their samples, which makes the light a little too bright, by an
+// amount that moves with the rays' pdf (see docs/rendering/global-illumination.md#ray-guiding). Its sample point moves
+// back by the camera's motion, as the points are relative to the camera.
 #include "gi_restir_guide.hlsli"
 
 [numthreads(8, 8, 1)]
@@ -92,7 +92,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 				if (!previous.infinite) {
 					previous.position -= g.camera_motion.xyz;
 				}
-				float M = min(previous.M, g.temporal_max_m);
+				float M = min(previous.M, g.temporal_max_m) * restir_stretch(g, p, normal);
 				restir_merge(r, previous, restir_target(previous, p, normal) * previous.W * M, M, state);
 			}
 		}

@@ -76,6 +76,19 @@ a_restir_jacobian_is_one_for_the_same_receiver_and_reciprocal_when_swapped :: pr
 	testing.expect(t, abs(near - 4) < 1e-4)
 }
 
+// A still camera keeps every sample. A camera that sinks to twice its distance below a ceiling spreads each pixel of it
+// over two, one that halves its distance to a wall ahead spreads each over four, and one that moves away loses none. A
+// ceiling that the camera was above last frame had no light there.
+@(test)
+a_surface_that_stretches_on_the_screen_keeps_its_share_of_the_samples :: proc(t: ^testing.T) {
+	down, back := [3]f32{0, -1, 0}, [3]f32{0, 0, -1}
+	testing.expect_value(t, restir_stretch({0, 0.1, 2}, down, {}), 1)
+	testing.expect(t, abs(restir_stretch({0, 0.1, 2}, down, {0, -0.05, 0}) - 0.5) < 0.01)
+	testing.expect(t, abs(restir_stretch({0, 0, 1}, back, {0, 0, 1}) - 0.25) < 1e-4)
+	testing.expect_value(t, restir_stretch({0, 0, 2}, back, {0, 0, -1}), 1)
+	testing.expect_value(t, restir_stretch({0, 0.1, 2}, down, {0, -0.2, 0}), 0)
+}
+
 // One cosine-sampled sample, alone in its reservoir, gives back its own light as the diffuse light: its weight is its
 // target over its pdf, and its light times its cosine times its W, over pi, is the light, as the temporal pass and the
 // resolve compute them.

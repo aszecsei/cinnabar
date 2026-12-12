@@ -14,7 +14,8 @@
 // A pixel whose history is young, as where the camera's motion just brought it into view, would show one reservoir's
 // sample, and so the light of the few rays that found a bright place, as sparks. It gathers the reservoirs of its
 // surface on a disk around it instead, by the same tests, and the disk narrows as its history grows, so its light and
-// its history start from the mean of many samples.
+// its history start from the mean of many samples. A history whose surface the camera's motion stretched on the screen
+// holds fewer frames for it (see restir_stretch), so it is young again.
 //
 // With a vendor's denoiser, the resolve also writes its inputs (see docs/rendering/global-illumination.md#denoising):
 // this frame's diffuse light before the history, with the distance to its sample, the view depth, and the normal and
@@ -149,7 +150,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 			has_history = abs(history_diffuse.a - expected) <= HISTORY_TOLERANCE * expected;
 		}
 	}
-	float held = has_history ? history_specular.a : 0;
+	float held = has_history ? history_specular.a * restir_stretch(g, position, normal) : 0;
 
 	float3 diffuse = 0;
 	float hit = 0;

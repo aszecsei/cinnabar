@@ -223,6 +223,23 @@ bool restir_surface(Restir_Grid g, int2 texel, out float3 p, out float3 normal, 
 	return true;
 }
 
+// restir_stretch is the share of last frame's samples that still counts at a surface, from how much the camera's motion
+// stretched it on the screen: the area of the surface that a pixel covers over the area that one covered last frame, at
+// most 1. A pixel covers the cube of its distance over the camera's distance to the surface's plane. Where the surface
+// stretches, as a ceiling that the camera sinks below does from edge on, many pixels take the same few samples of last
+// frame, which are no more samples for that, and would show as streaks that each frame's samples hardly change. It is 0
+// for a surface that faced away from the camera last frame, whose light there was another surface's, and 1 for a camera
+// that only turned. Matches restir_stretch in lib/engine/render/gi_restir.odin.
+float restir_stretch(Restir_Grid g, float3 p, float3 normal) {
+	if (is_orthographic(constants.projection)) {
+		return 1;
+	}
+	float3 previous = p + g.camera_motion.xyz;
+	float plane = dot(normal, p);
+	float scale = length(p) / max(length(previous), 1e-4);
+	return abs(plane) > 1e-6 ? saturate(scale * scale * scale * dot(normal, previous) / plane) : 1;
+}
+
 // restir_seed is a random sequence's state for a reservoir, a pass and the frame.
 uint restir_seed(Restir_Grid g, int2 texel, uint salt) {
 	return lowbias32(uint(texel.x) * 0x8da6b343u ^ uint(texel.y) * 0xd8163841u ^ lowbias32(g.frame * 0x9e3779b9u + salt));

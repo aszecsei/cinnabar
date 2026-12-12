@@ -373,6 +373,20 @@ restir_jacobian :: proc(
 	return cos_r / cos_q * (d_q / d_r)
 }
 
+// restir_stretch is the share of last frame's samples that still counts at a surface after the camera's motion stretched
+// it on the screen: the area of the surface that a pixel covers over the area that one covered last frame, at most 1,
+// and 0 where the surface faced away last frame. p is the surface's point relative to the camera, and motion how far
+// the camera moved. Matches restir_stretch in gi_restir.hlsli, in a perspective view.
+restir_stretch :: proc(p, normal, motion: [3]f32) -> f32 {
+	previous := p + motion
+	plane := dot3(normal, p)
+	if abs(plane) <= 1e-6 {
+		return 1
+	}
+	scale := math.sqrt(dot3(p, p)) / math.max(math.sqrt(dot3(previous, previous)), 1e-4)
+	return math.clamp(scale * scale * scale * dot3(normal, previous) / plane, 0, 1)
+}
+
 @(private = "file")
 dot3 :: proc(a, b: [3]f32) -> f32 {
 	return a.x * b.x + a.y * b.y + a.z * b.z
