@@ -8,7 +8,7 @@
 // opaque. The reconnection to the pixel's surface leaves out the Jacobian there, which the tiles are too small for it
 // to matter in. The specular light is the world probes' radiance along the reflection, or the sky's cubemap at the
 // pixel's roughness; the traced reflections, where they run, are in front of it. Then both blend into their histories,
-// found by the velocity, as the screen cascades' gather does, and a history whose depth is not where this frame's
+// found by the velocity, between the four pixels around the place, and a history whose depth is not where this frame's
 // point was last frame starts over. The view model's pixels take the light around the camera.
 //
 // A pixel whose history is young, as where the camera's motion just brought it into view, would show one reservoir's
@@ -144,10 +144,30 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		float2 previous_uv = uv - cn_texture(constants.velocity).Load(int3(pixel, 0)).rg;
 		float expected = previous_view_z(position);
 		if (all(previous_uv == saturate(previous_uv))) {
-			int2 previous_pixel = min(int2(previous_uv * float2(constants.size)), int2(constants.size) - 1);
-			history_diffuse = cn_texture(constants.history_diffuse).Load(int3(previous_pixel, 0));
-			history_specular = cn_texture(constants.history_specular).Load(int3(previous_pixel, 0));
-			has_history = abs(history_diffuse.a - expected) <= HISTORY_TOLERANCE * expected;
+			// Between the pixels, not the nearest one: a surface that moves less than half a pixel a frame would find its
+			// light at its own pixel every frame, so the noise would stay on the screen while the surface slid under it.
+			float2 at = previous_uv * float2(constants.size) - 0.5;
+			int2 first = int2(floor(at));
+			float2 between = at - float2(first);
+			float sum = 0;
+			[unroll] for (uint n = 0; n < 4; n++) {
+				int2 offset = int2(n & 1, n >> 1);
+				float2 w2 = lerp(1 - between, between, float2(offset));
+				float w = w2.x * w2.y;
+				int2 q = clamp(first + offset, 0, int2(constants.size) - 1);
+				float4 tap = cn_texture(constants.history_diffuse).Load(int3(q, 0));
+				if (w < 1e-3 || abs(tap.a - expected) > HISTORY_TOLERANCE * expected) {
+					continue;
+				}
+				history_diffuse += tap * w;
+				history_specular += cn_texture(constants.history_specular).Load(int3(q, 0)) * w;
+				sum += w;
+			}
+			has_history = sum > 0;
+			if (has_history) {
+				history_diffuse /= sum;
+				history_specular /= sum;
+			}
 		}
 	}
 	float held = has_history ? history_specular.a * restir_stretch(g, position, normal) : 0;
