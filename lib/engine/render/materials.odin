@@ -454,7 +454,7 @@ add_block :: proc(r: ^Renderer, table: ^Material_Table, b: Material_Block) -> u3
 
 // material_data loads a material's or an instance's blob. An asset that cannot load is logged once, and tried again
 // after MATERIAL_RETRY_FRAMES.
-@(private = "file")
+@(private)
 material_data :: proc(r: ^Renderer, guid: format.Guid) -> (data: []byte, ok: bool) {
 	m := &r.materials
 	ref: ^Material_Ref

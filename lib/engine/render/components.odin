@@ -27,6 +27,8 @@ TINT_ID :: ecs.Component_Id(57)
 // 58 is the Depth_Of_Field settings component (see settings.odin).
 FUME_RENDERER_ID :: ecs.Component_Id(59)
 LIGHT_OPTIONS_ID :: ecs.Component_Id(60)
+DECAL_ID :: ecs.Component_Id(61)
+DECAL_RECEIVER_ID :: ecs.Component_Id(62)
 // 160 is the Cinematic_Camera (see cinematic_camera.odin).
 
 // The view of a Camera that leaves a field at 0, as a component added in the editor does.
@@ -227,6 +229,45 @@ Reflection_Probe :: struct {
 	update:            Reflection_Probe_Update,
 }
 
+// Decal projects a decal material onto the opaque surfaces inside its box (see
+// docs/rendering/decals.md#decals): its base color, normal, roughness, metallic and emission, before the
+// light shades them. The box is extent along the entity's x, y and z each way, times its Transform's scale, so a parent's
+// scale scales it too, and a decal with 0 on an axis draws nothing. The decal projects along the entity's +z, as a light
+// shines, so a surface that faces -z takes it fully, and the image's right is the entity's +x and its top its +y. It
+// fades out as a surface turns away from it, from 75% of max_angle to max_angle radians, and over depth_fade of its half
+// depth at each face. Where decals overlap, the one with the higher order draws over the other. layers is a mask: a decal
+// paints the meshes whose Decal_Receiver has a layer in common, and a mesh without one is on layer 1 (a Decal_Receiver
+// with 0 takes none). A decal without a material, or with one that is not a decal material, draws the default decal.
+Decal :: struct {
+	material:   format.Guid `asset:"material"`,
+	extent:     [3]f32 `editor:"range=0,100"`,
+	opacity:    f32 `editor:"range=0,1"`,
+	order:      i32,
+	layers:     u8,
+	max_angle:  f32 `editor:"range=0.01,3.1416"`,
+	depth_fade: f32 `editor:"range=0,1"`,
+}
+
+// A Decal that is added in the editor or by a script is a box of 1 m by 1 m and 0.5 m deep, fully opaque, on layer 1.
+DEFAULT_DECAL :: Decal {
+	extent     = {0.5, 0.5, 0.25},
+	opacity    = 1,
+	layers     = 1,
+	max_angle  = 1.396,
+	depth_fade = 0.25,
+}
+
+// Decal_Receiver says which decal layers the Mesh_Renderer beside it takes: bit i takes the decals of layer i. A mesh
+// without one is on layer 1, and 0 takes no decal. The view model takes none whatever it has, and neither do the
+// transparent surfaces, the particles and the previews.
+Decal_Receiver :: struct {
+	layers: u8,
+}
+
+DEFAULT_DECAL_RECEIVER :: Decal_Receiver {
+	layers = 1,
+}
+
 // Fume_Renderer places a fume asset at its entity's Transform: a sequence of frames of density, which plays by its own
 // clock (see docs/rendering/fumes.md#the-component). The entity's scale scales the volume, and its extinction stays per
 // meter of the world. A new asset, a new time or a new version of the asset's blob starts the sequence again.
@@ -307,6 +348,14 @@ register_components :: proc(r: ^ecs.Registry) {
 		category = "Rendering",
 	)
 	ecs.register_component(r, Reflection_Probe, REFLECTION_PROBE_ID, category = "Lighting")
+	ecs.register_component(r, Decal, DECAL_ID, DEFAULT_DECAL, category = "Rendering")
+	ecs.register_component(
+		r,
+		Decal_Receiver,
+		DECAL_RECEIVER_ID,
+		DEFAULT_DECAL_RECEIVER,
+		category = "Rendering",
+	)
 	register_settings_components(r)
 }
 

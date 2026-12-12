@@ -1,0 +1,4 @@
+material 1
+# The default decal: a decal material with every parameter at its default, the material of a Decal without one, and the
+# parent of instances that set a few. See docs/content/kinds/materials.md#decal-materials.
+domain = decal

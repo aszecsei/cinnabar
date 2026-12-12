@@ -75,6 +75,40 @@ tool_texture = $11112222333344445555666677778888
 - Its blob holds its material (through every instance between), its switches, and its parameter block with every value resolved, so the runtime never walks the chain.
 - Its switches add a variant to its material, which cooks again. Its key covers the sources of it and every parent.
 
+## Decal materials
+
+A material with `domain = decal` is a decal: the renderer projects it onto the surfaces inside a `Decal`'s box, where an ordinary material draws a mesh (see [Rendering: Decals](../../rendering/decals.md#decals)). A decal material has no shading model, no graph and no HLSL. It sets a fixed list of parameters, which the cooker writes as one block, so it compiles no shader and needs no DXC.
+
+```
+material 1
+domain = decal
+param base_color texture = $11112222333344445555666677778888
+param normal texture = $22223333444455556666777788889999
+param roughness float = 0.8
+param normal_strength float = 1
+```
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `tint` | `color` | `[1, 1, 1, 1]` | Multiplies the base color texture, its alpha too. |
+| `base_color` | `texture` | white | The color that the decal paints, and in its alpha where it paints. A texture without an alpha paints everywhere in the box. |
+| `normal` | `texture` | flat | A tangent-space normal map, with y up in the image. |
+| `surface` | `texture` | white | Scales the roughness by its green channel and the metallic by its blue one. |
+| `emissive` | `texture` | white | Multiplies `emission`. |
+| `emission` | `float3` | `[0, 0, 0]` | The light that the decal adds, in the color of its `emissive` texture. |
+| `roughness` | `float` | 1 | The roughness that the decal paints, times the `surface` texture's green. |
+| `metallic` | `float` | 0 | The metallic that the decal paints, times the `surface` texture's blue. |
+| `normal_strength` | `float` | 1 | How far the `normal` texture bends the surface's normal. 0 keeps the surface's. |
+| `color_weight` | `float` | 1 | How much of the coverage paints the base color and the emission. |
+| `surface_weight` | `float` | 1 | How much of the coverage paints the roughness and the metallic. |
+
+- **What the decal paints is a blend.** At a pixel, the coverage is the decal's opacity, times its fades, times the base color texture's alpha. The surface's base color, emission, roughness and metallic move to the decal's by the coverage times the weight of their group. A `surface_weight` of 0 with a `color_weight` of 1 paints a color and leaves the surface's roughness, as a stain does; the other way round, it wets a surface without coloring it.
+- **What it refuses.** Any other line is an error that names its line: a `shading`, `blend`, `cutoff`, `geometry`, a `switch`, a node, a hotspot or a `tool_texture`, a body of HLSL after `---`, a parameter that is not in the table, and a parameter of another type. The decal's own parameters override like any material's.
+- **Instances.** A `.material_instance` of a decal material is a decal material, and overrides the parameters by name as it does for a surface material. A `Decal` can name either.
+- **Textures.** A decal's textures are whole textures: they are resident in full, with no virtual texture's pages, and their sampler's wrap is always `clamp`, so the decal does not repeat outside its box. Use the usage `color` for the base color, `normal` for the normal map and `data` for `surface` and `emissive`, as for any material.
+- **The default decal material** is the engine's `decal.material`, in `lib/engine/content/materials`: a decal with no texture, which paints a plain, opaque white box. A `Decal` with no material, or one that names an asset that is not a decal material, draws with it.
+- **In the editor** a decal material opens in the text editor, as an HLSL material does, since the graph editor has no node for it, and its unsaved text is checked without a compiler, as it is cooked.
+
 ## Material graphs
 
 A material without a `---` line defines its evaluate with nodes, after its settings and declarations. The editor's material editor writes them (see [Editor](../../editor/material-editor.md#material-editor)), and `tools/cook/graphs.odin` reads them and generates HLSL:

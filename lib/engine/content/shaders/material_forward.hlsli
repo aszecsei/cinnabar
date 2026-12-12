@@ -15,6 +15,7 @@
 #include "fog_at.hlsli"
 #include "material_reflections.hlsli"
 #include "gi_probes.hlsli"
+#include "decals.hlsli"
 
 // The scene's HDR colors, pre-exposed, and the entity IDs that the editor picks from.
 struct Targets {
@@ -332,6 +333,7 @@ Targets ps_forward(Varyings i, bool front : SV_IsFrontFace) {
 #if MATERIAL_MASKED
 	clip(shade_opacity(s) - MATERIAL_CUTOFF);
 #endif
+	apply_decals(i, inputs, s);
 	Targets o;
 	o.color = float4(forward_color(i, inputs, s, 1), 1);
 	o.id = i.id;

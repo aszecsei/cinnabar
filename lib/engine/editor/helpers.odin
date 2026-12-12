@@ -35,6 +35,9 @@ CUTTER_COLOR :: [4]f32{1, 0.35, 0.3, 1}
 // A fume renderer's box, the pale grey of smoke.
 @(private = "file")
 FUME_COLOR :: [4]f32{0.85, 0.85, 0.8, 1}
+// A decal's box, the warm color of a stain, with an arrow along the way that it projects.
+@(private = "file")
+DECAL_COLOR :: [4]f32{1, 0.6, 0.25, 1}
 // A cutter's mesh with more triangles than this draws its bounds: its edges would be too many lines.
 @(private = "file")
 CUTTER_MESH_TRIANGLES :: 1024
@@ -399,6 +402,20 @@ draw_entity_helpers :: proc(
 			}
 		}
 	}
+	if decal := ecs.get(w, entity, render.Decal); decal != nil {
+		// As the renderer takes it (see render.decal_axes): the box that its extent and the scale give, and the way that it
+		// projects, from the face that a surface fronts to the face behind it.
+		if _, half, ok := render.decal_axes(decal^, pose); ok {
+			color := selected ? DECAL_COLOR : UNSELECTED
+			debug.box(d, at, half, pose.rotation, color)
+			debug.arrow(
+				d,
+				ecs.position_offset(at, -forward * half.z),
+				ecs.position_offset(at, forward * half.z),
+				color,
+			)
+		}
+	}
 	if p := ecs.get(w, entity, render.Reflection_Probe); p != nil {
 		// As the renderer takes them (see render.reflection_probe_records): the fade is inside the influence box.
 		extent, projection := render.reflection_probe_extents(p^, pose.scale)
@@ -496,6 +513,7 @@ Icon_Kind :: enum u32 {
 	Volume,
 	Camera,
 	Reflection_Probe,
+	Decal,
 }
 
 // Icon is an entity's icon in the viewport, which picks it: at its presented position, in its light's color. A
@@ -508,7 +526,7 @@ Icon :: struct {
 	cube:     i32,
 }
 
-// icon_instances lists the icons of the entities that have one: lights, volumes, cameras and reflection probes, leaving
+// icon_instances lists the icons of the entities that have one: lights, volumes, cameras, reflection probes and decals, leaving
 // out the hidden ones. An entity with more than one of them has the first in Icon_Kind's order. A probe's cube is the
 // renderer's, without which (nil) it has none.
 icon_instances :: proc(
@@ -553,6 +571,8 @@ icon_instances :: proc(
 					icon.cube = cube.index
 				}
 			}
+		case ecs.has(w, entity, render.Decal):
+			icon.kind, icon.color = .Decal, DECAL_COLOR.rgb
 		case:
 			continue
 		}

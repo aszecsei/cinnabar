@@ -723,3 +723,103 @@ billboard_materials_pull_their_vertices :: proc(t: ^testing.T) {
 		testing.expect(t, format.material_code(data, blob, 0, .Hit, .Compute) != nil)
 	}
 }
+
+@(test)
+decal_materials_cook_without_a_compiler_and_instances_override_by_name :: proc(t: ^testing.T) {
+	tree := make_tree(
+		t,
+		{
+			{
+				"content/scorch.material",
+				"material 1\ndomain = decal\nparam tint color = [0.5, 0.25, 0.125, 1]\nparam color_weight float = 0.75\nparam base_color texture = $11112222333344445555666677778888\n",
+			},
+			{"content/scorch.material.meta", "guid = 00112233445566778899aabbccddeeff\n"},
+			{"content/scorch.png.meta", "guid = 11112222333344445555666677778888\n"},
+			{"content/scorch.png", ""},
+			{
+				"content/faded.material_instance",
+				"material_instance 1\nparent = $00112233445566778899aabbccddeeff\nroughness = 0.25\n",
+			},
+		},
+	)
+	defer remove_tree(tree)
+	pass := cook(tree_options(tree), {.Material})
+	for p in pass.problems.list {
+		if p.error {
+			testing.expectf(t, false, "%s:%d: %s", p.file, p.line, p.text)
+		}
+	}
+	data := tree_blob(t, tree, format.guid_parse("00112233445566778899aabbccddeeff") or_else {})
+	blob, ok := format.material_view(data)
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	testing.expect_value(t, blob.domain, format.Material_Domain.Decal)
+	testing.expect_value(t, len(format.material_variants(data, blob)), 0)
+	testing.expect_value(t, len(format.blob_bytes(data, blob.block)), size_of(format.Decal_Params))
+	params := format.material_params(data, blob)
+	testing.expect_value(t, len(params), len(format.DECAL_PARAMS))
+	for d, i in format.DECAL_PARAMS {
+		testing.expect_value(t, format.blob_string(data, params[i].name), d.name)
+		testing.expect_value(t, params[i].offset, d.offset)
+	}
+	block := (^format.Decal_Params)(raw_data(format.blob_bytes(data, blob.block)))
+	testing.expect_value(t, block.tint, [4]f32{0.5, 0.25, 0.125, 1})
+	testing.expect_value(t, block.color_weight, 0.75)
+	testing.expect_value(t, block.roughness, 1)
+	textures := format.material_textures(data, blob)
+	testing.expect_value(t, len(textures), 4)
+	testing.expect_value(t, textures[0].offset, u32(offset_of(format.Decal_Params, base_color)))
+	testing.expect_value(
+		t,
+		textures[0].guid,
+		format.guid_parse("11112222333344445555666677778888") or_else {},
+	)
+	testing.expect_value(t, textures[1].default, format.Material_Texture_Default.Normal)
+
+	instance := tree_blob(t, tree, tree_guid(t, tree, "faded.material_instance"))
+	view, view_ok := format.material_instance_view(instance)
+	testing.expect(t, view_ok)
+	if view_ok {
+		overridden := (^format.Decal_Params)(raw_data(format.blob_bytes(instance, view.block)))
+		testing.expect_value(t, overridden.roughness, 0.25)
+		testing.expect_value(t, overridden.color_weight, 0.75)
+	}
+}
+
+@(test)
+decal_material_errors_name_their_line :: proc(t: ^testing.T) {
+	tree := make_tree(
+		t,
+		{
+			{"content/shaded.material", "material 1\ndomain = decal\nshading = lit\n"},
+			{
+				"content/coded.material",
+				"material 1\ndomain = decal\n---\nSurface evaluate(Material_Inputs inputs) { return default_surface(); }\n",
+			},
+			{"content/unknown.material", "material 1\ndomain = decal\nparam glow float = 1\n"},
+			{
+				"content/typed.material",
+				"material 1\ndomain = decal\nparam roughness texture = white\n",
+			},
+		},
+	)
+	defer remove_tree(tree)
+	errors: Errors
+	context.logger = capture_errors(&errors)
+	defer release_errors(&errors)
+	testing.expect(t, !cook(tree_options(tree), {.Material}).ok)
+	expect_error(
+		t,
+		&errors,
+		"shaded.material:3: a decal material has parameters only, not shading",
+	)
+	expect_error(
+		t,
+		&errors,
+		"coded.material:3: a decal material has parameters only, not a body of HLSL",
+	)
+	expect_error(t, &errors, "unknown.material:3: \"glow\" is not a decal parameter")
+	expect_error(t, &errors, "typed.material:3: the decal parameter roughness is a Float")
+}

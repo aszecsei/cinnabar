@@ -267,6 +267,12 @@ Frame_Constants :: struct {
 	// Whether this view finds its surfaces in last frame's light when Material_Push has last frame's depth: the
 	// camera's does, and the view model, the probes' captures and the previews do not (see light_lag.odin).
 	light_lag:                    u32,
+	// The decals (see decals.odin): their records in the upload ring at this offset of its buffer, how many, 0 without
+	// them, and the clusters' bitmasks of the decals that reach them. Only the camera's view has them.
+	decals:                       u32,
+	decals_offset:                u32,
+	decal_count:                  u32,
+	decal_masks:                  u32,
 }
 
 // Material_Push matches Material_Push in material_common.hlsli: the forward pass's textures that exist only once the
@@ -412,6 +418,10 @@ Instance_Record :: struct {
 
 // A record whose entity has a Tint, so the vertex paths and hit shading scale its mesh's vertex colors by its tint.
 INSTANCE_TINTED :: 1
+// A record's bits 8 to 15 are the decal layers of its entity's Decal_Receiver, each flipped in layer 0, so that a record
+// without one, as an instance set's or a surface's, is on layer 1 (see decal_layer_flags). Match INSTANCE_LAYERS_SHIFT in
+// material_common.hlsli.
+INSTANCE_LAYERS_SHIFT :: 8
 
 // An item that casts shadows: its Mesh_Renderer's cast_shadows, and its material's.
 ITEM_CASTS_SHADOWS :: 1
@@ -663,7 +673,7 @@ Cell_Range :: struct {
 )
 #assert(
 	size_of(Cull_View) == 128 &&
-	size_of(Frame_Constants) == 1024 &&
+	size_of(Frame_Constants) == 1040 &&
 	size_of(Cull_Constants) == 144,
 )
 #assert(size_of(Instance_Set_Record) == 112 && size_of(Instance_Cull_Constants) == 112)
@@ -1107,8 +1117,10 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 		renderers := ecs.column(view, EXTRACT_TERMS, Mesh_Renderer)
 		view_model := len(ecs.column(view, EXTRACT_TERMS + 1, View_Model)) > 0
 		tints := ecs.column(view, EXTRACT_TERMS + 2, Tint)
+		receivers := ecs.column(view, EXTRACT_TERMS + 3, Decal_Receiver)
 		moved := chunk_poses_changed(view, poses, previous != nil)
 		tint_written := ecs.changed_since(view, EXTRACT_TERMS + 2, poses.since)
+		receiver_written := ecs.changed_since(view, EXTRACT_TERMS + 3, poses.since)
 		for e, i in entities {
 			slot, slot_ok := frame_slot(s, e, extra)
 			if !slot_ok {
@@ -1147,6 +1159,8 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 					previous,
 					tints[i:i + 1] if tints != nil else nil,
 					tint_written,
+					receivers[i:i + 1] if receivers != nil else nil,
+					receiver_written,
 				)
 			}
 			if is_hidden(hidden, e) {
@@ -1418,6 +1432,7 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 	}
 	item_upload, items_ok := upload_bytes(platform, slice.to_bytes(items[:]))
 	mesh_upload, meshes_ok := upload_bytes(platform, slice.to_bytes(meshes[:]))
+	extract_decals(f, w, hidden, &table)
 	table_upload, table_ok := upload_bytes(platform, table.bytes[:])
 	bin_upload, bins_ok := upload_bytes(platform, slice.to_bytes(sf.bin_offsets))
 	accel_upload, accel_ok := upload_bytes(platform, slice.to_bytes(accel_instances[:]))
@@ -1815,6 +1830,7 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 	constants.sky_cube_blend, constants.sky_cube_mips = cube.blend, cube.mips
 	constants.sky_cube_sampler = gpu.sampler_index(r.post.sampler)
 	reflection_probe_constants(&constants, f)
+	decal_constants(&constants, f)
 	cloud_shadow_constants(&constants, f)
 	fume_shadow_constants(&constants, f)
 	if shadows.virtual.count > 0 {
@@ -1848,6 +1864,7 @@ add_scene_passes :: proc(f: ^Frame, ambient: Ambient) {
 		if v != VIEW_CAMERA {
 			c.reflections = 0
 			c.light_lag = 0
+			c.decal_count = 0
 		}
 		// The soft shadows' noise needs temporal AA's history, which only the camera's views have.
 		if v != VIEW_CAMERA && v != VIEW_VIEW_MODEL {
@@ -2199,10 +2216,11 @@ chunk_poses_changed :: proc "contextless" (
 	)
 }
 
-// scene_write_instance writes the record of a row of a chunk, if its pose or its Tint may have changed or its slot is
-// new, and says that the slot's entity is still there. tint has the row's Tint, if it has one, and tint_written is
-// whether its chunk's Tint column changed since the poses were last taken. A record whose entity has lost its Tint is
-// written again to clear the tint.
+// scene_write_instance writes the record of a row of a chunk, if its pose, its Tint or its Decal_Receiver may have
+// changed or its slot is new, and says that the slot's entity is still there. tint and receiver have the row's, if it has
+// them, and tint_written and receiver_written are whether their chunk's columns changed since the poses were last
+// taken. A record whose flags are not the ones that its components give, as after an entity lost its Tint, is written
+// again.
 @(private)
 scene_write_instance :: proc(
 	s: ^Gpu_Scene,
@@ -2215,10 +2233,16 @@ scene_write_instance :: proc(
 	previous: []ecs.Previous_Transform,
 	tint: []Tint = nil,
 	tint_written := false,
+	receiver: []Decal_Receiver = nil,
+	receiver_written := false,
 ) {
 	tinted := len(tint) > 0
-	lost := !tinted && s.records[slot].flags & INSTANCE_TINTED != 0
-	if moved || tint_written || lost || s.seen[slot] != s.frame - 1 {
+	flags := (tinted ? INSTANCE_TINTED : 0) | decal_layer_flags(receiver)
+	if moved ||
+	   tint_written ||
+	   receiver_written ||
+	   s.records[slot].flags != u32(flags) ||
+	   s.seen[slot] != s.frame - 1 {
 		pose := current[i]
 		if previous != nil {
 			pose = ecs.interpolate(ecs.Transform(previous[i]), pose, w.clock.alpha)
@@ -2235,7 +2259,7 @@ scene_write_instance :: proc(
 				previous_rows = pose_rows(last, s.origin),
 				id = entity_id(e),
 				instance_set = s.records[slot].instance_set,
-				flags = tinted ? INSTANCE_TINTED : 0,
+				flags = u32(flags),
 				tint = tinted ? tint_value(tint[0]) : {},
 			},
 		)
@@ -2853,7 +2877,7 @@ instanced_pixels :: proc(
 }
 
 // sphere_pixels is how many pixels across a sphere of radius shows at a distance from the view.
-@(private = "file")
+@(private)
 sphere_pixels :: proc(look: ^Material_Look, distance, radius: f32) -> f32 {
 	return 2 * radius * look.scale / (look.flat ? look.near : max(distance, look.near))
 }

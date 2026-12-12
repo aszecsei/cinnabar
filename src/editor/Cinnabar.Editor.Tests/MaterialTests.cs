@@ -145,6 +145,10 @@ public sealed class MaterialTests : IDisposable
         Assert.Equal([3, 4], problems.Select(p => p.Line));
         Assert.True(MaterialFile.IsHlsl("material 1\nshading = lit\n---\nSurface evaluate(Material_Inputs inputs) { return default_surface(); }\n"));
         Assert.False(MaterialFile.IsHlsl(Text(Checker)));
+        // A decal material has no graph, so the script editor opens it, as it opens HLSL.
+        Assert.True(MaterialFile.OpensAsText("material 1\ndomain = decal\nparam tint color = [1, 0, 0, 1]\n"));
+        Assert.True(MaterialFile.OpensAsText("material 1\ndomain=decal\n"));
+        Assert.False(MaterialFile.OpensAsText(Text(Checker)));
         // Strings keep their escapes.
         Assert.Equal("\"a \\\"b\\\"\\n\"", new GraphText("a \"b\"\n").Write());
         Assert.Equal(new GraphText("a \"b\"\n"), GraphValue.Parse("\"a \\\"b\\\"\\n\""));

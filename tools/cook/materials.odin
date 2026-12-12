@@ -19,7 +19,7 @@ import "core:strings"
 import format "cinnabar:engine/asset/format"
 
 // Changing how the cooker cooks materials changes this, which invalidates every cooked material and instance.
-MATERIAL_COOK_VERSION :: "materials 11"
+MATERIAL_COOK_VERSION :: "materials 12"
 
 
 Shading_Input :: struct {
@@ -60,6 +60,8 @@ Switch_Decl :: struct {
 // Material_Decl is a parsed .material file.
 Material_Decl :: struct {
 	asset:              int,
+	// A decal material has only parameters, which are those of format.DECAL_PARAMS (see parse_decal_material).
+	domain:             format.Material_Domain,
 	shading:            string,
 	blend:              format.Material_Blend,
 	cutoff:             f32,
@@ -296,6 +298,15 @@ cook_materials :: proc(options: Cook_Options, assets: []Asset_Source, pass: ^Pas
 		switch {
 		case !decl.ok || !check_settings(a^, problems):
 			result = .Failed
+		case decl.domain == .Decal:
+			result = cook_decal(
+				options,
+				a^,
+				guid,
+				decl,
+				fmt.tprintf("%s/%s.blob", out_dir, guid_text(guid)),
+				pass,
+			)
 		case !found:
 			report_error(problems, a.path, 0, 0, "no shading model is named %s", decl.shading)
 			result = .Failed
@@ -390,6 +401,27 @@ cook_preview :: proc(
 	switch {
 	case !decl.ok:
 		return
+	case decl.domain == .Decal:
+		// No shader to compile: the text's errors are the preview, and its blob is the block of its parameters.
+		dir := fmt.tprintf("%s/preview", config_dir(options))
+		if err := os.make_directory_all(dir); err != nil && err != .Exist {
+			report_error(&problems, dir, 0, 0, "%v", err)
+			return
+		}
+		pass := Pass {
+			problems = problems,
+			force    = make(map[format.Guid]bool, context.temp_allocator),
+		}
+		pass.force[guid] = true
+		result := cook_decal(
+			options,
+			a,
+			guid,
+			decl,
+			fmt.tprintf("%s/%s.blob", dir, guid_text(guid)),
+			&pass,
+		)
+		return pass.problems, !asset_failed(result)
 	case !found:
 		report_error(&problems, a.path, 0, 0, "no shading model is named %s", decl.shading)
 		return
@@ -643,6 +675,8 @@ parse_material :: proc(
 		ok           = true,
 	}
 	cutoff_line, transparency_line, geometry_line := 0, 0, 0
+	// The first line of a setting, node or body that only a surface material has, and the domain's line.
+	surface_line, surface_what := 0, ""
 	lines, body, body_line, has_body := decl_lines(string(source_of(a)), stop_at_body = true)
 	if len(lines) == 0 || lines[0].text != "material 1" {
 		report_error(problems, a.path, 1, 0, "a material starts with `material 1`")
@@ -691,6 +725,11 @@ parse_material :: proc(
 		}
 		node, param, skipping = nil, -1, false
 		word, _, rest := strings.partition(l.text, " ")
+		if word == "node" || word == "hotspot" || word == "switch" {
+			if surface_line == 0 {
+				surface_line, surface_what = l.number, word
+			}
+		}
 		if word == "node" {
 			added, added_ok := graph_node_start(&decl.graph, rest, l.number, a.path, problems)
 			node, skipping = added, !added_ok
@@ -801,7 +840,20 @@ parse_material :: proc(
 		}
 		key, _, value := strings.partition(l.text, "=")
 		key, value = strings.trim_space(key), strings.trim_space(value)
+		if key != "domain" && surface_line == 0 {
+			surface_line, surface_what = l.number, key
+		}
 		switch key {
+		case "domain":
+			switch value {
+			case "surface":
+				decl.domain = .Surface
+			case "decal":
+				decl.domain = .Decal
+			case:
+				report_error(problems, a.path, l.number, 0, "domain is surface or decal")
+				decl.ok = false
+			}
 		case "shading":
 			decl.shading = value
 		case "blend":
@@ -907,6 +959,12 @@ parse_material :: proc(
 			decl.ok = false
 		}
 	}
+	if decl.domain == .Decal {
+		if has_body && surface_line == 0 {
+			surface_line, surface_what = body_line - 1, "a body of HLSL"
+		}
+		return parse_decal_material(a, decl, surface_line, surface_what, problems)
+	}
 	// The settings can come in any order, so the blend is known only now.
 	if cutoff_line != 0 && format.material_transparent(decl.blend) {
 		report_error(
@@ -984,6 +1042,76 @@ parse_material :: proc(
 			decl.ok
 	}
 	return
+}
+
+// parse_decal_material finishes a decal material: it refuses what only a surface material has, at its first line, and
+// the parameters that are not format.DECAL_PARAMS or have another type, then gives it those parameters in their order,
+// with the values that the file sets and the defaults for the rest.
+@(private = "file")
+parse_decal_material :: proc(
+	a: Asset_Source,
+	decl: Material_Decl,
+	surface_line: int,
+	surface_what: string,
+	problems: ^Problems,
+) -> Material_Decl {
+	decl := decl
+	if surface_line != 0 {
+		report_error(
+			problems,
+			a.path,
+			surface_line,
+			0,
+			"a decal material has parameters only, not %s",
+			surface_what,
+		)
+		decl.ok = false
+	}
+	set := make([dynamic]Param_Decl, len(format.DECAL_PARAMS), context.temp_allocator)
+	for d, i in format.DECAL_PARAMS {
+		set[i] = {
+			name            = d.name,
+			type            = d.type,
+			value           = {f64(d.value.x), f64(d.value.y), f64(d.value.z), f64(d.value.w)},
+			texture_default = d.texture_default,
+		}
+	}
+	for p in decl.params {
+		found := false
+		for d, i in format.DECAL_PARAMS {
+			if d.name != p.name {
+				continue
+			}
+			found = true
+			if d.type != p.type {
+				report_error(
+					problems,
+					a.path,
+					p.line,
+					0,
+					"the decal parameter %s is a %v",
+					p.name,
+					d.type,
+				)
+				decl.ok = false
+			} else {
+				set[i] = p
+			}
+		}
+		if !found {
+			report_error(
+				problems,
+				a.path,
+				p.line,
+				0,
+				"%q is not a decal parameter: they are tint, base_color, normal, surface, emissive, emission, roughness, metallic, normal_strength, color_weight and surface_weight",
+				p.name,
+			)
+			decl.ok = false
+		}
+	}
+	decl.params = set
+	return decl
 }
 
 // set_param sets a parameter's value from its text, and gives a message if the text does not fit its type.
@@ -1365,14 +1493,19 @@ generate_source :: proc(
 	fmt.sbprintfln(&b, "#define MATERIAL_CUTOFF %f", decl.cutoff)
 	fmt.sbprintfln(&b, "#define SHADING_NO_LIGHTING %d", int(shading.no_lighting))
 	has_normal, has_base_color, has_roughness := false, false, false
+	has_metallic, has_emission := false, false
 	for input in shading.inputs {
 		has_normal ||= input.name == "normal" && input.type == "float3"
 		has_base_color ||= input.name == "base_color" && input.type == "float3"
 		has_roughness ||= input.name == "roughness" && input.type == "float"
+		has_metallic ||= input.name == "metallic" && input.type == "float"
+		has_emission ||= input.name == "emission" && input.type == "float3"
 	}
 	fmt.sbprintfln(&b, "#define SHADING_HAS_NORMAL %d", int(has_normal))
 	fmt.sbprintfln(&b, "#define SHADING_HAS_BASE_COLOR %d", int(has_base_color))
 	fmt.sbprintfln(&b, "#define SHADING_HAS_ROUGHNESS %d", int(has_roughness))
+	fmt.sbprintfln(&b, "#define SHADING_HAS_METALLIC %d", int(has_metallic))
+	fmt.sbprintfln(&b, "#define SHADING_HAS_EMISSION %d", int(has_emission))
 	for s, i in decl.switches {
 		fmt.sbprintfln(&b, "#define %s %d", s.name, (switches >> u32(i)) & 1)
 	}
@@ -1761,6 +1894,51 @@ cook_material :: proc(
 		textures           = textures,
 		variants           = variants[:],
 		source_path        = a.name,
+	}
+	if !write_blob(output, format.material_write(contents, context.temp_allocator)) {
+		return .Failed
+	}
+	return .Cooked
+}
+
+// cook_decal writes a decal material's blob if its key changed. It has no code to compile, so it needs no DXC.
+@(private = "file")
+cook_decal :: proc(
+	options: Cook_Options,
+	a: Asset_Source,
+	guid: format.Guid,
+	decl: ^Material_Decl,
+	output: string,
+	pass: ^Pass,
+) -> Asset_Result {
+	key := hash.fnv64a(
+		transmute([]byte)fmt.tprintf(
+			"%s\x00%v\x00%s\x00%x\x00",
+			MATERIAL_COOK_VERSION,
+			options.config,
+			a.name,
+			format.material_layout(),
+		),
+	)
+	key = hash.fnv64a(transmute([]byte)a.meta_text, key)
+	key = hash.fnv64a(source_of(a), key)
+	if cooked_key(output, .Material, format.material_layout()) == key && !pass.force[guid] {
+		return .Current
+	}
+	l := block_layout(decl.params[:])
+	block, textures := encode_block(decl.params[:], l)
+	params := make([]format.Material_Param_Entry, len(decl.params), context.temp_allocator)
+	for p, i in decl.params {
+		params[i] = {p.name, p.type, l.offsets[i]}
+	}
+	contents := format.Material_Contents {
+		guid        = guid,
+		key         = key,
+		domain      = .Decal,
+		params      = params,
+		block       = block,
+		textures    = textures,
+		source_path = a.name,
 	}
 	if !write_blob(output, format.material_write(contents, context.temp_allocator)) {
 		return .Failed

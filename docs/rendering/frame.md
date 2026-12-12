@@ -9,7 +9,7 @@ flowchart TB
     PRE["Prepass<br/>depth, normals, velocity, roughness, IDs"]
     VMPRE["View model prepass<br/>stencil bit"]
     SHADOW["Shadows<br/>shadow maps, ray-traced masks"]
-    CLUSTER["Light clusters"]
+    CLUSTER["Light clusters<br/>lights, probes, decals"]
     AO["Ambient occlusion"]
     GI["Global illumination"]
     SSR["Screen-space or traced reflections<br/>depth pyramid, trace, hit shading, resolve, temporal"]
@@ -50,6 +50,7 @@ flowchart TB
 - The render graph culls every pass whose result nothing reads. A feature that is off adds no passes, and the passes that read its result read a default texture instead, for example a white ambient occlusion texture.
 - With a feature that traces, such as traced shadows, the frame builds the ray scene's acceleration structures after the culling and before the prepass, so every pass after can trace them (see [Ray scene](ray-scene.md#ray-scene)). The global illumination's [world probes](global-illumination.md#world-probes) update after the prepass, on the compute queue, before the cascades, which read them. Where they ran, the fumes' [ambient pass](fumes.md#the-ambient-pass) follows them, on the compute queue.
 - The ambient occlusion, the global illumination and the [screen-space](lighting-and-shadows.md#screen-space-reflections) or [traced](lighting-and-shadows.md#ray-traced-reflections) reflections run on the compute queue (see [GPU](../gpu/queues-streaming-readback.md#queues)). They depend only on the prepass and on textures from last frame, so they overlap with the light clusters and the shadow maps. The clusters, the fog volume and the exposure run on the graphics queue: the fog reads the shadow maps, which are drawn just before it, after the [virtual shadow map](lighting-and-shadows.md#virtual-shadow-maps)'s marking and allocation, which read the prepass's depth, and the exposure is explained in [Post-processing](post-processing.md#post-processing).
+- The [decals](decals.md#the-clusters) are binned in the light clusters' pass, which then makes the clusters in a frame with decals and no lights, and the forward pass, the opaque one alone, reads their bitmasks. The prepass does not read them.
 - The sky's [aerial perspective](sky.md#aerial-perspective) volume is made after its tables and before the world pass, on the graphics queue. The forward pass, the transparent surfaces, the sprites and the clouds' composite read it.
 - The sky's [cubemap](sky.md#specular-light) is captured and prefiltered after the sky's tables, on the graphics queue. The global illumination, the forward pass and the transparent surfaces sample only cubes that earlier frames finished, so they do not wait for it.
 - The [fumes' shadow views](fumes.md#the-shadow-march) march on the compute queue after the ray scene's build and before the prepass, in the own view, beside the prepass, since they read only the volumes and the lights. Every pass that lights reads them.

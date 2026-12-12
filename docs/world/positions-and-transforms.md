@@ -38,3 +38,4 @@ The alternative designs, and why they were not taken: `f64` positions lose preci
 - The world keeps every child sorted by depth, and sorts again only when the hierarchy changes. Propagation runs one level at a time. The entities in one level are processed in parallel.
 - Propagation runs after each fixed tick and again after the `Late` stage.
 - Propagation includes `Inactive` entities, so an entity is in the right place when it becomes active.
+- **Interpolation is each entity's own.** Presentation blends an entity's `Previous_Transform` and `Transform` by the clock's `alpha`, and an entity without `Previous_Transform` is shown at its `Transform`. A child that follows a parent which moves in the fixed step needs a `Previous_Transform` of its own to be drawn where the parent's mesh is: a decal on a moving target has one (see [Decals: Moving things](../rendering/decals.md#moving-things)).

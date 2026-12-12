@@ -22,6 +22,12 @@ public static class MaterialFile
     /// <summary>Whether a material's text defines evaluate in HLSL, after a <c>---</c> line, rather than with nodes.</summary>
     public static bool IsHlsl(string text) => text.Split('\n').Any(l => l.Trim() == "---");
 
+    /// <summary>Whether a material's domain is decal, which has parameters only, so the graph editor has nothing to show (see <c>domain</c> in tools/cook/materials.odin).</summary>
+    public static bool IsDecal(string text) => text.Split('\n').Any(l => l.Split('=', 2) is [var key, var value] && key.Trim() == "domain" && value.Trim() == "decal");
+
+    /// <summary>Whether a material opens in the script editor, not the graph editor: it has HLSL, or it is a decal material, whose file the graph editor would write back as a surface material.</summary>
+    public static bool OpensAsText(string text) => IsHlsl(text) || IsDecal(text);
+
     public static (MaterialGraph? Graph, IReadOnlyList<MaterialProblem> Problems) Parse(string text, MaterialFileKind kind)
     {
         var problems = new List<MaterialProblem>();

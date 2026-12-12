@@ -134,6 +134,8 @@ Renderer :: struct {
 	fumes:                  Fumes,
 	// The reflection probes' cubes, slots and capture (see reflection_probes.odin).
 	reflection_probes:      Reflection_Probes,
+	// The decals' extractor and the clusters' bitmasks (see decals.odin).
+	decals:                 Decals,
 	// What the device can do, and the quality that the frames have unless Frame_Desc.quality replaces it (see
 	// set_quality).
 	caps:                   Caps,
@@ -475,6 +477,8 @@ Frame :: struct {
 	clouds:                   ^Cloud_Frame,
 	// nil without the reflection probes (see reflection_probes.odin).
 	reflection_probes:        ^Reflection_Probe_Frame,
+	// nil without decals (see decals.odin).
+	decals:                   ^Decal_Frame,
 	// Frame_Desc.disable has occlusion culling, or the hierarchy over meshlets.
 	no_occlusion:             bool,
 	no_meshlet_hierarchy:     bool,
@@ -600,11 +604,13 @@ renderer_init :: proc(
 	particles_init(&r.particles, w)
 	fumes_init(&r.fumes, platform, w)
 	reflection_probes_init(&r.reflection_probes, r, w)
+	decals_init(&r.decals, w)
 	post_init(&r.post, platform)
 	view_state_init(&r.view, r)
 }
 
-// mesh_extractor selects the entities with a Mesh_Renderer, with their View_Model and Tint if they have them.
+// mesh_extractor selects the entities with a Mesh_Renderer, with their View_Model, Tint and Decal_Receiver if they have
+// them.
 @(private = "file")
 mesh_extractor :: proc(w: ^ecs.World) -> Extractor {
 	return extractor(
@@ -613,6 +619,7 @@ mesh_extractor :: proc(w: ^ecs.World) -> Extractor {
 			ecs.read(w, Mesh_Renderer),
 			ecs.optional(ecs.read(w, View_Model)),
 			ecs.optional(ecs.read(w, Tint)),
+			ecs.optional(ecs.read(w, Decal_Receiver)),
 		},
 	)
 }
@@ -635,6 +642,7 @@ renderer_reload :: proc(r: ^Renderer, platform: ^core.Platform_API, w: ^ecs.Worl
 	fumes_register(&r.fumes, w)
 	sheet_sprites_register(&r.sheet_sprites, w)
 	reflection_probes_register(&r.reflection_probes, w)
+	decals_register(&r.decals, w)
 	// The effects' procedures were in the old code, so the game registers them again.
 	r.effect_count = 0
 	r.reloaded = true
@@ -667,6 +675,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	particles_destroy(&r.particles, r.platform)
 	fumes_destroy(&r.fumes, r.platform, r.residency.assets)
 	reflection_probes_destroy(&r.reflection_probes, r)
+	decals_destroy(&r.decals, r)
 	post_destroy(&r.post, r.platform)
 	for &p in r.output_pipelines {
 		destroy_shader_pipeline(&p, r.platform)

@@ -2,7 +2,7 @@
 
 Why the renderer is clustered forward with a prepass, the prepass's outputs, the forward pass's quad overdraw and the visibility buffer that was measured against it, lights and their clusters, area lights with linearly transformed cosines, local reflection probes, stochastic screen-space reflections, and shadows as maps, virtual maps or traced masks.
 
-**In this document:** [Clustered forward](#clustered-forward) · [Prepass](#prepass) · [Quad overdraw](#quad-overdraw) · [Visibility buffer](#visibility-buffer) · [Lights and clusters](#lights-and-clusters) · [Area lights](#area-lights) · [Reflection probes](#reflection-probes) · [Screen-space reflections](#screen-space-reflections) · [Shadows](#shadows) · [Slots](#slots) · [Cached shadow maps](#cached-shadow-maps) · [Soft shadows](#soft-shadows) · [Virtual shadow maps](#virtual-shadow-maps)
+**In this document:** [Clustered forward](#clustered-forward) · [Prepass](#prepass) · [Quad overdraw](#quad-overdraw) · [Visibility buffer](#visibility-buffer) · [Lights and clusters](#lights-and-clusters) · [Area lights](#area-lights) · [Reflection probes](#reflection-probes) · [Decals](#decals) · [Screen-space reflections](#screen-space-reflections) · [Shadows](#shadows) · [Slots](#slots) · [Cached shadow maps](#cached-shadow-maps) · [Soft shadows](#soft-shadows) · [Virtual shadow maps](#virtual-shadow-maps)
 
 ## Clustered forward
 
@@ -232,6 +232,10 @@ What they show:
   - The scale is only as right as the GI's diffuse light. Where that light is too dark, the reflections are too dark: the voxel cones' in Sponza's courtyard, the screen cascades' wherever the light comes from off the screen, and any technique's while it converges after it starts or its history resets. Where it is brighter than the cube's, as in the reference room and under the screen cascades in the courtyard, the scale stays at 1, and the reflections are as bright as the cube.
   - A transparent surface is scaled only where the world probes run, with the split cascades or ReSTIR and `Ray_Query`.
   - The voxel cones' gather costs 56 to 144 µs a face, so at Ultra a `Realtime` probe adds about 0.9 ms to each frame for its six faces.
+
+### Decals
+
+A `Decal` projects a decal material onto the opaque surfaces inside its box, in the forward pass, before the surface is lit. The cluster pass bins their boxes as it bins the reflection probes, into a bitmask for each cluster, and `apply_decals` paints the `Surface` that `evaluate` returned, so every light, the probes and the indirect light shade the painted surface. The prepass, the ambient occlusion and the rays that the ray scene traces see the surface without them. [Decals](decals.md#decals) has the component, the materials, the clusters and the limits.
 
 ### Screen-space reflections
 

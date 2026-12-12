@@ -196,6 +196,21 @@ a_reflection_probe_draws_its_boxes :: proc(t: ^testing.T) {
 	testing.expect_value(t, line_count(f), 36)
 }
 
+// A decal draws its box and an arrow along its projection, and none while its box has no size.
+@(test)
+a_decal_draws_its_box_and_projection :: proc(t: ^testing.T) {
+	when !debug.DEBUG_DRAW {
+		return
+	}
+	f := helper_setup(t)
+	defer helper_teardown(f)
+	decal := spawn_with(f, render.DEFAULT_DECAL)
+	f.editor.session.view.viewports[0].settings.helpers = .All
+	testing.expect(t, line_count(f) > 12)
+	ecs.get(&f.world, decal, render.Decal).extent.z = 0
+	testing.expect_value(t, line_count(f), 0)
+}
+
 // A fume renderer draws the box of its sequence's every frame, once the renderer has loaded its fume.
 @(test)
 a_fume_renderer_draws_its_sequences_box :: proc(t: ^testing.T) {
@@ -253,13 +268,19 @@ icons_mark_lights_volumes_and_cameras :: proc(t: ^testing.T) {
 	sun := spawn_with(f, render.Directional_Light{intensity = 1})
 	spawn_with(f, volume.Volume{})
 	spawn_with(f, render.Camera{})
+	spawn_with(f, render.DEFAULT_DECAL)
 	// A plain entity has no icon.
 	plain := ecs.spawn(&f.world)
 	ecs.add(&f.world, plain, ecs.TRANSFORM_IDENTITY)
 
 	icons := icon_instances(&f.world, {}, context.temp_allocator)
-	testing.expect_value(t, len(icons), 4)
+	testing.expect_value(t, len(icons), 5)
 	testing.expect_value(t, icons[0].entity, lamp)
+	decals := 0
+	for icon in icons {
+		decals += icon.kind == .Decal ? 1 : 0
+	}
+	testing.expect_value(t, decals, 1)
 	testing.expect_value(t, icons[0].kind, Icon_Kind.Point_Light)
 	testing.expect_value(t, icons[0].color, [3]f32{1, 0.5, 0})
 	// A color of 0 is white.
@@ -267,7 +288,7 @@ icons_mark_lights_volumes_and_cameras :: proc(t: ^testing.T) {
 
 	append(&f.editor.session.view.hidden, sun)
 	icons = icon_instances(&f.world, visibility(&f.editor, &f.world), context.temp_allocator)
-	testing.expect_value(t, len(icons), 3)
+	testing.expect_value(t, len(icons), 4)
 	for icon in icons {
 		testing.expect(t, icon.entity != sun)
 	}

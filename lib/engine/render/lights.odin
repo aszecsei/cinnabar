@@ -175,9 +175,14 @@ Cluster_Constants :: struct {
 	probe_clusters: u32,
 	// The view's far plane when it is orthographic, and 0 otherwise.
 	far:            f32,
+	// The decals' records and their bitmasks, 0 without them (see decal_cluster_fields).
+	decals:         u32,
+	decals_offset:  u32,
+	decal_count:    u32,
+	decal_masks:    u32,
 }
 
-#assert(size_of(Cluster_Constants) == 144)
+#assert(size_of(Cluster_Constants) == 160)
 
 // Lights is the lights' state between frames, in the Renderer: the extractors of the light components, and the
 // clusters' buffers, which grow with the frame's size.
@@ -639,9 +644,10 @@ upload_lights :: proc(f: ^Frame) {
 		{label = "cluster lights"},
 		r.reloaded,
 	)
-	// The reflection probes are binned with the lights, so the clusters are made for them without punctual lights too.
+	// The reflection probes and the decals are binned with the lights, so the clusters are made for them without punctual
+	// lights too.
 	if l.pipeline.pipeline == {} ||
-	   (len(lf.records) == lf.directional_count && !has_reflection_probes(f)) {
+	   (len(lf.records) == lf.directional_count && !has_reflection_probes(f) && !has_decals(f)) {
 		return
 	}
 	cluster_count := int(lf.columns * lf.rows) * CLUSTER_SLICES
@@ -692,6 +698,9 @@ upload_lights :: proc(f: ^Frame) {
 		return
 	}
 	lf.binned_probes = reflection_probe_cluster_fields(f, &constants, cluster_count)
+	if decal_cluster_fields(f, &constants, cluster_count) {
+		f.decals.binned = true
+	}
 	(^Cluster_Constants)(raw_data(lf.constants.data))^ = constants
 	lf.clustered = true
 }
@@ -735,6 +744,10 @@ add_cluster_passes :: proc(f: ^Frame) {
 		pf := f.reflection_probes
 		pf.clusters = import_buffer(g, f.renderer.reflection_probes.clusters)
 		write(g, p, pf.clusters)
+	}
+	if has_decals(f) && f.decals.binned {
+		f.decals.masks = import_buffer(g, f.renderer.decals.masks)
+		write(g, p, f.decals.masks)
 	}
 }
 

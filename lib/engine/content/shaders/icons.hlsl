@@ -39,6 +39,7 @@ static const uint ICON_AREA = 3;
 static const uint ICON_VOLUME = 4;
 static const uint ICON_CAMERA = 5;
 static const uint ICON_REFLECTION_PROBE = 6;
+static const uint ICON_DECAL = 7;
 
 struct Varyings {
 	float4 position : SV_Position;
@@ -129,6 +130,9 @@ float glyph(uint kind, float2 p) {
 		return box(p, float2(0.38, 0.38));
 	case ICON_VOLUME:
 		return abs(box(p, float2(0.42, 0.42))) - 0.06;
+	case ICON_DECAL:
+		// A ring with a dot in it, as a bullet hole.
+		return min(abs(length(p) - 0.34) - 0.06, length(p) - 0.12);
 	default: {
 		// A camera: a body and a lens.
 		float body = box(p - float2(-0.1, 0), float2(0.32, 0.24));

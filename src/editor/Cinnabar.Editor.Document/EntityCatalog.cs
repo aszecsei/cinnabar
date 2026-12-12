@@ -60,6 +60,8 @@ public static class EntityCatalog
         new("reflectionProbe", "Reflection Probe", Lighting, "probe", "Captures the world around it for the surfaces in its box to reflect. Its handles resize its boxes in the viewport.",
             [Component(SceneEdits.ReflectionProbeId, "Reflection_Probe")]),
 
+        new("decal", "Decal", Rendering, "material", "A box that projects a decal material onto the surfaces inside it, along its +z. Choose its material in the properties panel, and resize the box with the scale.",
+            [Component(SceneEdits.DecalId, "Decal")]),
         new("camera", "Camera", Rendering, "camera", "A camera that the game can draw from. The Game view shows the game's own.",
             [Component(32, "Camera")]),
         new("mesh", "Mesh", Rendering, "mesh", "An entity that draws a mesh asset. Choose its mesh and materials in the properties panel, or drag them from the content browser.",

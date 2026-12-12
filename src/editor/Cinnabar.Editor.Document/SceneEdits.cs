@@ -23,6 +23,9 @@ public static class SceneEdits
     public const ulong EnvironmentId = 49;
     /// <summary>The renderer's Reflection_Probe (see docs/rendering/lighting-and-shadows.md#reflection-probes).</summary>
     public const ulong ReflectionProbeId = 54;
+
+    /// <summary>The renderer's Decal (see docs/rendering/decals.md#decals).</summary>
+    public const ulong DecalId = 61;
     /// <summary>The renderer's Clouds setting (see docs/rendering/clouds.md#clouds).</summary>
     public const ulong CloudsId = 55;
     /// <summary>The physics Rigid_Body (see docs/physics/design.md#components).</summary>

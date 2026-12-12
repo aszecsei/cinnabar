@@ -239,6 +239,12 @@ struct Frame_Constants {
 	// Whether this view finds its surfaces in last frame's light when Material_Push has last frame's depth: the camera's
 	// does, and the view model, the probes' captures and the previews do not (see material_forward.hlsli).
 	uint light_lag;
+	// The decals (see decals.hlsli): their records in the upload ring at this offset of its buffer, how many, 0 without
+	// them or in a view that has none, and the clusters' bitmasks of the decals that reach them.
+	uint decals;
+	uint decals_offset;
+	uint decal_count;
+	uint decal_masks;
 };
 CN_PASS_CONSTANTS(Frame_Constants, frame);
 
@@ -441,8 +447,10 @@ struct Mesh_Record {
 	float3 impostor_box_max;
 };
 
-// Matches INSTANCE_TINTED in lib/engine/render/scene.odin.
+// Match INSTANCE_TINTED and INSTANCE_LAYERS_SHIFT in lib/engine/render/scene.odin. The record's bits 8 to 15 are the
+// decal layers of its entity's Decal_Receiver, each flipped in layer 0, so that a record without one is on layer 1.
 static const uint INSTANCE_TINTED = 1;
+static const uint INSTANCE_LAYERS_SHIFT = 8;
 
 // Matches Instance_Record in lib/engine/render/scene.odin: the pose relative to the render origin as the rows of a
 // 3x4 matrix, last frame's, and the entity's value in the editor's ID buffer. A mesh particle's instance has its

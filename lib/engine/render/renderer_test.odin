@@ -5926,3 +5926,337 @@ the_depth_of_field_runs_with_a_technique_and_a_lens :: proc(t: ^testing.T) {
 	)
 	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
 }
+
+// A Decal_Receiver keeps its meshes' layers in the instance record, flipped in layer 0 so that a record without one is on
+// layer 1: a plain mesh keeps flags 0, and adding, changing or removing the component writes its slot and only that one.
+@(test)
+a_decal_receiver_writes_its_layers_into_the_record :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	e := tint_rig(t, rig, nil)
+	defer rig_stop(rig)
+	slot := rig.r.scene.slots[e]
+	testing.expect_value(t, rig.r.scene.records[slot].flags, 0)
+
+	ecs.add(rig.w, e, Decal_Receiver{layers = 6})
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect_value(t, rig.r.scene.records[slot].flags, u32(6 ~ 1) << INSTANCE_LAYERS_SHIFT)
+	testing.expect_value(t, tint_frame(rig), 0)
+
+	ecs.get_write(rig.w, e, Decal_Receiver).layers = 0
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect_value(t, rig.r.scene.records[slot].flags, u32(1) << INSTANCE_LAYERS_SHIFT)
+
+	// Layer 1 is what a record without the component holds, so it stores 0.
+	ecs.get_write(rig.w, e, Decal_Receiver).layers = 1
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect_value(t, rig.r.scene.records[slot].flags, 0)
+
+	ecs.get_write(rig.w, e, Decal_Receiver).layers = 2
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect(t, ecs.remove(rig.w, e, Decal_Receiver))
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect_value(t, rig.r.scene.records[slot].flags, 0)
+	testing.expect_value(t, tint_frame(rig), 0)
+}
+
+// decal_blob is a decal material's blob, with a block of zeros and the textures that it names.
+@(private = "file")
+decal_blob :: proc(
+	guid: format.Guid,
+	domain := format.Material_Domain.Decal,
+	textures: []format.Material_Texture = nil,
+) -> []byte {
+	return format.material_write(
+		{
+			guid = guid,
+			domain = domain,
+			block = make([]byte, size_of(format.Decal_Params), context.temp_allocator),
+			textures = textures,
+			source_path = "test.material",
+		},
+		context.temp_allocator,
+	)
+}
+
+@(private = "file")
+write_test_blob :: proc(t: ^testing.T, rig: ^Rig, guid: format.Guid, data: []byte) {
+	buffer: [32]u8
+	path := fmt.tprintf("%s/%s.blob", rig.dir, format.guid_format(guid, &buffer))
+	testing.expect(t, os.write_entire_file(path, data) == nil)
+}
+
+@(private = "file")
+spawn_decal :: proc(
+	rig: ^Rig,
+	at: [3]f32,
+	decal: Decal,
+	scale: [3]f32 = 1,
+	rotation: quaternion128 = 1,
+) -> ecs.Entity {
+	e := ecs.spawn(rig.w)
+	ecs.add(
+		rig.w,
+		e,
+		ecs.Transform{position = ecs.position_offset({}, at), rotation = rotation, scale = scale},
+	)
+	ecs.add(rig.w, e, decal)
+	return e
+}
+
+// decal_extract extracts the decals as a view at the origin that looks along +z sees them.
+@(private = "file")
+decal_extract :: proc(rig: ^Rig, hidden: []u32 = nil) -> (f: ^Frame, table: Material_Table) {
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	free_all(rig.platform.frame_allocator)
+	f = new(Frame, rig.platform.frame_allocator)
+	f.renderer = rig.r
+	f.state = &rig.r.view
+	f.view = {
+		rotation   = 1,
+		projection = Perspective{1, 0.05},
+	}
+	f.size = {64, 32}
+	f.view_projection = view_projection(f.view, 2)
+	table = Material_Table {
+		uses  = make(map[format.Guid]Material_Use, rig.platform.frame_allocator),
+		bytes = make([dynamic]byte, rig.platform.frame_allocator),
+	}
+	extract_decals(f, rig.w, hidden, &table)
+	return
+}
+
+// A frame's decals are the ones in view, in the order of their order and then their entities, with their boxes' axes and
+// half sizes from the Transform's rotation and scale, and a decal with no box, or behind the view, or hidden, is left out.
+@(test)
+the_frame_draws_the_decals_in_view_in_order :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	write_test_blob(t, rig, rig.r.decals.default_guid, decal_blob(rig.r.decals.default_guid))
+
+	base := DEFAULT_DECAL
+	later := base
+	later.order = 5
+	first := base
+	first.order = 1
+	a := spawn_decal(rig, {0, 0, 5}, later)
+	b := spawn_decal(rig, {1, 0, 5}, first)
+	c := spawn_decal(rig, {-1, 0, 5}, later)
+	// A box with no depth, and one behind the camera, draw nothing.
+	flat := base
+	flat.extent.z = 0
+	spawn_decal(rig, {0, 1, 5}, flat)
+	spawn_decal(rig, {0, 0, -5}, base)
+	// Scaled twice along x, and turned a quarter about y: its box's axes turn, and its half sizes are the extent's times
+	// the scale, whatever the turn.
+	loud := base
+	loud.order = 9
+	loud.opacity = 3
+	loud.layers = 6
+	quarter := quaternion128(linalg.quaternion_angle_axis(math.PI / 2, [3]f32{0, 1, 0}))
+	d := spawn_decal(rig, {0, 2, 5}, loud, {2, 1, 1}, quarter)
+
+	f, _ := decal_extract(rig)
+	testing.expect(t, has_decals(f))
+	if !has_decals(f) {
+		return
+	}
+	records := f.decals.records
+	testing.expect_value(t, len(records), 4)
+	// By order, then by entity: b, then a, then c, then d.
+	testing.expect_value(t, records[0].center, [3]f32{1, 0, 5})
+	testing.expect_value(t, records[1].center, [3]f32{0, 0, 5})
+	testing.expect_value(t, records[2].center, [3]f32{-1, 0, 5})
+	testing.expect_value(t, records[3].center, [3]f32{0, 2, 5})
+	testing.expect_value(
+		t,
+		[3]f32{records[0].axes[0].w, records[0].axes[1].w, records[0].axes[2].w},
+		[3]f32{0.5, 0.5, 0.25},
+	)
+	testing.expect_value(
+		t,
+		[3]f32{records[3].axes[0].w, records[3].axes[1].w, records[3].axes[2].w},
+		[3]f32{1, 0.5, 0.25},
+	)
+	// The decal's +x is the world's -z after a quarter turn about y, and its +z is the world's +x.
+	testing.expect(t, linalg.length(records[3].axes[0].xyz - [3]f32{0, 0, -1}) < 1e-5)
+	testing.expect(t, linalg.length(records[3].axes[2].xyz - [3]f32{1, 0, 0}) < 1e-5)
+	testing.expect_value(t, records[3].opacity, 1)
+	testing.expect_value(t, records[3].layers, 6)
+	_, _, _ = a, c, d
+
+	// Hidden entities draw no decal, whatever their order.
+	hidden := make([]u32, 1, context.temp_allocator)
+	hidden[0] = 1 << ecs.entity_index(b)
+	f, _ = decal_extract(rig, hidden)
+	testing.expect_value(t, len(f.decals.records), 3)
+	testing.expect_value(t, f.decals.records[0].center, [3]f32{0, 0, 5})
+
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// A decal draws with its material's block if the material is a decal material or an instance of one, and its textures are
+// resident. With none, or a material of another domain, it draws with the default decal, and until a texture is resident
+// it draws nothing, and says that a texture waits.
+@(test)
+a_decal_waits_for_its_textures_and_falls_back_to_the_default_material :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	guid :: proc(n: u8) -> format.Guid {
+		return {0 = n, 15 = 0xdd}
+	}
+	own, surface, waiting, instance, of_surface := guid(1), guid(2), guid(3), guid(4), guid(5)
+	write_test_blob(t, rig, rig.r.decals.default_guid, decal_blob(rig.r.decals.default_guid))
+	write_test_blob(t, rig, own, decal_blob(own))
+	write_test_blob(t, rig, surface, decal_blob(surface, .Surface))
+	write_test_blob(
+		t,
+		rig,
+		waiting,
+		decal_blob(
+			waiting,
+			textures = {
+				{offset = u32(offset_of(format.Decal_Params, base_color)), guid = guid(9)},
+			},
+		),
+	)
+	for pair in ([][2]format.Guid{{instance, own}, {of_surface, surface}}) {
+		write_test_blob(
+			t,
+			rig,
+			pair[0],
+			format.material_instance_write(
+				{
+					guid = pair[0],
+					material = pair[1],
+					block = make([]byte, size_of(format.Decal_Params), context.temp_allocator),
+					source_path = "test.material_instance",
+				},
+				context.temp_allocator,
+			),
+		)
+	}
+	spawn :: proc(rig: ^Rig, x: f32, material: format.Guid) {
+		decal := DEFAULT_DECAL
+		decal.material = material
+		decal.order = i32(x)
+		spawn_decal(rig, {x, 0, 5}, decal)
+	}
+	for material, i in ([]format.Guid{{}, surface, waiting, own, instance, of_surface}) {
+		spawn(rig, f32(i), material)
+	}
+
+	f, table := decal_extract(rig)
+	testing.expect(t, table.waiting)
+	records := f.decals.records
+	// The one that waits for its texture is left out.
+	testing.expect_value(t, len(records), 5)
+	// Without a material, with one of another domain and with an instance of one: the default decal's block, so one block.
+	// Its own, and its instance: a block each.
+	testing.expect_value(t, records[0].material, records[1].material)
+	testing.expect_value(t, records[0].material, records[4].material)
+	testing.expect(t, records[2].material != records[0].material)
+	testing.expect(t, records[3].material != records[0].material)
+	testing.expect(t, records[3].material != records[2].material)
+	testing.expect_value(t, len(table.bytes), 3 * size_of(format.Decal_Params))
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
+
+// More than MAX_DECALS decals in a view leave out the ones with the lowest order, and the frame says so once.
+@(test)
+a_view_draws_at_most_max_decals_and_says_so_once :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	write_test_blob(t, rig, rig.r.decals.default_guid, decal_blob(rig.r.decals.default_guid))
+	for i in 0 ..< MAX_DECALS + 1 {
+		decal := DEFAULT_DECAL
+		decal.order = i32(i)
+		spawn_decal(rig, {0, 0, 5}, decal)
+	}
+	for _ in 0 ..< 2 {
+		f, _ := decal_extract(rig)
+		testing.expect_value(t, len(f.decals.records), MAX_DECALS)
+	}
+	testing.expect_value(t, len(rig.record.problems), 1)
+	testing.expect(
+		t,
+		len(rig.record.problems) == 1 &&
+		strings.contains(rig.record.problems[0], "decals in a view"),
+	)
+	forget_problems(rig)
+}
+
+// The decals' pass: with one decal and no punctual light and no probe, the clusters are made, the cluster pass writes the
+// bitmasks and the world pass reads them. Without decals, there is no buffer, and the world pass reads none.
+@(test)
+the_cluster_pass_writes_the_decal_masks_and_the_world_pass_reads_them :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	context.logger = {record_problems, &rig.record, .Debug, {}}
+	r, platform := rig.r, &rig.platform
+	enable_frame_pipelines(r)
+	defer platform.gpu_destroy_texture(r.blue_noise.texture)
+	write_test_blob(t, rig, r.decals.default_guid, decal_blob(r.decals.default_guid))
+
+	Seen :: struct {
+		masks, written, read: bool,
+		count:                u32,
+		cluster_constants:    Cluster_Constants,
+	}
+	seen: Seen
+	hooks := Frame_Hooks {
+		data = &seen,
+		debug = proc(f: ^Frame) {
+			seen := (^Seen)(f.data)
+			seen^ = {}
+			if !has_decals(f) {
+				return
+			}
+			seen.count = u32(len(f.decals.records))
+			seen.masks = f.decals.binned
+			for pass in f.graph.passes {
+				for use in pass.uses {
+					if !use.buffer || Buffer(use.index + 1) != f.decals.masks {
+						continue
+					}
+					seen.written ||= pass.name == "cluster lights" && use.writes
+					seen.read ||= pass.name == "world" && use.reads
+				}
+			}
+			seen.cluster_constants = (^Cluster_Constants)(raw_data(f.lights.constants.data))^
+		},
+	}
+	desc := Frame_Desc {
+		view = {rotation = 1, projection = Perspective{1, 0.05}},
+		size = {64, 32},
+		hooks = hooks,
+	}
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, seen, Seen{})
+	testing.expect(t, r.decals.masks == {})
+
+	spawn_decal(rig, {0, 0, 5}, DEFAULT_DECAL)
+	testing.expect(t, draw_frame(r, rig.w, desc))
+	testing.expect_value(t, seen.count, 1)
+	testing.expect(t, seen.masks && seen.written && seen.read)
+	testing.expect(t, seen.cluster_constants.decal_masks != 0)
+	testing.expect_value(t, seen.cluster_constants.decal_count, 1)
+	testing.expect(t, r.decals.masks != {})
+	testing.expectf(t, len(rig.record.problems) == 0, "problems: %v", rig.record.problems)
+}
