@@ -16,10 +16,15 @@ static const uint PROBE_COUNT = 32 * 16 * 32;
 static const uint PROBE_INTERIOR = 6;
 static const uint PROBE_TILE = 8;
 static const uint MAX_PROBE_LEVELS = 4;
-// A probe's state: how many updates it has had, at most 255, 0 for none since it was reset, and whether it is inside
-// geometry, which its back-facing hits say.
+// A probe's state: how many updates it has had, at most 255, 0 for none since it was reset, and above
+// PROBE_BACKFACES_SHIFT the share of its rays that hit back faces, over its updates, as 16 bits.
 static const uint PROBE_UPDATES_MASK = 0xff;
-static const uint PROBE_INACTIVE = 0x100;
+static const uint PROBE_BACKFACES_SHIFT = 16;
+// A probe counts fully while at most PROBE_OPEN_BACKFACES of its rays hit back faces, and not at all from
+// PROBE_SHUT_BACKFACES, where it is inside geometry. Between them it fades, as a probe on a wall's corner has a quarter
+// of its rays in the wall: a limit there would turn it on and off from update to update, and the light around it with it.
+static const float PROBE_OPEN_BACKFACES = 0.2;
+static const float PROBE_SHUT_BACKFACES = 0.3;
 
 // Matches Probe_Level in lib/engine/render/gi_probes.odin: the level's first probe relative to the camera in xyz and
 // its spacing in w, the storage of its first probe, and how far its box moved this frame, in probes.
@@ -98,6 +103,20 @@ uint probe_state_index(uint level, uint storage) {
 	return (level * PROBE_COUNT + storage) * 4;
 }
 
+// probe_backfaces is the share of a probe's rays that hit back faces, over its updates.
+float probe_backfaces(uint state) {
+	return float(state >> PROBE_BACKFACES_SHIFT) / 65535.0;
+}
+
+// probe_openness is how much a probe counts by its state, from 0 to 1: nothing before its first update, or inside
+// geometry.
+float probe_openness(uint state) {
+	if ((state & PROBE_UPDATES_MASK) == 0) {
+		return 0;
+	}
+	return saturate((PROBE_SHUT_BACKFACES - probe_backfaces(state)) / (PROBE_SHUT_BACKFACES - PROBE_OPEN_BACKFACES));
+}
+
 float2 probe_octahedral(float3 n) {
 	n /= abs(n.x) + abs(n.y) + abs(n.z);
 	float2 p = n.xy;
@@ -154,9 +173,9 @@ float2 probe_uv(Probe_Grid grid, uint level, uint storage, float3 direction) {
 
 // Probe_Corner is one of the eight probes around a point in a level, as sample_level weighs it: where it is kept, the
 // direction from it to the point, and its weight without the facing term, which is the normal's: its trilinear weight
-// times whether it can see the point. near is whether the point is at the probe, where the facing term takes the
-// normal for the direction. The visibility there does not depend on the direction: the point is nearer the probe than
-// its rays' mean distance along any direction.
+// times its openness and whether it can see the point. near is whether the point is at the probe, where the facing term
+// takes the normal for the direction. The visibility there does not depend on the direction: the point is nearer the
+// probe than its rays' mean distance along any direction.
 struct Probe_Corner {
 	uint storage;
 	float3 toward;
@@ -165,9 +184,9 @@ struct Probe_Corner {
 };
 
 // probe_corner is corner c, 0 to 7, of the probes around a point in level l: base is the first corner's place in the
-// level's box, and f the point's place between the corners. A probe counts by its trilinear weight and by whether it can
-// see the point, from the mean and the variance of its rays' distances toward it (Chebyshev). It is false for a probe that
-// was never updated, or is inside geometry, which does not count.
+// level's box, and f the point's place between the corners. A probe counts by its trilinear weight, by its openness, and
+// by whether it can see the point, from the mean and the variance of its rays' distances toward it (Chebyshev). It is
+// false for a probe that was never updated, or is inside geometry, which does not count.
 bool probe_corner(Probe_Grid grid, uint l, int3 base, float3 f, uint c, float3 p, out Probe_Corner corner) {
 	Probe_Level level = grid.levels[l];
 	int3 offset = int3(c & 1, (c >> 1) & 1, c >> 2);
@@ -176,8 +195,8 @@ bool probe_corner(Probe_Grid grid, uint l, int3 base, float3 f, uint c, float3 p
 	corner.toward = 0;
 	corner.weight = 0;
 	corner.near = false;
-	uint state = cn_buffer(grid.states).Load(probe_state_index(l, corner.storage));
-	if ((state & PROBE_UPDATES_MASK) == 0 || (state & PROBE_INACTIVE) != 0) {
+	float openness = probe_openness(cn_buffer(grid.states).Load(probe_state_index(l, corner.storage)));
+	if (openness <= 0) {
 		return false;
 	}
 	float3 to_point = p - probe_position(level, cell);
@@ -185,7 +204,7 @@ bool probe_corner(Probe_Grid grid, uint l, int3 base, float3 f, uint c, float3 p
 	corner.near = distance <= 1e-4;
 	corner.toward = corner.near ? float3(0, 0, 1) : to_point / distance;
 	float3 w3 = lerp(1 - f, f, float3(offset));
-	corner.weight = w3.x * w3.y * w3.z;
+	corner.weight = w3.x * w3.y * w3.z * openness;
 	SamplerState s = cn_sampler(grid.sampler_index);
 	float2 moments_uv = probe_uv(grid, l, corner.storage, corner.toward);
 	float mean = cn_texture(grid.radiance).SampleLevel(s, moments_uv, 0).a;

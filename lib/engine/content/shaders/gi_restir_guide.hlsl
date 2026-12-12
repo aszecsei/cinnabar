@@ -55,7 +55,7 @@ void cs_main(uint3 group : SV_GroupID, uint leaf : SV_GroupIndex) {
 	float3 center = probe_unfold((float2(xy) + 0.5) / GUIDE_SIDE * 2 - 1);
 	float solid_angle = 4.0 / (GUIDE_SIDE * GUIDE_SIDE) * guide_jacobian(center);
 	uint state = cn_buffer(grid.states).Load(probe_state_index(l, storage));
-	bool lit = (state & PROBE_UPDATES_MASK) != 0 && (state & PROBE_INACTIVE) == 0;
+	bool lit = probe_openness(state) > 0;
 	float trust = confidence / (confidence + gd.prior_rays);
 	float value = learned;
 	if (lit) {

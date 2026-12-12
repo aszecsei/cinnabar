@@ -6,11 +6,23 @@
 // direction, which the trace stored, and the ray's light over that pdf teaches the ray guide's cell of the pixel (see
 // guide_deposit). Last frame's reservoir counts while the surface that it was for is this one, by its depth, and while
 // its sample is younger than the grid's max_age, and counts as at most temporal_max_m samples, so the light follows a
-// change within a few frames. Dropping it by its sample's age chooses the reservoirs to drop by their samples, which
-// makes the light a little too bright, by an amount that moves with the rays' pdf (see
-// docs/rendering/global-illumination.md#ray-guiding). Its sample point moves back by the camera's motion, as the
-// points are relative to the camera.
+// change within a few frames, and as fewer where the surface stretched on the screen (see restir_stretch). Dropping it
+// by its sample's age chooses the reservoirs to drop by their samples, which makes the light a little too bright, by an
+// amount that moves with the rays' pdf (see docs/rendering/global-illumination.md#ray-guiding). Its sample point moves
+// back by the camera's motion, as the points are relative to the camera.
 #include "gi_restir_guide.hlsli"
+
+// restir_previous is last frame's reservoir at a texel, a frame older, or an empty one when it is too old or of another
+// surface than the one that was at the expected view depth.
+Restir_Reservoir restir_previous(Restir_Grid g, int2 texel, float expected) {
+	texel = clamp(texel, 0, int2(g.reservoirs) - 1);
+	Restir_Reservoir r = restir_load(push.sample_in, push.light_in, push.normal_in, texel);
+	r.age += 1;
+	if (r.age < g.max_age && abs(r.depth - expected) <= g.depth_tolerance * expected) {
+		return r;
+	}
+	return restir_empty();
+}
 
 [numthreads(8, 8, 1)]
 void cs_main(uint3 id : SV_DispatchThreadID) {
@@ -83,16 +95,22 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 		float2 uv = (float2(pixel) + 0.5) / float2(constants.size);
 		float2 previous_uv = uv - cn_texture(constants.velocity).Load(int3(pixel, 0)).rg;
 		if (all(previous_uv == saturate(previous_uv))) {
-			int2 previous_pixel = min(int2(previous_uv * float2(constants.size)), int2(constants.size) - 1);
-			int2 previous_texel = min(previous_pixel / int2(g.tile), int2(g.reservoirs) - 1);
-			Restir_Reservoir previous = restir_load(push.sample_in, push.light_in, push.normal_in, previous_texel);
+			// The reservoirs are a tile apart, so the motion between them rounds by the frame's place in a sequence: over
+			// the frames, they move as far as the surface does. The nearest would stay on the screen while a surface that
+			// moves less than half a tile a frame slid under them. Every reservoir rounds alike, so no two take the same
+			// one, and one that finds another surface there takes the nearest.
+			float2 moved = (previous_uv - uv) * float2(constants.size) / float2(g.tile);
+			float2 rounding = frac(float(g.frame & 0xffffu) * float2(0.7548776662, 0.5698402910));
 			float expected = previous_view_z(p);
-			previous.age += 1;
-			if (previous.M > 0 && previous.age < g.max_age && abs(previous.depth - expected) <= g.depth_tolerance * expected) {
+			Restir_Reservoir previous = restir_previous(g, texel + int2(floor(moved + rounding)), expected);
+			if (previous.M <= 0) {
+				previous = restir_previous(g, texel + int2(floor(moved + 0.5)), expected);
+			}
+			if (previous.M > 0) {
 				if (!previous.infinite) {
 					previous.position -= g.camera_motion.xyz;
 				}
-				float M = min(previous.M, g.temporal_max_m);
+				float M = min(previous.M, g.temporal_max_m) * restir_stretch(g, p, normal);
 				restir_merge(r, previous, restir_target(previous, p, normal) * previous.W * M, M, state);
 			}
 		}

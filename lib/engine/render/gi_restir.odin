@@ -120,7 +120,7 @@ GI_RESTIR_PARAMS := [Quality_Level]Gi_Restir_Params {
 		spatial_radius = 30,
 		spatial_max_m = 80,
 		visibility = true,
-		filter_passes = 2,
+		filter_passes = 4,
 		history_frames = 10,
 		guide_levels = 2,
 		guide_mix = 0.35,
@@ -371,6 +371,20 @@ restir_jacobian :: proc(
 	cos_r := abs(dot3(sample_normal, to_receiver)) / math.sqrt(d_r)
 	cos_q := math.max(abs(dot3(sample_normal, to_neighbour)) / math.sqrt(d_q), 1e-6)
 	return cos_r / cos_q * (d_q / d_r)
+}
+
+// restir_stretch is the share of last frame's samples that still counts at a surface after the camera's motion stretched
+// it on the screen: the area of the surface that a pixel covers over the area that one covered last frame, at most 1,
+// and 0 where the surface faced away last frame. p is the surface's point relative to the camera, and motion how far
+// the camera moved. Matches restir_stretch in gi_restir.hlsli, in a perspective view.
+restir_stretch :: proc(p, normal, motion: [3]f32) -> f32 {
+	previous := p + motion
+	plane := dot3(normal, p)
+	if abs(plane) <= 1e-6 {
+		return 1
+	}
+	scale := math.sqrt(dot3(p, p)) / math.max(math.sqrt(dot3(previous, previous)), 1e-4)
+	return math.clamp(scale * scale * scale * dot3(normal, previous) / plane, 0, 1)
 }
 
 @(private = "file")
