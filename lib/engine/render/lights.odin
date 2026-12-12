@@ -698,9 +698,7 @@ upload_lights :: proc(f: ^Frame) {
 		return
 	}
 	lf.binned_probes = reflection_probe_cluster_fields(f, &constants, cluster_count)
-	if decal_cluster_fields(f, &constants, cluster_count) {
-		f.decals.binned = true
-	}
+	decal_cluster_fields(f, &constants, cluster_count)
 	(^Cluster_Constants)(raw_data(lf.constants.data))^ = constants
 	lf.clustered = true
 }
@@ -745,10 +743,7 @@ add_cluster_passes :: proc(f: ^Frame) {
 		pf.clusters = import_buffer(g, f.renderer.reflection_probes.clusters)
 		write(g, p, pf.clusters)
 	}
-	if has_decals(f) && f.decals.binned {
-		f.decals.masks = import_buffer(g, f.renderer.decals.masks)
-		write(g, p, f.decals.masks)
-	}
+	write_decal_masks(f, g, p)
 }
 
 // projection_scale is a perspective projection's x and y scales: a view-space x maps to x * scale.x / z in normalized

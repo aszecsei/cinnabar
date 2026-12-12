@@ -18,7 +18,10 @@ Material_Vertex load_vertex(uint vertex_id, uint instance_id) {
 	uint2 corner = RIBBON_CORNERS[vertex_id - segment * 6];
 	uint index = d.first + (segment + corner.x) * 2 + corner.y;
 	Ribbon_Vertex r = cn_buffer(frame.ribbon_vertices).Load<Ribbon_Vertex>(index * sizeof(Ribbon_Vertex));
-	return finish_vertex(d, instance, r.position, r.normal, r.tangent, 1, float2(r.u, r.v), 0, r.color);
+	Material_Vertex v = finish_vertex(d, instance, r.position, r.normal, r.tangent, 1, float2(r.u, r.v), 0, r.color);
+	// A ribbon takes no decals, whatever receiver its anchor has.
+	v.marks &= MARKS_UNTRACED;
+	return v;
 }
 
 #endif

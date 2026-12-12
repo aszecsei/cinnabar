@@ -319,16 +319,20 @@ has_decals :: proc(f: ^Frame) -> bool {
 	return f.decals != nil && len(f.decals.records) > 0
 }
 
-// decal_cluster_fields gives the camera's clusters' constants the decals to bin, and readies their bitmasks for a count of
-// clusters: a bit for each decal in words of 32. It is false without decals.
+// decals_binned is whether the frame's clusters bin its decals, so their bitmasks are written and the passes read them.
+// Only decal_cluster_fields sets it.
 @(private)
-decal_cluster_fields :: proc(
-	f: ^Frame,
-	constants: ^Cluster_Constants,
-	cluster_count: int,
-) -> bool {
+decals_binned :: proc(f: ^Frame) -> bool {
+	return has_decals(f) && f.decals.binned
+}
+
+// decal_cluster_fields gives the camera's clusters' constants the decals to bin, and readies their bitmasks for a count of
+// clusters: a bit for each decal in words of 32. It marks the frame's decals as binned, and it does nothing without
+// decals.
+@(private)
+decal_cluster_fields :: proc(f: ^Frame, constants: ^Cluster_Constants, cluster_count: int) {
 	if !has_decals(f) {
-		return false
+		return
 	}
 	r := f.renderer
 	d := &r.decals
@@ -344,18 +348,28 @@ decal_cluster_fields :: proc(
 		d.mask_capacity = d.masks != {} ? size : 0
 	}
 	if d.masks == {} {
-		return false
+		return
 	}
 	constants.decals, constants.decals_offset = gpu.read_index(df.upload.buffer), df.upload.offset
 	constants.decal_count = u32(len(df.records))
 	constants.decal_masks = gpu.write_index(d.masks)
-	return true
+	f.decals.binned = true
+}
+
+// write_decal_masks imports the decals' bitmasks into the graph and declares the cluster pass's write of them. Only it
+// sets Decal_Frame.masks.
+@(private)
+write_decal_masks :: proc(f: ^Frame, g: ^Graph, p: Pass) {
+	if decals_binned(f) {
+		f.decals.masks = import_buffer(g, f.renderer.decals.masks)
+		write(g, p, f.decals.masks)
+	}
 }
 
 // decal_constants gives the camera's constants the decals, once the clusters bin them.
 @(private)
 decal_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
-	if !has_decals(f) || !f.decals.binned {
+	if !decals_binned(f) {
 		return
 	}
 	c.decals, c.decals_offset = gpu.read_index(f.decals.upload.buffer), f.decals.upload.offset
@@ -366,7 +380,7 @@ decal_constants :: proc(c: ^Frame_Constants, f: ^Frame) {
 // declare_decal_reads declares a pass's read of the decals' bitmasks, which its shaders look up.
 @(private)
 declare_decal_reads :: proc(f: ^Frame, p: Pass) {
-	if has_decals(f) && f.decals.binned {
+	if decals_binned(f) {
 		read(f.graph, p, f.decals.masks)
 	}
 }

@@ -1391,7 +1391,6 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 	}
 	sf.bin_pipelines, sf.groups = sort_bins(sorting, items[:], r.platform.frame_allocator)
 	sf.bin_draws = bin_draws(r, sf.bin_pipelines)
-	sf.waiting = table.waiting
 	sf.bin_impostors = bin_impostors(items[:], len(sf.bin_pipelines), r.platform.frame_allocator)
 	sf.bin_particles = bin_particles(items[:], len(sf.bin_pipelines), r.platform.frame_allocator)
 	sf.bin_skinned = bin_skinned(items[:], len(sf.bin_pipelines), r.platform.frame_allocator)
@@ -1433,6 +1432,8 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 	item_upload, items_ok := upload_bytes(platform, slice.to_bytes(items[:]))
 	mesh_upload, meshes_ok := upload_bytes(platform, slice.to_bytes(meshes[:]))
 	extract_decals(f, w, hidden, &table)
+	// After the decals, whose textures wait too.
+	sf.waiting = table.waiting
 	table_upload, table_ok := upload_bytes(platform, table.bytes[:])
 	bin_upload, bins_ok := upload_bytes(platform, slice.to_bytes(sf.bin_offsets))
 	accel_upload, accel_ok := upload_bytes(platform, slice.to_bytes(accel_instances[:]))
