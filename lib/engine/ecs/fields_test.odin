@@ -80,7 +80,7 @@ field_traits_match_the_types :: proc(t: ^testing.T) {
 		size, align: int,
 	}
 	traits := FIELD_TRAITS
-	for e in ([?]Expected{{.Bool, size_of(bool), align_of(bool)}, {.I8, size_of(i8), align_of(i8)}, {.I16, size_of(i16), align_of(i16)}, {.I32, size_of(i32), align_of(i32)}, {.I64, size_of(i64), align_of(i64)}, {.U8, size_of(u8), align_of(u8)}, {.U16, size_of(u16), align_of(u16)}, {.U32, size_of(u32), align_of(u32)}, {.U64, size_of(u64), align_of(u64)}, {.F32, size_of(f32), align_of(f32)}, {.F64, size_of(f64), align_of(f64)}, {.Vector3, size_of([3]f32), align_of([3]f32)}, {.Quaternion, size_of(quaternion128), 4}, {.Position, size_of(World_Position), align_of(World_Position)}, {.Entity, size_of(Entity), align_of(Entity)}, {.Asset, size_of(format.Guid), align_of(format.Guid)}, {.Vector2, size_of([2]f32), align_of([2]f32)}}) {
+	for e in ([?]Expected{{.Bool, size_of(bool), align_of(bool)}, {.I8, size_of(i8), align_of(i8)}, {.I16, size_of(i16), align_of(i16)}, {.I32, size_of(i32), align_of(i32)}, {.I64, size_of(i64), align_of(i64)}, {.U8, size_of(u8), align_of(u8)}, {.U16, size_of(u16), align_of(u16)}, {.U32, size_of(u32), align_of(u32)}, {.U64, size_of(u64), align_of(u64)}, {.F32, size_of(f32), align_of(f32)}, {.F64, size_of(f64), align_of(f64)}, {.Vector3, size_of([3]f32), align_of([3]f32)}, {.Quaternion, size_of(quaternion128), 4}, {.Position, size_of(World_Position), align_of(World_Position)}, {.Entity, size_of(Entity), align_of(Entity)}, {.Asset, size_of(format.Guid), align_of(format.Guid)}, {.Vector2, size_of([2]f32), align_of([2]f32)}, {.Text, size_of(Short_Text), align_of(Short_Text)}}) {
 		testing.expectf(
 			t,
 			field_size(e.kind, .Bool) == e.size,
@@ -125,6 +125,7 @@ Classified :: struct {
 	position: World_Position,
 	target:   Entity,
 	art:      format.Guid,
+	label:    Short_Text,
 	wide:     [4]f32,
 	name:     string,
 }
@@ -146,6 +147,7 @@ field_kind_of_classifies_each_type :: proc(t: ^testing.T) {
 		{.Position, {}, true},
 		{.Entity, {}, true},
 		{.Asset, {}, true},
+		{.Text, {}, true},
 		{{}, {}, false},
 		{{}, {}, false},
 	}
@@ -165,4 +167,18 @@ field_kind_of_classifies_each_type :: proc(t: ^testing.T) {
 			)
 		}
 	}
+}
+
+// A Short_Text is a name up to its length and a zero, and a name that is too long is cut at a character boundary.
+@(test)
+a_short_text_holds_a_name_and_cuts_a_long_one_at_a_character :: proc(t: ^testing.T) {
+	name := short_text("upper_arm.L")
+	testing.expect_value(t, short_text_string(&name), "upper_arm.L")
+	full := short_text("0123456789012345678901234567890123456789012345678901234567890123")
+	testing.expect_value(t, len(short_text_string(&full)), SHORT_TEXT_LENGTH)
+	// Each é is two bytes, so the 64th byte would end the last one halfway.
+	accents := short_text("0123456789012345678901234567890123456789012345678901234567890éé")
+	testing.expect_value(t, len(short_text_string(&accents)), 63)
+	empty := Short_Text{}
+	testing.expect_value(t, short_text_string(&empty), "")
 }

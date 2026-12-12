@@ -420,13 +420,14 @@ tick_ragdolls :: proc(s: ^State, w: ^ecs.World) {
 
 // present_ragdoll changes an Animator's presented pose by its ragdoll: a simulated ragdoll's parts pose their joints
 // where they are presented, and a blend moves from where they were toward the animation, by its weight between the
-// last two ticks.
+// last two ticks. alpha is how far between them the pose is: the clock's when a frame is presented, and 1 at a tick.
 @(private)
 present_ragdoll :: proc(
 	w: ^ecs.World,
 	owner: ecs.Entity,
 	rd: ^Ragdoll,
 	p: Posed,
+	alpha: f32,
 	allocator: mem.Allocator,
 ) {
 	if len(p.joints) != int(rd.joint_count) {
@@ -435,13 +436,13 @@ present_ragdoll :: proc(
 	switch state in rd.state {
 	case nil:
 	case Ragdoll_Simulated:
-		owner_pose, ok := ecs.presented(w, owner)
+		owner_pose, ok := ecs.presented_at(w, owner, alpha)
 		if !ok {
 			return
 		}
 		poses: [MAX_RAGDOLL_PARTS]Part_Pose
 		for part, k in rd.parts[:rd.part_count] {
-			pose, found := ecs.presented(w, part.entity)
+			pose, found := ecs.presented_at(w, part.entity, alpha)
 			if !found {
 				return
 			}
@@ -454,7 +455,7 @@ present_ragdoll :: proc(
 		dt := 1 / f32(w.clock.tick_rate)
 		before := state
 		before.elapsed = max(state.elapsed - dt, 0)
-		weight := math.lerp(blend_weight(before), blend_weight(state), w.clock.alpha)
+		weight := math.lerp(blend_weight(before), blend_weight(state), alpha)
 		blend_from_ragdoll(rd, p, captured_poses(rd, allocator), weight, allocator)
 	}
 }
@@ -709,7 +710,7 @@ bone :: proc(
 }
 
 // joint_named is the index of the skin's joint of a name, or -1.
-@(private = "file")
+@(private)
 joint_named :: proc(skin: []byte, joints: []format.Skin_Joint, name: string) -> int {
 	for j, i in joints {
 		if format.blob_string(skin, j.name) == name {
@@ -720,7 +721,7 @@ joint_named :: proc(skin: []byte, joints: []format.Skin_Joint, name: string) -> 
 }
 
 // model_matrices is each joint's matrix in the model, from the joints' poses relative to their parents.
-@(private = "file")
+@(private)
 model_matrices :: proc(
 	joints: []format.Skin_Joint,
 	locals: []anim_graph.Joint_Pose,
@@ -736,13 +737,13 @@ model_matrices :: proc(
 }
 
 // rigid is a matrix's translation and rotation, without its scale.
-@(private = "file")
+@(private)
 rigid :: proc(m: matrix[4, 4]f32) -> (offset: [3]f32, rotation: quaternion128) {
 	return m[3].xyz, pose_of(m).rotation
 }
 
 // scale_of is the length of each of a matrix's axes.
-@(private = "file")
+@(private)
 scale_of :: proc(m: matrix[4, 4]f32) -> [3]f32 {
 	return {linalg.length(m[0].xyz), linalg.length(m[1].xyz), linalg.length(m[2].xyz)}
 }
@@ -761,7 +762,7 @@ pose_of :: proc(m: matrix[4, 4]f32) -> anim_graph.Joint_Pose {
 }
 
 // local_from is the Local_Transform that puts a child at a world pose under its parent, with a scale.
-@(private = "file")
+@(private)
 local_from :: proc(parent, pose: ecs.Transform, scale: [3]f32) -> ecs.Local_Transform {
 	inverse := linalg.quaternion_inverse(parent.rotation)
 	offset := linalg.quaternion_mul_vector3(

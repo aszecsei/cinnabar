@@ -146,14 +146,16 @@ Event :: struct {
 // its masks' weights and its inverse kinematics chains.
 @(private)
 Resolved :: struct {
-	graph_guid: format.Guid,
-	clip_guid:  format.Guid,
-	loop:       bool,
-	key:        u64,
-	ready:      bool,
-	graph:      anim_graph.Graph,
-	skin_data:  []byte,
-	skin:       ^format.Skin_Blob,
+	graph_guid:   format.Guid,
+	clip_guid:    format.Guid,
+	loop:         bool,
+	key:          u64,
+	ready:        bool,
+	graph:        anim_graph.Graph,
+	skin_data:    []byte,
+	skin:         ^format.Skin_Blob,
+	// The hash of each of the skin's joints' names, so a query finds a joint by an integer compare.
+	joint_hashes: []u32,
 }
 
 // Driven_Clip is a driven clip's blob, loaded, which a frame's ticks read.
@@ -179,6 +181,8 @@ State :: struct {
 	animators:    ecs.Query,
 	// The Animators with a Ragdoll, which tick_ragdolls moves the parts of.
 	ragdolls:     ecs.Query,
+	// The entities that a Joint_Attach keeps on a joint, which tick_attached and present_attached place.
+	attached:     ecs.Query,
 	job_events:   ecs.Job_Buffer,
 	// prepare's graphs, in frame memory, from prepare to end_frame, and nil between frames. A graph points into its asset's
 	// blob, which asset.poll can free, so nothing reads the table after the frame ends: an Animator's slot then finds no
@@ -202,6 +206,13 @@ register_components :: proc(r: ^ecs.Registry) {
 	ecs.register_component(r, Root_Motion, ROOT_MOTION_ID, category = "Animation")
 	ecs.register_component(r, Ik_Targets, IK_TARGETS_ID, category = "Animation")
 	ecs.register_component(r, Ragdoll, RAGDOLL_ID, category = ecs.NO_CATEGORY)
+	ecs.register_component(
+		r,
+		Joint_Attach,
+		JOINT_ATTACH_ID,
+		DEFAULT_JOINT_ATTACH,
+		category = "Animation",
+	)
 }
 
 // register makes the queries, the events' job buffer and the animate system. Call it after the world's components
@@ -223,6 +234,10 @@ register :: proc(s: ^State, w: ^ecs.World, assets: ^asset.Assets) {
 			ecs.optional(ecs.read(w, Root_Motion)),
 			ecs.optional(ecs.read(w, Ik_Targets)),
 		},
+	)
+	s.attached = ecs.query(
+		w,
+		{ecs.read(w, Joint_Attach), ecs.read(w, ecs.Parent), ecs.read(w, ecs.Local_Transform)},
 	)
 	s.job_events = ecs.register_job_buffer(
 		w,
@@ -843,7 +858,7 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 				allocator,
 			) or_continue
 			if ragdoll := ecs.get(w, entities[i], Ragdoll); ragdoll != nil {
-				present_ragdoll(w, entities[i], ragdoll, p, allocator)
+				present_ragdoll(w, entities[i], ragdoll, p, w.clock.alpha, allocator)
 			}
 			models := make([]matrix[4, 4]f32, len(p.joints), allocator)
 			palette := make([][3][4]f32, len(p.joints), allocator)
@@ -860,8 +875,12 @@ present :: proc(s: ^State, w: ^ecs.World, allocator: mem.Allocator) -> []render.
 // Posed is an Animator's pose before it is composed: its skin's joints, and each joint's pose relative to its parent.
 @(private)
 Posed :: struct {
-	joints: []format.Skin_Joint,
-	locals: []anim_graph.Joint_Pose,
+	joints:    []format.Skin_Joint,
+	locals:    []anim_graph.Joint_Pose,
+	// The skin's blob, which holds the joints' names, and a key that changes when the graph or the skin does, which a
+	// Joint_Attach's binding is for.
+	skin_data: []byte,
+	key:       u64,
 }
 
 // pose_animator poses an Animator as present does: its graph between the last two ticks by alpha, without the root
@@ -903,10 +922,7 @@ pose_animator :: proc(
 	locals := make([]anim_graph.Joint_Pose, len(joints), allocator)
 	anim_graph.rest_pose(joints, rest)
 	if ready {
-		anim_graph.present(&r.graph, &a.instance, alpha, rest, scratch, locals)
-		if has_root_motion {
-			anim_graph.remove_root_motion(&r.graph, locals)
-		}
+		graph_locals(r, a, has_root_motion, alpha, rest, scratch, locals)
 	} else {
 		copy(locals, rest)
 	}
@@ -923,15 +939,47 @@ pose_animator :: proc(
 			allocator,
 		)
 	}
-	if ready && targets != nil && len(r.graph.ik) > 0 {
-		solved: [MAX_IK_TARGETS]anim_graph.Ik_Target
-		goals := solved[:min(len(r.graph.ik), MAX_IK_TARGETS)]
-		for &g, k in goals {
-			g = anim_graph.lerp_target(targets.previous[k], targets.targets[k], alpha)
-		}
-		anim_graph.solve_ik(&r.graph, joints, goals, locals)
+	if ready && targets != nil {
+		solve_goals(r, joints, targets, alpha, locals)
 	}
-	return {joints, locals}, true
+	key := r.key if ready else 0
+	return {joints, locals, skin_bytes, key * 31 + u64(skin.header.key)}, true
+}
+
+// graph_locals poses an Animator's ready graph between its last two ticks by alpha into locals, over the rest pose, and
+// without the root motion when the entity has a Root_Motion.
+@(private)
+graph_locals :: proc(
+	r: ^Resolved,
+	a: ^Animator,
+	has_root_motion: bool,
+	alpha: f32,
+	rest, scratch, locals: []anim_graph.Joint_Pose,
+) {
+	anim_graph.present(&r.graph, &a.instance, alpha, rest, scratch, locals)
+	if has_root_motion {
+		anim_graph.remove_root_motion(&r.graph, locals)
+	}
+}
+
+// solve_goals solves a graph's inverse kinematics goals toward the targets, between their two by alpha.
+@(private)
+solve_goals :: proc(
+	r: ^Resolved,
+	joints: []format.Skin_Joint,
+	targets: ^Ik_Targets,
+	alpha: f32,
+	locals: []anim_graph.Joint_Pose,
+) {
+	if len(r.graph.ik) == 0 {
+		return
+	}
+	solved: [MAX_IK_TARGETS]anim_graph.Ik_Target
+	goals := solved[:min(len(r.graph.ik), MAX_IK_TARGETS)]
+	for &g, k in goals {
+		g = anim_graph.lerp_target(targets.previous[k], targets.targets[k], alpha)
+	}
+	anim_graph.solve_ik(&r.graph, joints, goals, locals)
 }
 
 // driven_skin is the skin of the first driven clip that weighs anything and loads, which an Animator without a ready
@@ -1135,28 +1183,43 @@ load_graph :: proc(
 			return
 		}
 	}
+	r.joint_hashes = make([]u32, len(joints), allocator)
+	for j, i in joints {
+		r.joint_hashes[i] = format.animation_graph_hash(format.blob_string(r.skin_data, j.name))
+	}
 	if r.graph.blob != nil {
 		find_root(&r, joints, format.blob_string(r.graph.data, r.graph.blob.root_motion))
 	}
-	if r.graph.blob != nil && pose {
-		r.graph.masks = make(
-			[][]f32,
-			len(format.animation_graph_masks(r.graph.data, r.graph.blob)),
-			allocator,
-		)
-		for &weights, i in r.graph.masks {
-			weights = make([]f32, len(joints), allocator)
-			anim_graph.mask_weights(&r.graph, i, r.skin_data, joints, weights)
-		}
-		r.graph.ik = make(
-			[]anim_graph.Ik_Chain,
-			len(format.animation_graph_ik(r.graph.data, r.graph.blob)),
-			allocator,
-		)
-		r.graph.pelvis = anim_graph.ik_chains(&r.graph, r.skin_data, joints, r.graph.ik)
+	if pose {
+		make_pose_data(&r, allocator)
 	}
 	r.ready = true
 	return
+}
+
+// make_pose_data makes what only a pose reads of a graph: each mask's weights for the skin's joints, and each inverse
+// kinematics goal's chain of them.
+@(private)
+make_pose_data :: proc(r: ^Resolved, allocator: mem.Allocator) {
+	if r.graph.blob == nil {
+		return
+	}
+	joints := format.skin_joints(r.skin_data, r.skin)
+	r.graph.masks = make(
+		[][]f32,
+		len(format.animation_graph_masks(r.graph.data, r.graph.blob)),
+		allocator,
+	)
+	for &weights, i in r.graph.masks {
+		weights = make([]f32, len(joints), allocator)
+		anim_graph.mask_weights(&r.graph, i, r.skin_data, joints, weights)
+	}
+	r.graph.ik = make(
+		[]anim_graph.Ik_Chain,
+		len(format.animation_graph_ik(r.graph.data, r.graph.blob)),
+		allocator,
+	)
+	r.graph.pelvis = anim_graph.ik_chains(&r.graph, r.skin_data, joints, r.graph.ik)
 }
 
 // find_root finds the root motion joint by its name, and its parent's rest pose in the model's space.

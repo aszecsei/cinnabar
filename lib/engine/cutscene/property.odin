@@ -128,7 +128,7 @@ resolve_property :: proc(
 	#partial switch found.kind {
 	case .Quaternion:
 		return {}, fmt.aprintf("%s.%s is a rotation, which a transform track animates", info.name, name)
-	case .Entity, .Position, .F64:
+	case .Entity, .Position, .F64, .Text:
 		return {}, fmt.aprintf("%s.%s is a %v, which cannot animate", info.name, name, found.kind)
 	}
 	field = {

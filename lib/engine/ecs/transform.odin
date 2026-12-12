@@ -109,6 +109,11 @@ interpolate :: proc(previous, current: Transform, t: f32) -> Transform {
 
 // presented gives the pose to show for e: interpolated by the clock's alpha if e has a Previous_Transform.
 presented :: proc(w: ^World, e: Entity) -> (pose: Transform, ok: bool) {
+	return presented_at(w, e, w.clock.alpha)
+}
+
+// presented_at is presented at an alpha of its own: 1 gives the Transform, which is where e stands at a tick's end.
+presented_at :: proc(w: ^World, e: Entity, alpha: f32) -> (pose: Transform, ok: bool) {
 	current := (^Transform)(get_raw(w, e, TRANSFORM_ID))
 	if current == nil {
 		return {}, false
@@ -117,7 +122,7 @@ presented :: proc(w: ^World, e: Entity) -> (pose: Transform, ok: bool) {
 	if previous == nil {
 		return current^, true
 	}
-	return interpolate(previous^, current^, w.clock.alpha), true
+	return interpolate(previous^, current^, alpha), true
 }
 
 // teleport moves an entity without interpolation: it sets the Previous_Transform too, if the entity has one.

@@ -261,6 +261,8 @@ Field_Kind :: enum u8 {
 	Asset,
 	// [2]f32.
 	Vector2,
+	// A name of up to 64 bytes, zero-padded.
+	Text,
 }
 
 Field_Info :: struct {

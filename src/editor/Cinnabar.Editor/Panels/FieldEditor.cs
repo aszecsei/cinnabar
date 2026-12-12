@@ -128,6 +128,7 @@ sealed class FieldEditor : IFieldEditor
             FieldKind.Position => new FieldEditor(shell, sceneIds, label, EditKind.Position, Set, flag: flag),
             FieldKind.Entity => new FieldEditor(shell, sceneIds, label, EditKind.Entity, Set, flag: flag, stored: Stored),
             FieldKind.Asset => new FieldEditor(shell, sceneIds, label, EditKind.Asset, Set, flag: flag),
+            FieldKind.Text => new FieldEditor(shell, sceneIds, label, EditKind.Text, Set, flag: flag),
             _ => new FieldEditor(shell, sceneIds, label, EditKind.Integer, Set, Range(field.Kind), flag: flag),
         };
     }
@@ -283,6 +284,8 @@ sealed class FieldEditor : IFieldEditor
                 return referenceOf(BinaryPrimitives.ReadUInt64LittleEndian(data));
             case FieldKind.Asset:
                 return SceneValue.AssetRef(FieldValues.AssetGuid(data));
+            case FieldKind.Text:
+                return SceneValue.String(FieldValues.TextOf(data));
             case FieldKind.Enum:
                 var value = Integer(kind, data);
                 var name = field.EnumValues.FirstOrDefault(v => v.Value == value)?.Name;
