@@ -143,6 +143,11 @@ character_walks_into_wall :: proc(t: ^testing.T) {
 }
 
 @(test)
+character_changes_size :: proc(t: ^testing.T) {
+	with_backend(t, conformance.character_changes_size)
+}
+
+@(test)
 character_climbs_step :: proc(t: ^testing.T) {
 	with_backend(t, conformance.character_climbs_step)
 }

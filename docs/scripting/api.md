@@ -272,7 +272,7 @@ The world's random numbers (`lib/engine/script/random.odin`). Use them in place 
 | `FixedUpdate` | `fixed_update(dt)`, or a native `Fixed` system for heavy work ([Fixed step](behaviours.md#fixed-step)) |
 | `Rigidbody`, `Collider` | `RigidBody`, `Collider` |
 | `rb.AddForce(f)`, `rb.velocity` | `Physics.add_force(entity, f)`, `Physics.velocity(entity)` |
-| `CharacterController.Move`, `isGrounded` | `Physics.move_character(entity, velocity, gravity?)` in `fixed_update`, `Physics.is_grounded(entity)` (see [Physics: Characters](../physics/design.md#characters)) |
+| `CharacterController.Move`, `isGrounded`, `height` | `Physics.move_character(entity, velocity, gravity?)` in `fixed_update`, `Physics.is_grounded(entity)`, `entity:get(Character).height`, which the character takes in place (see [Physics: Characters](../physics/design.md#characters)) |
 | `AudioSource.PlayClipAtPoint(clip, position)` | `Audio.play(sound, position)` |
 | `Physics.Raycast`, `SphereCast`, `OverlapSphere` | `Physics.raycast`, `Physics.sphere_cast`, `Physics.overlap_sphere` |
 | `OnCollisionEnter`, `OnCollisionExit`, `OnTriggerEnter`, `OnTriggerExit` | `on_collision_enter(other, point, normal, velocity, impulse)`, `on_collision_exit(other)`, `on_trigger_enter(other)`, `on_trigger_exit(other)`; no `stay` (see [Physics: Events](../physics/design.md#events)) |

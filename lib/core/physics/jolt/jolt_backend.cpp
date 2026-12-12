@@ -828,6 +828,28 @@ bool run_destroy_body(World_Impl& w, cn_body body)
     return true;
 }
 
+// character_shape is a character's capsule of radius and its whole height, standing on its origin, the feet. It logs a
+// refusal under the command's name.
+RefConst<Shape> character_shape(const char* command, float radius, float height)
+{
+    if (!(radius > 0) || !(height > 2 * radius)) {
+        report(CN_LOG_ERROR, "physics: %s: radius %g and height %g are not a capsule", command, radius, height);
+        return nullptr;
+    }
+    Shape::ShapeResult capsule = CapsuleShapeSettings(0.5f * height - radius, radius).Create();
+    Shape::ShapeResult shape = capsule.HasError()
+        ? capsule
+        : RotatedTranslatedShapeSettings(Vec3(0, 0.5f * height, 0), Quat::sIdentity(), capsule.Get()).Create();
+    if (shape.HasError()) {
+        report(CN_LOG_ERROR, "physics: %s: %s", command, shape.GetError().c_str());
+        return nullptr;
+    }
+    return shape.Get();
+}
+
+// Contacts with the lower sphere of a character's capsule hold it up.
+Plane supporting_volume(float radius) { return Plane(Vec3::sAxisY(), -radius); }
+
 bool run_create_character(World_Impl& w, const cn_create_character& c)
 {
     if (c.body.generation == 0 || c.body.index >= w.bodies.size()) {
@@ -840,25 +862,15 @@ bool run_create_character(World_Impl& w, const cn_create_character& c)
         report(CN_LOG_ERROR, "physics: Create_Character: body index %u is in use", c.body.index);
         return false;
     }
-    if (!(c.radius > 0) || !(c.height > 2 * c.radius)) {
-        report(CN_LOG_ERROR, "physics: Create_Character: radius %g and height %g are not a capsule", c.radius, c.height);
-        return false;
-    }
-    // A capsule standing on the character's position, its feet.
-    Shape::ShapeResult capsule = CapsuleShapeSettings(0.5f * c.height - c.radius, c.radius).Create();
-    Shape::ShapeResult shape = capsule.HasError()
-        ? capsule
-        : RotatedTranslatedShapeSettings(Vec3(0, 0.5f * c.height, 0), Quat::sIdentity(), capsule.Get()).Create();
-    if (shape.HasError()) {
-        report(CN_LOG_ERROR, "physics: Create_Character: %s", shape.GetError().c_str());
+    RefConst<Shape> shape = character_shape("Create_Character", c.radius, c.height);
+    if (shape == nullptr) {
         return false;
     }
     CharacterVirtualSettings settings;
-    settings.mShape = shape.Get();
-    settings.mInnerBodyShape = shape.Get();
+    settings.mShape = shape;
+    settings.mInnerBodyShape = shape;
     settings.mInnerBodyLayer = object_layer(c.layer, CN_MOTION_KINEMATIC);
-    // Contacts with the lower sphere of the capsule hold it up.
-    settings.mSupportingVolume = Plane(Vec3::sAxisY(), -c.radius);
+    settings.mSupportingVolume = supporting_volume(c.radius);
     settings.mMaxSlopeAngle = c.max_slope;
     settings.mMass = c.mass;
     settings.mMaxStrength = c.max_push_force;
@@ -1181,7 +1193,8 @@ const char* command_name(uint16_t kind)
     static const char* names[] = { "Set_World", "Create_Shape", "Release_Shape", "Create_Body", "Destroy_Body",
         "Set_Pose", "Move_Kinematic", "Set_Velocity", "Add_Force", "Add_Force_At", "Add_Torque", "Add_Impulse",
         "Add_Angular_Impulse", "Activate", "Deactivate", "Set_Enabled", "Create_Compound", "Create_Joint", "Destroy_Joint",
-        "Set_Joint", "Create_Character", "Destroy_Character", "Set_Character_Velocity", "Set_Character_Pose" };
+        "Set_Joint", "Create_Character", "Destroy_Character", "Set_Character_Velocity", "Set_Character_Pose",
+        "Set_Character_Size" };
     return kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "unknown";
 }
 
@@ -1330,6 +1343,23 @@ bool run_command(World_Impl& w, uint16_t kind, const uint8_t* data, uint32_t siz
         }
         slot->character->SetPosition(to_rvec3(c.position));
         slot->character->SetRotation(to_quat(c.rotation));
+        return true;
+    }
+    case CN_CMD_SET_CHARACTER_SIZE: {
+        const auto& c = read<cn_set_character_size>(data);
+        Character_Slot* slot = find_character(w, c.body);
+        if (slot == nullptr) {
+            return false;
+        }
+        RefConst<Shape> shape = character_shape("Set_Character_Size", c.radius, c.height);
+        if (shape == nullptr) {
+            return false;
+        }
+        // With no greatest penetration, the switch tests nothing, so it needs no filters.
+        CharacterVirtual& character = *slot->character;
+        character.SetShape(shape, FLT_MAX, {}, {}, {}, {}, w.temp);
+        character.SetInnerBodyShape(shape);
+        character.SetSupportingVolume(supporting_volume(c.radius));
         return true;
     }
     case CN_CMD_SET_ENABLED: {
