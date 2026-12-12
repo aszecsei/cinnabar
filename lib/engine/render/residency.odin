@@ -748,7 +748,8 @@ residency_unsettled :: proc(r: ^Residency) -> (count: int) {
 		}
 		if res, is_texture := &e.current.(Texture_Resources);
 		   is_texture && res.texture.virtual == 0 {
-			if res.texture.top_mip != wanted_mip(r, &e, res.texture.size, res.texture.mip_count) {
+			t := &res.texture
+			if t.top_mip != wanted_mip(r, &e, t.pixel_format, t.size, t.mip_count) {
 				count += 1
 			}
 		}
@@ -1264,15 +1265,37 @@ texture_mip_for_pixels :: proc(size: [2]u32, mip_count: u32, pixels: f32, bias: 
 	return u32(clamp(mip + int(bias), 0, int(mip_count) - 1))
 }
 
-// wanted_mip is the mip that an entry's texture should have its top at: the one that the current request asks for, and
-// the last without one (see Mip_Want).
-@(private = "file")
-wanted_mip :: proc(r: ^Residency, e: ^Resident_Entry, size: [2]u32, mip_count: u32) -> u32 {
-	pixels, current := current_want(r, e)
-	if !current {
-		return max(mip_count, 1) - 1
+// top_mip_at is the coarsest mip, at most mip, that a texture of a format can have its top at. A block-compressed
+// texture's first mip is whole blocks (see gpu.validate_texture_desc), so the mips below 4 by 4, and those of a size that
+// stops dividing by 4 on the way down, only follow a finer one. Mip 0 is always whole blocks.
+top_mip_at :: proc(format: gpu.Format, size: [2]u32, mip: u32) -> u32 {
+	if !gpu.is_block_format(format) {
+		return mip
 	}
-	return texture_mip_for_pixels(size, mip_count, pixels, r.policy.mip_bias)
+	for top := mip; top > 0; top -= 1 {
+		side := [2]u32{size.x >> top, size.y >> top}
+		if side.x > 0 && side.y > 0 && side.x % 4 == 0 && side.y % 4 == 0 {
+			return top
+		}
+	}
+	return 0
+}
+
+// wanted_mip is the mip that an entry's texture should have its top at: the one that the current request asks for, and
+// the last without one (see Mip_Want), or the nearest finer one that can be a texture's top.
+@(private = "file")
+wanted_mip :: proc(
+	r: ^Residency,
+	e: ^Resident_Entry,
+	format: gpu.Format,
+	size: [2]u32,
+	mip_count: u32,
+) -> u32 {
+	mip := max(mip_count, 1) - 1
+	if pixels, current := current_want(r, e); current {
+		mip = texture_mip_for_pixels(size, mip_count, pixels, r.policy.mip_bias)
+	}
+	return top_mip_at(format, size, mip)
 }
 
 // first_mip is the mip that a texture's blob streams from: the one that the current request asks for, and without one
@@ -1286,7 +1309,7 @@ first_mip :: proc(r: ^Residency, e: ^Resident_Entry, t: ^Resident_Texture, data:
 	if _, current := current_want(r, e); !current {
 		return e.ready ? min(t.top_mip, max(blob.mip_count, 1) - 1) : 0
 	}
-	return wanted_mip(r, e, blob.size, blob.mip_count)
+	return wanted_mip(r, e, gpu_format(blob.format), blob.size, blob.mip_count)
 }
 
 // retarget_mips streams a texture that is not virtual again at the mip that it wants, in new textures: the GPU gives a
@@ -1303,7 +1326,7 @@ retarget_mips :: proc(r: ^Residency, e: ^Resident_Entry) -> bool {
 		return false
 	}
 	t := &res.texture
-	target := wanted_mip(r, e, t.size, t.mip_count)
+	target := wanted_mip(r, e, t.pixel_format, t.size, t.mip_count)
 	if target == t.top_mip {
 		e.coarser_since = nil
 		return false

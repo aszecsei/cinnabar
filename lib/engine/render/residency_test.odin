@@ -922,6 +922,40 @@ want_virtual :: proc(r: ^Residency, guid: format.Guid, pixels: f32) {
 	resident_virtual_texture(r, guid)
 }
 
+// A block-compressed texture's top is whole blocks, however little of it shows: not a mip below 4 by 4, nor one of a size
+// that does not divide by 4. The mips that follow the top have no such rule.
+@(test)
+a_small_block_textures_top_is_whole_blocks :: proc(t: ^testing.T) {
+	testing.expect_value(t, top_mip_at(.BC7_Unorm, {64, 64}, 6), 4)
+	testing.expect_value(t, top_mip_at(.BC7_Unorm, {64, 64}, 3), 3)
+	testing.expect_value(t, top_mip_at(.BC7_Unorm, {64, 8}, 6), 1)
+	testing.expect_value(t, top_mip_at(.BC7_Unorm, {1080, 1080}, 5), 1)
+	testing.expect_value(t, top_mip_at(.RGBA8_Unorm, {1080, 1080}, 5), 5)
+
+	rig := new(Rig)
+	defer free(rig)
+	context.user_ptr = &rig.fake
+	rig_start(t, rig)
+	defer rig_stop(rig)
+	r, fake := &rig.r, &rig.fake
+	start := time.now()
+	far, odd := test_guid(1), test_guid(2)
+	write_texture_blob(t, rig.dir, far, {64, 64}, 7, start)
+	write_texture_blob(t, rig.dir, odd, {40, 24}, 6, start)
+	want_virtual(r, far, 1)
+	testing.expect_value(t, fake.texture_desc.size, [2]u32{4, 4})
+	testing.expect_value(t, fake.texture_desc.mip_count, 3)
+	want_virtual(r, odd, 1)
+	testing.expect_value(t, fake.texture_desc.size, [2]u32{20, 12})
+	land(rig)
+	// What draws is what it wants, so it does not stream again.
+	want_virtual(r, far, 1)
+	want_virtual(r, odd, 1)
+	residency_update(r)
+	testing.expect_value(t, residency_unsettled(r), 0)
+	testing.expect_value(t, residency_stats(r).mip_streams, 0)
+}
+
 // The mip that a texture needs is the one whose longer side is about the pixels that it shows across, a mip finer for
 // each doubling, and a bias moves it.
 @(test)
