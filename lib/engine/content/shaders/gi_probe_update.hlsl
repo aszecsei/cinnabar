@@ -5,12 +5,13 @@
 // cosine-weighted mean radiance, and the mean and squared distance in a narrower lobe. A probe new since its reset
 // takes its rays as they are, and then blends more slowly with each update, down to the grid's hysteresis. The border
 // texels repeat the interior across the octahedron's folds, so bilinear samples at a tile's edge are right. A probe
-// that sees back faces with more than a quarter of its rays is inside geometry and counts for nothing. In a probe with
-// a quarter or fewer, a ray that hit a back face adds no light, and its distance counts as a fifth of the hit's: the
-// probe is behind that surface: it does not light the far side, and its black does not darken the near side. The hits'
-// irradiance is the same mean without the light of the GI's listed emitters that the rays hit: the hits sample those
-// emitters themselves, so their light through the probes would count twice. It takes out the radiance in the pool, the
-// same that the hits sample, so the two agree while the pool still learns a triangle's emission.
+// that sees back faces with many of its rays is inside geometry and counts for nothing, and one with about a quarter
+// counts in part (see probe_openness), so it keeps their share over its updates, in its state. In every other probe, a
+// ray that hit a back face adds no light, and its distance counts as a fifth of the hit's: the probe is behind that
+// surface: it does not light the far side, and its black does not darken the near side. The hits' irradiance is the
+// same mean without the light of the GI's listed emitters that the rays hit: the hits sample those emitters themselves,
+// so their light through the probes would count twice. It takes out the radiance in the pool, the same that the hits
+// sample, so the two agree while the pool still learns a triangle's emission.
 #include "gi_probe_pass.hlsli"
 #include "hit_clamp.hlsli"
 #include "gi_emitter_samples.hlsli"
@@ -21,7 +22,9 @@ static const uint MAX_PROBE_RAYS = 64;
 // rays at each update.
 static const float RADIANCE_SHARPNESS = 8;
 static const float DISTANCE_SHARPNESS = 12;
-static const float BACKFACE_SHARE = 0.25;
+// An update whose share of back faces is this far from the probe's is of other geometry, as where a platform moved over
+// the probe, and the probe takes it as it is. The rays' turns move the share by less.
+static const float BACKFACE_JUMP = 0.15;
 // A back face's distance counts as this share of the hit's, as RTXGI's does, so the probe sees the surface that it is
 // behind as near in that direction.
 static const float BACKFACE_DISTANCE = 0.2;
@@ -128,7 +131,9 @@ void cs_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint ind
 	irradiance_texture[texel] = lerp(old_irradiance, new_irradiance, alpha);
 	irradiance_hit_texture[texel] = lerp(old_irradiance_hit, new_irradiance_hit, alpha);
 	if (index == 0) {
-		uint inactive = backfaces > BACKFACE_SHARE * rays ? PROBE_INACTIVE : 0;
-		cn_rw_buffer(grid.states_out).Store(state_index, min(updates + 1, PROBE_UPDATES_MASK) | inactive);
+		float share = float(backfaces) / float(rays);
+		float old_share = probe_backfaces(state);
+		share = lerp(old_share, share, abs(share - old_share) > BACKFACE_JUMP ? 1 : alpha);
+		cn_rw_buffer(grid.states_out).Store(state_index, min(updates + 1, PROBE_UPDATES_MASK) | uint(round(share * 65535)) << PROBE_BACKFACES_SHIFT);
 	}
 }
