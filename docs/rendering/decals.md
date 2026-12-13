@@ -114,7 +114,7 @@ The cluster pass (`cluster_lights.hlsl`) bins decals as it bins the reflection p
 A decal paints the opaque forward pass's surface, so what reads the surface elsewhere sees the surface without it:
 
 - **The prepass.** Its normal, depth, velocity and roughness are the surface's. The ambient occlusion, the screen-space global illumination and the reflections' screen-space traces read them, so a decal's normal map or roughness changes the lights' look and not the occlusion or the reflection's blur.
-- **Traced light.** The rays of the ray-traced global illumination, the ray-traced reflections and the shadows' ray-traced masks hit the surface as the ray scene shades it, which has no decals: a hit on a decal reads the surface's own color. The voxel cones' voxelization and the probes' captures, which draw views with `decal_count = 0`, take the same.
+- **Traced light.** The rays of the ray-traced global illumination, the ray-traced reflections and the shadows' ray-traced masks hit the surface as the ray scene shades it, which has no decals, so a hit that the screen does not show reads the surface's own color. A hit that the screen shows can take its light from last frame's lit scene, which has the decals (see [The screen's light on glossy hits](global-illumination.md#the-screens-light-on-glossy-hits)), as the screen-space techniques do. So a dark mark on the screen darkens the light that the surface under it bounces, and the bounce goes back to the surface's own color when the mark leaves the screen. The voxel cones' voxelization and the probes' captures, which draw views with `decal_count = 0`, take the same.
 - **Transparent surfaces,** particles, ribbons, sprites, the fume and the view model. A decal does not paint a window, a leaf with a transparent material or a gun in the player's hands.
 - **Previews.** A decal material has no preview of its own: a mesh that names one draws plain grey, as it does for any material that has no pipeline.
 
@@ -200,7 +200,7 @@ The cluster pass's time follows the count of decals, since each cluster's thread
 ## Limits
 
 - **1024 decals** in a view, the lowest orders left out.
-- **No decal on a transparent surface,** a particle or the view model; no decal in a ray's hit shading (see [What does not see decals](#what-does-not-see-decals)).
+- **No decal on a transparent surface,** a particle or the view model; no decal in a ray's hit shading, so one that the screen does not show is not in the indirect light or the reflections (see [What does not see decals](#what-does-not-see-decals)).
 - **One decal material is 80 bytes** in the table and its textures are whole, so a very large decal atlas is resident in full.
 - **The box is the projection.** A surface that the box's volume crosses twice, such as a thin wall, takes the decal on the side that faces the decal's -z, and on the far side only if `max_angle` is near pi: the far side's normal is +z, so its angle fade is 0 for any smaller `max_angle`. A box that must paint one side is placed with its depth in front of the wall, or with `layers` set.
 - **Order is by number.** Two decals with the same `order` draw in the order of their entities, which is not the order that they spawned in once entities are reused: a game that spawns many sets `order`.

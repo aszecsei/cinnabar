@@ -235,7 +235,7 @@ What they show:
 
 ### Decals
 
-A `Decal` projects a decal material onto the opaque surfaces inside its box, in the forward pass, before the surface is lit. The cluster pass bins their boxes as it bins the reflection probes, into a bitmask for each cluster, and `apply_decals` paints the `Surface` that `evaluate` returned, so every light, the probes and the indirect light shade the painted surface. The prepass, the ambient occlusion and the rays that the ray scene traces see the surface without them. [Decals](decals.md#decals) has the component, the materials, the clusters and the limits.
+A `Decal` projects a decal material onto the opaque surfaces inside its box, in the forward pass, before the surface is lit. The cluster pass bins their boxes as it bins the reflection probes, into a bitmask for each cluster, and `apply_decals` paints the `Surface` that `evaluate` returned, so every light, the probes and the indirect light shade the painted surface. The prepass and the ambient occlusion see the surface without them, and so do the ray scene's hits that the screen does not show. [Decals](decals.md#decals) has the component, the materials, the clusters and the limits.
 
 ### Screen-space reflections
 
