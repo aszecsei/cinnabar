@@ -1167,12 +1167,15 @@ tint_frame :: proc(rig: ^Rig) -> int {
 
 // tint_rig starts a rig with a mesh entity, and builds the frames that settle it.
 @(private = "file")
-tint_rig :: proc(t: ^testing.T, rig: ^Rig, tint: Maybe(Tint)) -> ecs.Entity {
+tint_rig :: proc(t: ^testing.T, rig: ^Rig, tint: Maybe(Tint), view_model := false) -> ecs.Entity {
 	rig_start(t, rig)
 	context.logger = {record_problems, &rig.record, .Debug, {}}
 	e := ecs.spawn(rig.w)
 	ecs.add(rig.w, e, ecs.TRANSFORM_IDENTITY)
 	ecs.add(rig.w, e, Mesh_Renderer{})
+	if view_model {
+		ecs.add(rig.w, e, View_Model{})
+	}
 	if value, ok := tint.?; ok {
 		ecs.add(rig.w, e, value)
 	}
@@ -1226,6 +1229,26 @@ a_tint_reaches_its_record_as_color_times_intensity :: proc(t: ^testing.T) {
 	record := rig.r.scene.records[rig.r.scene.slots[e]]
 	testing.expect_value(t, record.flags & INSTANCE_TINTED, INSTANCE_TINTED)
 	testing.expect_value(t, record.tint, [4]f32{4, 2, 0, 0.25})
+}
+
+@(test)
+a_view_models_tint_reaches_its_record_and_follows_its_changes :: proc(t: ^testing.T) {
+	sync.guard(&backend_lock)
+	rig := new(Rig)
+	defer free(rig)
+	e := tint_rig(t, rig, Tint{color = {1, 0.5, 0}, intensity = 4, alpha = 0.25}, true)
+	defer rig_stop(rig)
+	slot := rig.r.scene.slots[e]
+	testing.expect_value(t, rig.r.scene.records[slot].flags & INSTANCE_TINTED, INSTANCE_TINTED)
+	testing.expect_value(t, rig.r.scene.records[slot].tint, [4]f32{4, 2, 0, 0.25})
+
+	ecs.get_write(rig.w, e, Tint).alpha = 1
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect_value(t, rig.r.scene.records[slot].tint, [4]f32{4, 2, 0, 1})
+
+	testing.expect(t, ecs.remove(rig.w, e, Tint))
+	testing.expect_value(t, tint_frame(rig), 1)
+	testing.expect_value(t, rig.r.scene.records[slot].flags & INSTANCE_TINTED, 0)
 }
 
 @(test)

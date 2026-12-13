@@ -11,6 +11,8 @@ Transparent and additive surfaces draw after the world pass, the background's fo
 | [Sprites](#sprites) | Compute passes that add to the moments and to the transparent pass's sum | As the moment-based surfaces, among which they draw |
 | [Fumes](fumes.md#the-march) | A compute pass after the sprites' moments, which adds to the moments and gives the composite its light | As the moment-based surfaces, with each volume's own transmittance exact |
 
+A view model's transparent and additive surfaces draw over the view model's own pixels and, with no depth test, over the world's too (see [Layers and output: View model](layers-and-output.md#view-model)).
+
 **Moment-based transparency** (Münstermann, Krumpen, Klein and Peters, *Moment-Based Order-Independent Transparency*, 2018) uses four power moments:
 
 1. **The moments pass** draws the moment-based items, with additive blending. At each pixel, it adds up the optical depth of every surface, b0 = Σ −ln(1 − α), into an `R32_Float` target (`MOMENTS_ZEROTH_FORMAT`). It also adds up b0 · (z, z², z³, z⁴) into an `RGBA32_Float` target (`MOMENTS_FORMAT`). z is the view depth on a log scale from the near plane to `MOMENTS_FAR` (500 m), mapped to [−1, 1] (`moments.hlsli`).

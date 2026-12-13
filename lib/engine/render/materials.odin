@@ -106,6 +106,12 @@ Material_Pipeline :: struct {
 	// material, then its front faces. The sorted draws draw with them, and so do the previews of every transparent
 	// material, which have no moments (see docs/rendering/transparency.md#transparency).
 	over:               [2]gpu.Pipeline,
+	// The same three draws of a transparent or additive material for the view model's pixels that the world shows: the
+	// stencil bit clear, and no depth test, since the view model's depth is in its own projection and the world's is
+	// not comparable (see docs/rendering/layers-and-output.md#view-model). The over pipelines are in the same order.
+	moments_world:      gpu.Pipeline,
+	transparent_world:  gpu.Pipeline,
+	over_world:         [2]gpu.Pipeline,
 	// With Ray_Query, the compute pipeline that evaluates the material at ray hits, for an opaque or masked material of
 	// meshes (see docs/rendering/ray-scene.md#hit-shading). Drawing does not wait for it.
 	hit:                gpu.Pipeline,
@@ -134,6 +140,11 @@ material_pipeline_destroy :: proc(p: ^Material_Pipeline, platform: ^core.Platfor
 	for pipeline in p.over {
 		platform.gpu_destroy_pipeline(pipeline)
 	}
+	for pipeline in p.over_world {
+		platform.gpu_destroy_pipeline(pipeline)
+	}
+	platform.gpu_destroy_pipeline(p.moments_world)
+	platform.gpu_destroy_pipeline(p.transparent_world)
 	platform.gpu_destroy_pipeline(p.hit)
 }
 
@@ -376,6 +387,11 @@ material_status :: proc(
 	for pipeline in p.over {
 		fold(platform, &status, pipeline)
 	}
+	for pipeline in p.over_world {
+		fold(platform, &status, pipeline)
+	}
+	fold(platform, &status, p.moments_world)
+	fold(platform, &status, p.transparent_world)
 	return status
 }
 
@@ -716,6 +732,36 @@ make_pipelines :: proc(
 	faces := [2]gpu.Cull_Mode{.Front, .Back}
 	for &pipeline, i in p.over {
 		desc := over
+		desc.cull = faces[i]
+		if i == 0 && !two_sided {
+			desc.vertex = nil
+		}
+		update_pipeline(platform, &pipeline, desc)
+	}
+	// The view model's transparent draws over the world's pixels: where the bit is clear, with no depth test.
+	over_world := over
+	moment_based := blob.blend == .Transparent && !sorted
+	if moment_based {
+		over_world.vertex = nil
+	}
+	over_world.stencil = VIEW_MODEL_WORLD_STENCIL
+	over_world.depth_compare = .Always
+	moments_world := descs[.Moments]
+	if !moment_based {
+		moments_world.vertex = nil
+	}
+	moments_world.stencil = VIEW_MODEL_WORLD_STENCIL
+	moments_world.depth_compare = .Always
+	transparent_world := descs[.Transparent]
+	if !moment_based {
+		transparent_world.vertex = nil
+	}
+	transparent_world.stencil = VIEW_MODEL_WORLD_STENCIL
+	transparent_world.depth_compare = .Always
+	update_pipeline(platform, &p.moments_world, moments_world)
+	update_pipeline(platform, &p.transparent_world, transparent_world)
+	for &pipeline, i in p.over_world {
+		desc := over_world
 		desc.cull = faces[i]
 		if i == 0 && !two_sided {
 			desc.vertex = nil
