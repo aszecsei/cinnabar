@@ -158,6 +158,11 @@ character_steep_slope :: proc(t: ^testing.T) {
 }
 
 @(test)
+character_stands_still :: proc(t: ^testing.T) {
+	with_backend(t, conformance.character_stands_still)
+}
+
+@(test)
 character_moving_platform :: proc(t: ^testing.T) {
 	with_backend(t, conformance.character_moving_platform)
 }
