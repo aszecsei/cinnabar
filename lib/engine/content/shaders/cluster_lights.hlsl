@@ -2,7 +2,9 @@
 // tile of the screen and a depth slice, finds the lights whose spheres reach its box in view space, and writes their
 // indices into one list, at an offset that it takes with an atomic add. Then it finds the reflection probes whose
 // influence boxes reach its box, and writes the first MAX_CLUSTER_PROBES of them, in their records' order, which is
-// their priority's, into its own fixed list (see docs/rendering/lighting-and-shadows.md#reflection-probes).
+// their priority's, into its own fixed list (see docs/rendering/lighting-and-shadows.md#reflection-probes). Last, it
+// finds the decals whose boxes reach its box, and writes a bit for each in its own words of the decal masks (see
+// docs/rendering/decals.md#decals).
 #include "cinnabar.hlsli"
 #include "view_projection.hlsli"
 
@@ -34,6 +36,10 @@ struct Cluster_Constants {
 	uint probe_clusters;
 	// The view's far plane when it is orthographic, and 0 otherwise.
 	float far;
+	uint decals;
+	uint decals_offset;
+	uint decal_count;
+	uint decal_masks;
 };
 CN_PASS_CONSTANTS(Cluster_Constants, constants);
 
@@ -57,17 +63,41 @@ float3 to_view(float3 p) {
 	return float3(dot(p, constants.right.xyz), dot(p, constants.up.xyz), dot(p, constants.forward.xyz));
 }
 
-// probe_reaches is whether a probe's influence box reaches a box in view space: the box in view space that holds the
-// probe's turned box overlaps it. Matches probe_reaches_box in lib/engine/render/reflection_probes.odin.
-bool probe_reaches(uint index, float3 box_min, float3 box_max) {
-	Reflection_Probe_Record p = cn_buffer(constants.probes).Load<Reflection_Probe_Record>(constants.probes_offset + index * sizeof(Reflection_Probe_Record));
-	float3 center = to_view(p.center);
+// box_reaches is whether a box reaches a box in view space: the box in view space that holds the turned box, whose
+// center is relative to the camera and whose axes in the world have each its half size, overlaps it. Matches
+// box_reaches_box in lib/engine/render/decals.odin.
+bool box_reaches(float3 center, float3 axes[3], float3 half_sizes, float3 box_min, float3 box_max) {
+	float3 middle = to_view(center);
 	float3 half_size = 0;
 	[unroll] for (uint a = 0; a < 3; a++) {
-		float3 axis = float3(dot(p.axes[a].xyz, constants.right.xyz), dot(p.axes[a].xyz, constants.up.xyz), dot(p.axes[a].xyz, constants.forward.xyz));
-		half_size += abs(axis) * p.extent[a];
+		float3 axis = float3(dot(axes[a], constants.right.xyz), dot(axes[a], constants.up.xyz), dot(axes[a], constants.forward.xyz));
+		half_size += abs(axis) * half_sizes[a];
 	}
-	return all(center - half_size <= box_max) && all(center + half_size >= box_min);
+	return all(middle - half_size <= box_max) && all(middle + half_size >= box_min);
+}
+
+// probe_reaches is whether a probe's influence box reaches a box in view space. Matches probe_reaches_box in
+// lib/engine/render/reflection_probes.odin.
+bool probe_reaches(uint index, float3 box_min, float3 box_max) {
+	Reflection_Probe_Record p = cn_buffer(constants.probes).Load<Reflection_Probe_Record>(constants.probes_offset + index * sizeof(Reflection_Probe_Record));
+	float3 axes[3] = {p.axes[0].xyz, p.axes[1].xyz, p.axes[2].xyz};
+	return box_reaches(p.center, axes, p.extent, box_min, box_max);
+}
+
+// Matches Decal_Record in lib/engine/render/decals.odin; only its box matters here: the axes' w is the half size along
+// each.
+struct Decal_Record {
+	float3 center;
+	uint material;
+	float4 axes[3];
+	float4 rest[2];
+};
+
+// decal_reaches is whether a decal's box reaches a box in view space.
+bool decal_reaches(uint index, float3 box_min, float3 box_max) {
+	Decal_Record d = cn_buffer(constants.decals).Load<Decal_Record>(constants.decals_offset + index * sizeof(Decal_Record));
+	float3 axes[3] = {d.axes[0].xyz, d.axes[1].xyz, d.axes[2].xyz};
+	return box_reaches(d.center, axes, float3(d.axes[0].w, d.axes[1].w, d.axes[2].w), box_min, box_max);
 }
 
 // Match CLUSTER_TILE and CLUSTER_SLICES in lib/engine/render/lights.odin. The last slice reaches to infinity, which
@@ -139,17 +169,28 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
 	}
 	cn_rw_buffer(constants.clusters).Store2(id.x * 8, uint2(offset, count));
 
-	if (constants.probe_clusters == 0) {
-		return;
+	if (constants.probe_clusters != 0) {
+		RWByteAddressBuffer probe_list = cn_rw_buffer(constants.probe_clusters);
+		uint at = id.x * REFLECTION_PROBE_CLUSTER_STRIDE;
+		uint probes = 0;
+		for (uint k = 0; k < constants.probe_count && probes < MAX_CLUSTER_PROBES; k++) {
+			if (probe_reaches(k, box_min, box_max)) {
+				probe_list.Store(at + 4 + probes * 4, k);
+				probes++;
+			}
+		}
+		probe_list.Store(at, probes);
 	}
-	RWByteAddressBuffer probe_list = cn_rw_buffer(constants.probe_clusters);
-	uint at = id.x * REFLECTION_PROBE_CLUSTER_STRIDE;
-	uint probes = 0;
-	for (uint k = 0; k < constants.probe_count && probes < MAX_CLUSTER_PROBES; k++) {
-		if (probe_reaches(k, box_min, box_max)) {
-			probe_list.Store(at + 4 + probes * 4, k);
-			probes++;
+
+	if (constants.decal_masks != 0) {
+		RWByteAddressBuffer masks = cn_rw_buffer(constants.decal_masks);
+		uint words = (constants.decal_count + 31) / 32;
+		for (uint w = 0; w < words; w++) {
+			uint bits = 0;
+			for (uint b = 0; b < 32 && w * 32 + b < constants.decal_count; b++) {
+				bits |= decal_reaches(w * 32 + b, box_min, box_max) ? 1u << b : 0;
+			}
+			masks.Store((id.x * words + w) * 4, bits);
 		}
 	}
-	probe_list.Store(at, probes);
 }

@@ -26,6 +26,14 @@ Material_Blend :: enum u32 {
 	Additive,
 }
 
+// Material_Domain is what a material is for. A Surface material is a shading model's evaluate, compiled to the passes that
+// draw meshes. A Decal material is a fixed set of parameters, Decal_Params, with no code: the forward pass projects it
+// onto the surfaces inside a Decal's box (see docs/rendering/decals.md#decals).
+Material_Domain :: enum u32 {
+	Surface,
+	Decal,
+}
+
 Material_Flag :: enum u32 {
 	Two_Sided,
 	Cast_Shadows,
@@ -153,6 +161,7 @@ Material_Blob :: struct {
 	header:             Blob_Header,
 	flags:              Material_Flags,
 	blend:              Material_Blend,
+	domain:             Material_Domain,
 	// The opacity below which a Masked material discards.
 	cutoff:             f32,
 	// How far displace may move a vertex, in meters, which culling adds to each sphere.
@@ -311,6 +320,7 @@ Material_Contents :: struct {
 	key:                u64,
 	flags:              Material_Flags,
 	blend:              Material_Blend,
+	domain:             Material_Domain,
 	cutoff:             f32,
 	displacement_bound: f32,
 	params:             []Material_Param_Entry,
@@ -382,6 +392,7 @@ material_write :: proc(contents: Material_Contents, allocator := context.allocat
 		},
 		flags = contents.flags,
 		blend = contents.blend,
+		domain = contents.domain,
 		cutoff = contents.cutoff,
 		displacement_bound = contents.displacement_bound,
 		params = params,
@@ -442,4 +453,55 @@ material_instance_write :: proc(
 	}
 	mem.copy(raw_data(buffer), &blob, size_of(blob))
 	return buffer[:]
+}
+
+// Decal_Params is the parameter block of a Decal material, as the forward pass loads it: the tint, the textures as
+// Cn_Texture's two words each, and the weights. Matches Decal_Params in decals.hlsli.
+Decal_Params :: struct {
+	tint:            [4]f32,
+	base_color:      [2]u32,
+	normal:          [2]u32,
+	surface:         [2]u32,
+	emissive:        [2]u32,
+	emission:        [3]f32,
+	roughness:       f32,
+	metallic:        f32,
+	normal_strength: f32,
+	color_weight:    f32,
+	surface_weight:  f32,
+}
+
+#assert(size_of(Decal_Params) == 80)
+
+// Decal_Param_Decl is a parameter of a Decal material: its name in the material's file, its type, where it is in
+// Decal_Params, and its default, which a texture parameter without a texture takes as Material_Texture_Default.
+Decal_Param_Decl :: struct {
+	name:            string,
+	type:            Material_Param_Type,
+	offset:          u32,
+	value:           [4]f32,
+	texture_default: Material_Texture_Default,
+}
+
+// DECAL_PARAMS are the parameters of every Decal material, in the order of its block. A material names the ones that
+// it sets; the others keep their defaults.
+@(rodata)
+DECAL_PARAMS := [?]Decal_Param_Decl {
+	{"tint", .Color, u32(offset_of(Decal_Params, tint)), {1, 1, 1, 1}, .White},
+	{"base_color", .Texture, u32(offset_of(Decal_Params, base_color)), {}, .White},
+	{"normal", .Texture, u32(offset_of(Decal_Params, normal)), {}, .Normal},
+	{"surface", .Texture, u32(offset_of(Decal_Params, surface)), {}, .White},
+	{"emissive", .Texture, u32(offset_of(Decal_Params, emissive)), {}, .White},
+	{"emission", .Float3, u32(offset_of(Decal_Params, emission)), {0, 0, 0, 0}, .White},
+	{"roughness", .Float, u32(offset_of(Decal_Params, roughness)), {1, 0, 0, 0}, .White},
+	{"metallic", .Float, u32(offset_of(Decal_Params, metallic)), {0, 0, 0, 0}, .White},
+	{
+		"normal_strength",
+		.Float,
+		u32(offset_of(Decal_Params, normal_strength)),
+		{1, 0, 0, 0},
+		.White,
+	},
+	{"color_weight", .Float, u32(offset_of(Decal_Params, color_weight)), {1, 0, 0, 0}, .White},
+	{"surface_weight", .Float, u32(offset_of(Decal_Params, surface_weight)), {1, 0, 0, 0}, .White},
 }

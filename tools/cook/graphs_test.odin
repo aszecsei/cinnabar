@@ -563,6 +563,48 @@ previews_cook_unsaved_text_into_the_preview_area :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_decal_material_previews_without_a_compiler :: proc(t: ^testing.T) {
+	tree := make_tree(
+		t,
+		{
+			{
+				"content/stain.material",
+				"material 1\ndomain = decal\nparam roughness float = 0.5\n",
+			},
+			{"content/stain.material.meta", "guid = 00112233445566778899aabbccddeeff\n"},
+		},
+	)
+	defer remove_tree(tree)
+	options := graph_options(t, tree)
+	guid := format.guid_parse("00112233445566778899aabbccddeeff") or_else {}
+	problems, ok := cook_preview(
+		options,
+		guid,
+		"material 1\ndomain = decal\nparam roughness float = 0.25\n",
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(problems.list), 0)
+	data, err := os.read_entire_file(
+		fmt.tprintf("%s/cache/preview/00112233445566778899aabbccddeeff.blob", tree.dir),
+		context.temp_allocator,
+	)
+	testing.expect(t, err == nil)
+	if blob, view_ok := format.material_view(data); view_ok {
+		testing.expect_value(t, blob.domain, format.Material_Domain.Decal)
+	}
+	problems, ok = cook_preview(
+		options,
+		guid,
+		"material 1\ndomain = decal\nparam glow float = 1\n",
+	)
+	testing.expect(t, !ok)
+	testing.expect_value(t, len(problems.list), 1)
+	if len(problems.list) == 1 {
+		testing.expect_value(t, problems.list[0].line, 3)
+	}
+}
+
+@(test)
 position_nodes_read_the_world_and_the_object :: proc(t: ^testing.T) {
 	tree := make_tree(
 		t,

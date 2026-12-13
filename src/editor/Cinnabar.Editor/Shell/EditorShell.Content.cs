@@ -65,7 +65,7 @@ public sealed partial class EditorShell
             case AssetKind.Effect or AssetKind.Fume:
                 OpenEffect(asset);
                 break;
-            case AssetKind.Material when IsHlslMaterial(path):
+            case AssetKind.Material when OpensMaterialAsText(path):
                 OpenScript(path);
                 break;
             case var kind when GraphEditorKindOf(kind) != null:
@@ -77,11 +77,11 @@ public sealed partial class EditorShell
         }
     }
 
-    static bool IsHlslMaterial(string path)
+    static bool OpensMaterialAsText(string path)
     {
         try
         {
-            return MaterialFile.IsHlsl(File.ReadAllText(path));
+            return MaterialFile.OpensAsText(File.ReadAllText(path));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -101,7 +101,7 @@ public sealed partial class EditorShell
         AssetKind.Scene => "Open Scene",
         AssetKind.Prefab => "Open Prefab",
         AssetKind.Effect or AssetKind.Fume => "Open Preview",
-        AssetKind.Material when Assets.FullPath(asset) is not { } path || IsHlslMaterial(path) => "Open in Script Editor",
+        AssetKind.Material when Assets.FullPath(asset) is not { } path || OpensMaterialAsText(path) => "Open in Script Editor",
         var kind when GraphEditorKindOf(kind) is { } editor => editor.OpenLabel,
         _ => "Open in Script Editor",
     };

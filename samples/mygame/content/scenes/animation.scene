@@ -10,7 +10,9 @@
 # camera's intro_player behaviour (see docs/cinematics/scripts.md), and hides the HUD while it plays. The intro walks
 # the fox 4 m from where it stands, which from its start is the flat floor before the hill. The walking fox carries a
 # small cube above its head joint, with a smaller one on top of it (see
-# docs/animation/design.md#attach-points-and-pose-queries). Positions are raw World_Position values in units of 2^-24 m. The editor writes this file; see docs/editor/document-and-scenes.md#scenes.
+# docs/animation/design.md#attach-points-and-pose-queries). A stain on the floor where it starts is a decal (see
+# docs/rendering/decals.md), which the fox does not take: its Decal_Receiver is on layer 2, and the stain on layer 1.
+# Positions are raw World_Position values in units of 2^-24 m. The editor writes this file; see docs/editor/document-and-scenes.md#scenes.
 scene 3
 
 entity 3e8a51c07d2b94f6
@@ -60,6 +62,21 @@ component 80 Animator
 	loop = true
 	playing = true
 
+entity 4f6a1b2c3d4e5a7b
+name = "Stain"
+component 1 Transform
+	position = [2516582399989933670, 16777216, 0]
+	rotation = [0.7071068, 0, 0, 0.7071068]
+	scale = [1, 1, 1]
+component 61 Decal
+	material = $2bf5cf96894b455f81e6f288e0481643
+	extent = [1.2, 1.2, 1.2]
+	opacity = 1
+	order = 0
+	layers = 1
+	max_angle = 1.396
+	depth_fade = 0.25
+
 entity 79cea6d7586e3f48
 name = "Walking Fox"
 component 1 Transform
@@ -71,6 +88,8 @@ component 33 Mesh_Renderer
 	mesh = $e049cf90c64cbdc7eec588c7120cbabb
 	materials.0 = $edcc00e87401ff420e0a68dc5f84449c
 	cast_shadows = true
+component 62 Decal_Receiver
+	layers = 2
 component 80 Animator
 	graph = $71f3481642654d8590e42837f2565d58
 	speed = 1

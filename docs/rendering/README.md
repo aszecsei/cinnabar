@@ -14,6 +14,7 @@ Read them in this order the first time.
 | [Ray scene](ray-scene.md) | The acceleration structure that every traced feature shares, and hit shading, which evaluates the materials at ray hits. |
 | [Layers and output](layers-and-output.md) | The world, view model, UI and debug layers, the output pass and HDR output. |
 | [Lighting and shadows](lighting-and-shadows.md) | Clustered forward, the prepass, lights, area lights and shadows. |
+| [Decals](decals.md) | `Decal` boxes that project a decal material onto the opaque surfaces inside them, clustered and applied in the forward pass before the light shades the surface. |
 | [Transparency](transparency.md) | Moment-based and sorted transparency, and compute sprites. |
 | [Particles](particles.md) | Particle systems, their simulation and collision, ribbons and mesh particles. |
 | [Fumes](fumes.md) | Fume renderers: local volumes of smoke, steam and dust from simulations, their clock, the pool of their frames, each view's records and tiles, the march that lights them and draws them among the transparent surfaces, and the lights' shadow views of them. |
@@ -45,11 +46,12 @@ Read them in this order the first time.
 | `quality.odin` | `Quality`, its presets, `Caps`, `default_quality`, `clamp_quality` and `apply_quality` ([Quality](quality.md#quality)) |
 | `scene.odin` | `Gpu_Scene`: every instance's record at a stable slot, the render origin, culling into bins, billboards' and impostors' items ([GPU scene](gpu-scene.md#gpu-scene)) |
 | `surfaces.odin` | `Surface_Record`, the patch surfaces' items, their selection and culling passes ([Surfaces](surfaces.md#surfaces)) |
-| `components.odin` | The render components' stable IDs: `Camera`, `Mesh_Renderer`, the lights, `Light_Options`, `View_Model`, `Fume_Renderer` ([Components](assets.md#components)) |
+| `components.odin` | The render components' stable IDs: `Camera`, `Mesh_Renderer`, the lights, `Light_Options`, `Decal`, `Decal_Receiver`, `View_Model`, `Fume_Renderer` ([Components](assets.md#components)) |
 | `materials.odin` | `Material_Table`, pipelines by material, bins, the default material, the substitutes for pipelines that compile ([Runtime](materials.md#runtime)) |
 | `shaders.odin` | `Shader_Pipeline` and the `sync_*_pipeline` procedures that compile from shader assets ([GPU residency](assets.md#gpu-residency)) |
 | `residency.odin` | `Residency`: the GPU resources of texture and mesh assets ([GPU residency](assets.md#gpu-residency)) |
 | `shading.odin` | The forward pass's quad counts and `Shading_Stats` ([Quad overdraw](lighting-and-shadows.md#quad-overdraw)) |
+| `decals.odin` | The decals' records, their order and cap, their materials' blocks, the clusters' bitmasks and the receiver layers ([Decals](decals.md#decals)) |
 | `lights.odin` | Light extraction, the cluster pass, the area lights' tables ([Lights and clusters](lighting-and-shadows.md#lights-and-clusters)) |
 | `shadows.odin` | Shadow assignment, the atlas, cascades, the ray-traced mask ([Shadows](lighting-and-shadows.md#shadows)) |
 | `ray_scene.odin` | The scene's acceleration structure, its requests and build, the hit table, and hit shading's binning and dispatches ([Ray scene](ray-scene.md#ray-scene)) |

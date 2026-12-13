@@ -1,0 +1,7 @@
+material 1
+# A scorch mark for the decals in main.scene and animation.scene (see docs/rendering/decals.md): a soft dark blotch,
+# opaque where its texture is, that leaves the surface's roughness mostly its own.
+domain = decal
+param base_color texture = $5b3d05d4980941ae8dd17cef14f7e422
+param roughness float = 0.95
+param surface_weight float = 0.5

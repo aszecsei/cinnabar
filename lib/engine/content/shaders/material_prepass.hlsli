@@ -66,7 +66,7 @@ Prepass_Targets ps_prepass(Prepass_Varyings i, bool front : SV_IsFrontFace) {
 	float2 current = i.current.xy / i.current.w - frame.jitter;
 	float2 previous = i.previous.xy / i.previous.w;
 	o.velocity = (current - previous) * float2(0.5, -0.5);
-	o.roughness = float2(shading_roughness(s), i.v.untraced);
+	o.roughness = float2(shading_roughness(s), (i.v.marks & MARKS_UNTRACED));
 	return o;
 }
 

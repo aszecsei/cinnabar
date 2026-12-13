@@ -72,6 +72,12 @@ The cooker turns the graph into an HLSL function, `Surface evaluate(Material_Inp
 - **At a ray's hit,** which has no derivatives, it takes the level of the ray's cone (see [Hit shading](ray-scene.md#hit-shading)). A material's own HLSL that calls `Sample` or `ddx` still compiles there, but its derivatives mean nothing.
 - **A path that shades in compute,** such as the [visibility buffer](lighting-and-shadows.md#visibility-buffer) that was measured, gives the derivatives of a 2x2 quad of threads. They are exact only where one triangle covers the quad, because the derivatives of a UV that a material computes cannot be found from the inputs alone.
 
+## Domain
+
+A material has a domain: `surface`, which draws a mesh, or `decal`, which a [`Decal`](decals.md#the-component) projects onto the surfaces in its box. The domain is `Material_Domain` in the material's blob (`Material_Blob.domain`), and a file that does not name it is a surface. A decal material is a fixed block of parameters, `Decal_Params`, so it has no shading model, no variants and no pipelines, and the cooker compiles no shader for it (see [Content pipeline: Decal materials](../content/kinds/materials.md#decal-materials)). The renderer reads its block into the frame's material table, as a surface material's, and the forward pass evaluates it for each pixel in the box (see [Decals](decals.md#the-forward-pass)).
+
+A decal draws with its material's block if the blob's domain is `decal`, whether the `Decal` names the material or an instance of it. A `Decal` that names a surface material draws with the engine's default decal instead, because a surface material's block has another layout. A mesh that names a decal material has no pipeline for it and draws plain grey. The editor's text check of an unsaved decal material (`cook_preview`) reports the text's errors and writes its block to the preview area.
+
 ## Parallax occlusion mapping
 
 The Parallax Occlusion node (`cn_parallax`, in `material_parallax.hlsli`) gives a flat surface relief: a height map marched along the view, so that each pixel samples its textures where the view ray meets the relief, not where it meets the face.

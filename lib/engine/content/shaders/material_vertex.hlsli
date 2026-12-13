@@ -24,8 +24,9 @@ struct Material_Vertex {
 	uint id;
 	// On the mesh shader path, its meshlet's index, with its level above MESHLET_DEPTH_SHIFT, for the debug views.
 	uint cluster;
-	// 1 where the surface is not in the ray scene (see draw_untraced).
-	uint untraced;
+	// Bit 0 is 1 where the surface is not in the ray scene (see draw_untraced), and bits 8 to 15 are the decal layers that
+	// the surface takes (see draw_marks).
+	uint marks;
 };
 
 // What every pass but an opaque depth pass interpolates.
@@ -41,7 +42,7 @@ struct Varyings {
 	nointerpolation uint material : MATERIAL;
 	nointerpolation uint id : ENTITY;
 	nointerpolation uint cluster : CLUSTER;
-	nointerpolation uint untraced : UNTRACED;
+	nointerpolation uint marks : MARKS;
 };
 
 // axis_scales are how much an instance's rows scale each of the mesh's axes: the lengths of their columns.
@@ -116,6 +117,17 @@ uint draw_untraced(Draw_Record d) {
 #endif
 }
 
+// MARKS_UNTRACED is the bit of a surface's marks that says that the ray scene does not have it, and MARKS_LAYERS_SHIFT
+// where its decal layers are.
+static const uint MARKS_UNTRACED = 1;
+static const uint MARKS_LAYERS_SHIFT = 8;
+
+// draw_marks is the marks of a draw at an instance: draw_untraced, and the layers that its Decal_Receiver gives. The
+// record stores them as layers ^ 1, so a record without one is on layer 1 (see scene_write_instance).
+uint draw_marks(Draw_Record d, Instance_Record instance) {
+	return draw_untraced(d) | ((((instance.flags >> INSTANCE_LAYERS_SHIFT) & 0xff) ^ 1) << MARKS_LAYERS_SHIFT);
+}
+
 // draw_index is the mesh's vertex at a corner of the draw's indices.
 uint draw_index(Draw_Record d, Mesh_Record m, uint vertex_id) {
 	return mesh_index(m, d.first + vertex_id);
@@ -147,7 +159,7 @@ Material_Vertex finish_vertex_moved(Draw_Record d, Instance_Record instance, flo
 	v.material = d.material;
 	v.id = instance.id | (d.mesh & ~ID_ENTITY_MASK);
 	v.cluster = 0;
-	v.untraced = draw_untraced(d);
+	v.marks = draw_marks(d, instance);
 #if MATERIAL_DISPLACES
 	params = cn_buffer(frame.materials).Load<Params>(frame.materials_offset + d.material);
 	Vertex_Inputs now;
@@ -205,6 +217,8 @@ Material_Vertex load_vertex(uint vertex_id, uint instance_id) {
 		Instance_Record instance = cn_buffer(frame.particle_instances).Load<Instance_Record>((d.instance + particle) * sizeof(Instance_Record));
 		Material_Vertex v = place_vertex(d, m, instance, draw_index(d, m, vertex_id - particle * d.count));
 		v.color *= unpack_unorm8(instance.color);
+		// A particle takes no decals.
+		v.marks &= MARKS_UNTRACED;
 		return v;
 	}
 	return place_vertex(d, m, draw_instance(d, instance_id), draw_index(d, m, vertex_id));
@@ -230,7 +244,7 @@ Varyings vertex_varyings(Material_Vertex v) {
 	o.material = v.material;
 	o.id = v.id;
 	o.cluster = v.cluster;
-	o.untraced = v.untraced;
+	o.marks = v.marks;
 	return o;
 }
 

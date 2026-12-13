@@ -18,6 +18,7 @@ public static class EntityIcons
         ("Disk_Light", "light-area"),
         ("Line_Light", "light-area"),
         ("Reflection_Probe", "probe"),
+        ("Decal", "material"),
         ("Nav_Mesh_Volume", "nav-path"),
         ("Mesh_Cutter", "block"),
         ("Volume", "volume"),

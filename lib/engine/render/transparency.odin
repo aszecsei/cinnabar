@@ -230,6 +230,7 @@ declare_lighting :: proc(f: ^Frame, p: Pass, opaque: bool) {
 	if !opaque {
 		return
 	}
+	declare_decal_reads(f, p)
 	if f.shadows.mask != 0 {
 		read(g, p, f.shadows.mask)
 	}
