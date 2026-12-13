@@ -13,7 +13,7 @@ Skeletal animation on skinned meshes: the animation graph that poses a skeleton 
 | Package | Side | Responsibility |
 |---|---|---|
 | `lib/engine/anim/graph` | Game | The graph: from its blob, its clips, an instance and a tick's seconds, it gives the instance's next state, the tick's events and root motion, and the pose between two ticks, which its inverse kinematics solvers turn toward targets in the model's space. It imports nothing from the world, scripts or the renderer. |
-| `lib/engine/anim` | Game | `Animator`, `Root_Motion` and `Ik_Targets`, the `animate` system in the `Fixed` stage, the events for systems and scripts, and the poses that `Frame_Desc.skins` takes. |
+| `lib/engine/anim` | Game | `Animator`, `Root_Motion`, `Ik_Targets` and `Joint_Attach`, the `animate` system in the `Fixed` stage, the events for systems and scripts, the poses that `Frame_Desc.skins` takes, and the joints' places for gameplay. |
 
 The data flow: in a fixed tick, the graph moves each instance from its parameters and gives the tick's events and root motion. Gameplay writes inverse kinematics targets in the same tick, from physics queries or other entities. When a frame is presented, each instance's samples are posed between the last two ticks and blended, inverse kinematics turns the pose toward the targets between the last two ticks, and the renderer skins the mesh with the palette.
 

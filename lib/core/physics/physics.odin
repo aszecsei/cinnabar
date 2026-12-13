@@ -449,7 +449,8 @@ character_desc :: proc(
 Character_Move_Flag :: enum u32 {
 	// The backend's gravity: velocity's x and z are the walk, held until the next Set_Character_Velocity, and its y is
 	// added once to the character's vertical velocity, as a jump. The backend keeps the vertical velocity and adds
-	// gravity to it, and on the ground takes the ground's velocity. Without it, velocity is the character's, as given.
+	// gravity to it, and on the ground takes the ground's velocity; gravity does not slide it on ground that it can walk
+	// on. Without it, velocity is the character's, as given.
 	Gravity,
 }
 

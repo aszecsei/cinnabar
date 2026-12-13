@@ -6,11 +6,12 @@ The animation graph poses a skeleton from clips. It takes at most one transition
 - how it ticks and how a pose is presented between ticks;
 - transitions and fades, blends, layers, events and root motion;
 - inverse kinematics, and where its targets come from;
-- the components and systems that run graphs on entities.
+- the components and systems that run graphs on entities;
+- pose queries for gameplay, and entities that hang on joints.
 
 Read [World: Time](../world/time.md#fixed-and-variable-rate) and [Content: Animation graphs](../content/kinds/animation-graphs.md#animation-graphs) first.
 
-**In this document:** [Design](#design) · [The instance](#the-instance) · [Ticks and presentation](#ticks-and-presentation) · [Transitions and fades](#transitions-and-fades) · [Blends](#blends) · [Layers](#layers) · [Events](#events) · [Root motion](#root-motion) · [Inverse kinematics](#inverse-kinematics) · [The ECS](#the-ecs) · [Driving an Animator](#driving-an-animator) · [Events in the world](#events-in-the-world) · [Scripts](#scripts) · [The sample](#the-sample)
+**In this document:** [Design](#design) · [The instance](#the-instance) · [Ticks and presentation](#ticks-and-presentation) · [Transitions and fades](#transitions-and-fades) · [Blends](#blends) · [Layers](#layers) · [Events](#events) · [Root motion](#root-motion) · [Inverse kinematics](#inverse-kinematics) · [The ECS](#the-ecs) · [Driving an Animator](#driving-an-animator) · [Attach points and pose queries](#attach-points-and-pose-queries) · [Events in the world](#events-in-the-world) · [Scripts](#scripts) · [The sample](#the-sample)
 
 ## Design
 
@@ -21,7 +22,7 @@ Read [World: Time](../world/time.md#fixed-and-variable-rate) and [Content: Anima
    - when a pose is presented, the inverse kinematics targets, in the model's space.
 
    Its outputs are the instance's next state, a `Tick_Output` with the tick's events and root motion, and the pose that `present` writes. It does not read gameplay state, and it does not move an entity. Gameplay sets parameters, reads the outputs, and acts on them. The package cannot name `ecs.World` or `Transform`, so the compiler keeps this rule.
-2. **A tick makes samples, and presentation poses them.** A tick does not pose the skeleton. It keeps up to `MAX_SAMPLES` (16) samples among its layers: each is a clip, its time, the last tick's step, and its weight after the tick and before it. `present` samples each clip between the last two ticks and blends them, so a pose is posed once a presented frame, not once a tick, and only for what is drawn. A fixed tick's pose would not fit in a component: a skeleton of 24 joints is about 1 KiB a pose, and interpolating needs two. A ragdoll is the exception: `tick_ragdolls` poses its Animator once a tick, at the tick, for where its parts go, with a table of graphs of its own in frame memory. The pose is not kept, and an Animator without a ragdoll is never posed in a tick ([Physics: Ragdolls](../physics/design.md#ragdolls)).
+2. **A tick makes samples, and presentation poses them.** A tick does not pose the skeleton. It keeps up to `MAX_SAMPLES` (16) samples among its layers: each is a clip, its time, the last tick's step, and its weight after the tick and before it. `present` samples each clip between the last two ticks and blends them, so a pose is posed once a presented frame, not once a tick, and only for what is drawn. A fixed tick's pose would not fit in a component: a skeleton of 24 joints is about 1 KiB a pose, and interpolating needs two. A ragdoll is an exception: `tick_ragdolls` poses its Animator once a tick, at the tick, for where its parts go, with a table of graphs of its own in frame memory. So is an Animator that has an entity attached to one of its joints, and a query for a joint's place: each poses the Animator when it is asked, and keeps nothing ([Attach points and pose queries](#attach-points-and-pose-queries)). The pose is not kept, and an Animator that none of these asks about is never posed in a tick ([Physics: Ragdolls](../physics/design.md#ragdolls)).
 3. **The instance is plain data of a fixed size.** `Instance` (768 bytes) has the parameters, each layer's state, fade and weight, and the samples. It holds no pointer and no allocation, so it can live in a component, survive a code reload, and be copied.
 4. **A trigger is seen by one tick.** A tick tests its transitions with the triggers that are set and then clears them all, whether a transition took them or not. A trigger does not wait in a state where nothing takes it.
 5. **Root motion is reported, never applied.** A tick gives the root's move and turn. `remove_root_motion` takes them out of a pose. What moves the entity is gameplay's.
@@ -182,6 +183,7 @@ A ground whose normal's y is below 0.1, steeper than 84 degrees, is a wall, and 
 | `Root_Motion` | 81 | Written only by `animate`. `translation` and `yaw` are the last tick's; `frame_translation` and `frame_yaw` are the frame's ticks one after another. An entity with it has the root motion taken out of its pose; one without it keeps the motion in the pose. |
 | `Ik_Targets` | 82 | `targets`, a target for each of the graph's inverse kinematics goals, which gameplay writes, and `previous`, the last tick's, which `animate` copies (see [Inverse kinematics](#inverse-kinematics)). Scenes do not save them, and the inspector does not show them. An entity without it gets no inverse kinematics. |
 | `Ragdoll` | 83 | Runtime only, and never saved: the ragdoll that `build_ragdoll` gives an Animator's entity, its parts' entities and joints, and whether it animates, simulates or blends back ([Physics: Ragdolls](../physics/design.md#ragdolls)). |
+| `Joint_Attach` | 84 | `joint`, a name; `offset`, `rotation` and `scale`, which place the entity in the joint's frame. The entity is a child of an Animator's entity, and the placement writes its `Local_Transform`. The editor shows the four fields, and scripts get them as `JointAttach` ([Attach points and pose queries](#attach-points-and-pose-queries)). |
 
 The frame code calls the package around the ticks:
 
@@ -193,6 +195,8 @@ The frame code calls the package around the ticks:
 | `end_frame` | At the end of the frame code, before `asset.poll` | Lets the frame's table go, since `poll` can free the blobs that it points into. Until the next `prepare`, an Animator has no graph, so a script that runs between frames, such as a main script that a reload starts or an editor's scene load, finds none. |
 | `tick_ragdolls` | In each tick, after the scripts' fixed step and before the physics tick | Poses each ragdoll's Animator at the tick, with its inverse kinematics goals solved, and moves its parts to their joints, moves a blend on, or moves a simulating ragdoll's entity to where its parts lie ([Physics: Ragdolls](../physics/design.md#ragdolls)). |
 | `send_events` | After each tick's physics events | Sends the tick's events to behaviours (see [Events in the world](#events-in-the-world)). |
+| `tick_attached` | In each tick, after the scripts' fixed step and before the tick's propagation | Places the entities that hang on joints, from their Animators' poses at the tick ([Attach points and pose queries](#attach-points-and-pose-queries)). |
+| `present_attached` | Once a frame, after the `Late` stage | Places them in the pose that `present` draws, and propagates again so their children follow. |
 | `present` | At render, after `asset.poll` | Loads the blobs again, since `poll` may have changed them, and gives each mask a weight for each of the skin's joints, which only a pose reads. It also finds each inverse kinematics goal's joints. It poses each Animator whose instance fits its graph's key, blends its driven samples over the pose, and solves its inverse kinematics goals toward its targets between their two by alpha. A simulating ragdoll then gives its parts' joints the parts' poses, and a blend moves from them back toward this pose. The result is a `render.Skin_Pose` for `Frame_Desc.skins`. It runs in every mode, so a driven pose shows in the editor's Edit, where no ticks run. |
 
 **Gameplay sets parameters, and reads outputs.**
@@ -232,6 +236,63 @@ A driver also reads the clips that it drives, without a token:
   - An `Animator` that plays only a clip has no root joint, so its driven clips keep their motion in the pose.
 - **Edit and saving.** `present` poses driven samples in every mode, so the editor can scrub in Edit with no `Update` systems running. `driven` is hidden from the field walker, so scenes do not save it and the editor does not send it as a document edit. Writes to it do not mark the component as changed.
 
+## Attach points and pose queries
+
+Gameplay asks where a joint is, and hangs entities on joints: a sword in a hand, a hitbox on a forearm, a gun in a view model's hands. Two moments need a joint's place, and they need different poses:
+- **A fixed tick** needs it for hitboxes and traces, at the tick's end.
+- **A frame that is drawn** needs it for what is drawn with the skin, in the pose that `present` gives between the last two ticks and by the Transform that the Animator's entity has when the frame ends. A gun in a first-person view model is placed by a script that moves the arms in `update`, in each frame, so a place that is a tick old swims in the hands.
+
+**Pose queries.** None of them keeps a pose. Each samples every clip of the instance, as presenting one pose does, so a system that needs several joints calls `tick_pose` once.
+
+| Call | What it gives |
+|---|---|
+| `tick_pose(s, a, has_root_motion, targets, allocator)` | An Animator's pose at the last tick, which is its pose at alpha 1: each joint's matrix in the model's space, in the skin's order. `has_root_motion` is whether the entity has a `Root_Motion`, whose root motion the pose leaves out, and `targets` are its `Ik_Targets`, or nil. It reads the instance and the frame's table, and the matrices are in `allocator`, so it is safe in `Fixed` systems' jobs that read `Animator`, with the job's temporary allocator. A driver's driven clips are not in it. It is not ok while the graph is not ready. |
+| `joint_index(s, a, name)` | A joint's index in the skin. `prepare` and `present` hash each joint's name when a graph loads, so the call compares integers, and compares the strings once, for the joint that it found. It is safe in jobs. A system that asks every tick keeps the index, which stays right while the graph and the skin do. |
+| `joint_model(s, a, name, has_root_motion, targets, allocator)` | One joint's matrix: `joint_index` and `tick_pose` together. |
+| `joint_world(s, w, entity, index)` | The joint's place in the world, and the turn of its frame without its scale, by the entity's `Transform`. It is for frame code and scripts. |
+
+The pose is the one that `present` gives at alpha 1, which a test pins: `tick_pose` and `present` use the same procedures for the graph's pose, the root motion and the goals. In a `Fixed` system after `animate`, it is the tick that the system runs in. In a script's `fixed_update` it is also that tick's, since `animate` runs before the scripts.
+
+**`Joint_Attach`.** The component keeps its entity on a joint of its parent's Animator's skin:
+
+| Field | What it holds |
+|---|---|
+| `joint` | The joint's name in the skin, of at most 64 bytes. |
+| `offset`, `rotation`, `scale` | Where the entity is in the joint's frame, in meters, and how it is turned and scaled there. They default to the joint's own frame. |
+| `binding` | Runtime only: what the name found, for the name and the skin and graph that it was found for. `Joint_Found`, `Joint_Unknown` or `Joint_Unowned`, and nothing before the first placement. |
+
+```
+entity 00000000000000b2
+name = "Gun"
+parent = @00000000000000a1
+component 2 Local_Transform
+component 84 Joint_Attach
+	joint = "weapon"
+	offset = [0, 0, 0]
+	rotation = [0, 0, 0, 1]
+	scale = [1, 1, 1]
+```
+
+- **A child of the Animator's entity.** `Parent` names the owner, so the entity is active when the owner is, goes with it when it is despawned, and has its `Transform` composed with the owner's by the usual propagation. The placement writes its `Local_Transform`, and nothing else: an entity of a `Joint_Attach` that has a `Local_Transform` of its own gets it overwritten, so `offset` is where to move it. Its own children follow it as they follow any parent, in the same frame.
+- **The joint's place and turn, not its scale.** The entity stands where the joint is in the model's space, with the joint's frame, and `offset` moves it in that frame. The joint's scale is left out, so a rig in other units, or a joint that a clip squashes, does not scale what hangs on it. The entity has the owner's scale, as the skin does. A joint whose axes a clip scales to nothing leaves the entity with no size, so a clip hides what is on a joint as it hides the joint.
+- **The joint's frame is the skin's.** A joint whose bone points along +y in the rest pose gives the entity +y along the bone. The prop joints of the fps sample have the engine's axes at rest, so a mesh on one needs no turn; a bone of another rig needs `rotation`.
+- **Drawn only where a joint places it.** Until the owner has a pose, the entity's `Local_Transform` has no scale, and so have its children's `Transform`. That is while the Animator's graph loads, in the frame that starts an Animator, for a name that the skin does not have, and for a parent without an Animator. So the entity is never drawn at the owner's origin. Entities that are inactive, as an owner that is not active makes them, are not placed, and the Animator does not tick.
+- **Resolved once.** `binding` holds the joint's index for the name and for the key of the graph and skin. The name is looked up again when either changes, so a script that sets `joint`, a hot reload of the graph and a new skin all rebind, and nothing compares strings in the frames between. A name that the skin does not have, and a parent without an Animator, are logged when the binding changes to them, so once.
+- **No `Previous_Transform`.** The placement draws the entity where the skin has its joint, so it has no tick state to interpolate. An entity of a `Joint_Attach`, and its children, do not take a `Previous_Transform`: it would draw them between two placed poses.
+
+**When it is placed.** The issue asked for the entity's `Transform` from the joint in each tick, after `animate`, with a `Previous_Transform` to interpolate it. That gives a pose that is up to a tick old, and `Transform` and `Previous_Transform` in the owner's world, which an owner that moves each frame does not have. So there are two placements, each with its own pose, and one writer for the `Local_Transform`:
+
+| Call | Pose | The owner's `Transform` | Who sees it |
+|---|---|---|---|
+| `tick_attached`, in each tick after `script.fixed_update` and before the propagation | The pose at the tick's end, the same as `tick_pose`'s | The one that the tick's scripts left, since the tick's propagation composes it after they moved the owner | The physics tick, the tick's events, and `Update` systems and scripts. A hitbox on a forearm is on it in the tick that it hits in. |
+| `present_attached`, once a frame after `Late` and before the audio, the cameras and the frame | The pose that `present` draws: between the last two ticks by the clock's alpha, with the driven clips and the ragdoll as `present` has them | The one that this frame's scripts and systems left. An owner that has a `Previous_Transform` is drawn between its two, and the `Local_Transform` puts the entity at the drawn place | What is drawn, and the audio and the cameras of the frame. Its children follow in the same frame, since it propagates again, and only when an entity is attached |
+
+- **The arms of a view model** are moved by a script in `update`, and the frame's placement reads that move, so a gun and its `muzzle` and `sight` are in the hands of the frame's skin. No tick or frame lags, at 60 Hz ticks or at 144 Hz frames.
+- **In `fixed_update` and `Fixed` systems,** the entity is where the last frame placed it. The tick's own place is `joint_world`'s.
+- **A simulating ragdoll** moves its entity after the tick's placement, so what hangs on it is a tick behind in the physics tick, and where the ragdoll's parts are in the frame.
+- **Cost.** Each placement poses each Animator that has an attached entity once, with its graph, layers, driven clips and goals: in each tick and in each frame, besides the `present` of the frame. An Animator that nothing hangs on, and that no query asks about, is never posed in a tick. A query's cost is a pose.
+- **The editor.** The placement runs in Edit too, so the viewport shows an entity on its joint, and a drag of the entity changes nothing that lasts: the `Local_Transform` is written again in the next frame, and `offset` is what to edit. The panel shows `joint` as a box to type in, with no list of the skin's joints.
+
 ## Events in the world
 
 - **Recording.** A job of `animate` records its Animators' events in a job buffer. After the tick's `Fixed` systems, the flush takes the buffers in system order, then job order. Within a job, entities are in chunk order. So events never depend on the jobs' timing, and are never ordered by entity handle.
@@ -244,7 +305,7 @@ A driver also reads the clips that it drives, without a token:
 
 ## Scripts
 
-`anim.register_scripts(r, &state)`, which the game's `Register_Proc` calls, defines the `Animation` library and the `Ragdoll` library ([Physics: Ragdolls](../physics/design.md#ragdolls)), and exposes `Animator`, `Root_Motion` (read-only) and `IkTargets`, whose targets a script sets only through the calls below:
+`anim.register_scripts(r, &state)`, which the game's `Register_Proc` calls, defines the `Animation` library and the `Ragdoll` library ([Physics: Ragdolls](../physics/design.md#ragdolls)), and exposes `Animator`, `Root_Motion` (read-only), `IkTargets`, whose targets a script sets only through the calls below, and `JointAttach`:
 
 | Call | What it does |
 |---|---|
@@ -256,8 +317,10 @@ A driver also reads the clips that it drives, without a token:
 | `Animation.root_motion(entity)` | The last tick's root motion in the world, by the entity's `Transform`, and its turn about y in radians, for the script to apply. |
 | `Animation.set_ik_target(entity, goal, position, direction?)` | Sets an inverse kinematics goal's target: a `WorldPosition`, and a `vector` in the world, a two-bone goal's pole or a foot's ground's normal, or none. It takes them into the model's space by the entity's `Transform`. |
 | `Animation.set_ik_weight(entity, goal, weight)` | Sets a goal's weight, from 0 to 1. A goal starts at 0. |
+| `Animation.joint_position(entity, joint)` | The joint's place in the world at the last tick, a `WorldPosition`, by the entity's `Transform`, or `nil` while the graph loads. |
+| `Animation.joint_rotation(entity, joint)` | The turn of the joint's frame in the world at the last tick, a `Quaternion`, or `nil` while the graph loads. |
 
-- **Errors.** An entity without an `Animator`, a parameter, a layer or an inverse kinematics goal that the graph does not have, a parameter of another kind, and an entity without `IkTargets` for the inverse kinematics calls raise errors.
+- **Errors.** An entity without an `Animator`, a parameter, a layer, an inverse kinematics goal or a joint that the graph or its skin does not have, a parameter of another kind, and an entity without `IkTargets` for the inverse kinematics calls raise errors.
 - **Loading.** While a graph loads, a call does nothing, and the graph starts with its defaults.
 - **Names.** The calls find a parameter or a layer by its name's hash in the frame's table, so they run between `prepare` and `end_frame`, as all script phases do. Between frames, the calls find no graph.
 - **Events.** A behaviour gets the graph's events as `on_animation_event(name, ...)`, with the event's arguments.
@@ -284,6 +347,8 @@ The sample's animation scene, which F7 cycles to, has two foxes:
 - **The Khronos Fox's clips are in place**, so the graph names no root motion joint: the behaviour, not the clips, moves the fox.
 - **The hill.** The walking fox's path crosses a hill of two 10 degree slopes, 4.2 m from its start. The floor and the slopes have colliders for the rays. The floor is 24 m square, so the walk stays on it when the fox gets up from its ragdoll facing another way. The intro cutscene walks the fox 4 m from where it stands with the behaviour stopped, so its feet keep the clip's pose and do not follow the hill: from the fox's start, that path ends before the hill.
 - **The running fox** plays its clip without a graph.
+
+Above its head hangs a small marker cube, `Head Marker`, a child of the walking fox with a `Joint_Attach` on `b_Head_05`, 0.25 m up its frame's +y, and its own child, a smaller cube on top of it, which follows in the same frame. The placement moves them as the head turns toward the camera.
 
 The guard scene's fox plays `models/fox/guard.animation_graph`, the walking fox's states with a `bark` state that the `bark` trigger enters from any state. It plays the survey clip quickly once, under a second name with a `bark` marker, whose event plays the bark's sound. The agent's body sets `speed` from the velocity that the crowd chose ([AI: The sample](../ai/README.md#the-sample)).
 

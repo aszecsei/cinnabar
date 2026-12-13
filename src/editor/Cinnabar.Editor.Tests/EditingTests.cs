@@ -126,6 +126,9 @@ public sealed class EditingTests : IDisposable
 
         Assert.Null(FieldEditor.ForComponent(shell, 1, 1, TestFields.Of(FieldKind.F32, readOnly: true)));
 
+        var joint = FieldEditor.ForComponent(shell, 1, 1, Field(FieldKind.Text))!;
+        Assert.Equal("upper_arm.L", joint.Parse(-1, "upper_arm.L", out _)!.Text);
+
         var range = FieldEditor.ForComponent(shell, 1, 1, Field(FieldKind.Vector2))!;
         range.Current = SceneEdits.Floats(-8, 4);
         Assert.Equal([-8.0, 6.5], range.Parse(1, "6.5", out _)!.Numbers.Select(n => n.Float));

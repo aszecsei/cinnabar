@@ -294,6 +294,9 @@ public:
         OnContactAdded(character, contact, settings);
     }
     void OnContactRemoved(const CharacterVirtual* character, const BodyID& body, const SubShapeID& sub_shape) override;
+    // Ground that a character can walk on takes the slide that gravity gives it along the ground.
+    void OnContactSolve(const CharacterVirtual* character, const BodyID& body, const SubShapeID& sub_shape, RVec3Arg point, Vec3Arg normal,
+        Vec3Arg contact_velocity, const PhysicsMaterial* material, Vec3Arg velocity, Vec3& new_velocity) override;
 };
 
 // A character: Jolt's CharacterVirtual, which owns its inner body, and the velocity that it moves by.
@@ -304,6 +307,8 @@ struct Character_Slot {
     // The velocity of Set_Character_Velocity, and its Character_Move_Flags.
     Vec3 velocity = Vec3::sZero();
     uint32 move_flags = CN_CHARACTER_MOVE_GRAVITY;
+    // The part of this step's velocity that gravity gave it: no walk, no jump and no ground's velocity.
+    Vec3 fall = Vec3::sZero();
     float step_height = 0, stick_to_floor = 0, mass = 0;
     ObjectLayer layer = 0;
     bool enabled = true;
@@ -655,6 +660,20 @@ void Character_Listener::OnContactRemoved(const CharacterVirtual* character, con
     }
     c.pairs.erase(count);
     c.end_event(self.GetIndex(), body.GetIndex());
+}
+
+void Character_Listener::OnContactSolve(const CharacterVirtual* character, const BodyID&, const SubShapeID&, RVec3Arg, Vec3Arg normal, Vec3Arg,
+    const PhysicsMaterial*, Vec3Arg velocity, Vec3& new_velocity)
+{
+    // Only the first contact that stops the step's velocity has the whole fall to take: after it, the velocity is what
+    // the contacts before left, such as a push.
+    if (velocity != character->GetLinearVelocity() || character->IsSlopeTooSteep(normal)) {
+        return;
+    }
+    const Character_Slot* slot = world->bodies[world->handles[character->GetInnerBodyID().GetIndex()].index].character;
+    if (slot != nullptr) {
+        new_velocity -= slot->fall - slot->fall.Dot(normal) * normal;
+    }
 }
 
 Shape::ShapeResult create_shape(const cn_create_shape& c)
@@ -1478,14 +1497,16 @@ void step_characters(World_Impl& w, float dt)
         CharacterVirtual& character = *slot.character;
         character.UpdateGroundVelocity();
         Vec3 velocity = slot.velocity;
+        slot.fall = Vec3::sZero();
         if (slot.move_flags & CN_CHARACTER_MOVE_GRAVITY) {
             // As Jolt's own example does: on the ground and not leaving it, the ground's velocity, else the vertical
-            // velocity that it has; then gravity, the walk, and a jump once.
+            // velocity that it has; then gravity, the walk, and a jump once. What is left of a jump's rise is not a fall.
             Vec3 ground = character.GetGroundVelocity();
             float vertical = character.GetLinearVelocity().GetY();
             bool towards_ground = vertical - ground.GetY() < 0.1f;
-            velocity = character.GetGroundState() == CharacterBase::EGroundState::OnGround && towards_ground ? ground : Vec3(0, vertical, 0);
-            velocity += gravity * dt + slot.velocity;
+            bool stands = character.GetGroundState() == CharacterBase::EGroundState::OnGround && towards_ground;
+            velocity = (stands ? ground : Vec3(0, vertical, 0)) + gravity * dt + slot.velocity;
+            slot.fall = gravity * dt + (stands ? Vec3::sZero() : Vec3(0, min(vertical, 0.0f), 0));
             slot.velocity.SetY(0);
         }
         character.SetLinearVelocity(velocity);

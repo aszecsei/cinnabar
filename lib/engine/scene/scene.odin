@@ -1016,6 +1016,12 @@ write_field :: proc(
 			return "an asset's GUID, such as $9db8150cc7215ffc2708d20d77cf60bf"
 		}
 		(^format.Guid)(dst)^ = v.asset
+	case .Text:
+		if v.kind != .String && v.kind != .Name || len(v.text) > ecs.SHORT_TEXT_LENGTH {
+			return "a string of at most 64 bytes"
+		}
+		(^ecs.Short_Text)(dst)^ = {}
+		copy((^ecs.Short_Text)(dst)[:], v.text)
 	}
 	return ""
 }

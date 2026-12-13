@@ -1188,6 +1188,110 @@ character_steep_slope :: proc(t: ^testing.T, api: ^physics.Physics_API) {
 	)
 }
 
+// character_stands_still: a character that falls on a 20 degree ramp, one whose middle is 0.1 m past the edge of a box
+// and one on a tilted platform that moves stay where they stand, and a walk across the ramp does not go down it: the
+// backend's gravity presses a character to ground that it walks on, and does not slide it.
+character_stands_still :: proc(t: ^testing.T, api: ^physics.Physics_API) {
+	w := world(t, api)
+	defer api.world_destroy(w)
+	GENTLE :: f32(math.PI / 9)
+	PAST_EDGE :: physics.Body{3, 1}
+	RIDER :: physics.Body{4, 1}
+	PLATFORM :: physics.Body{7, 1}
+	PLATFORM_SHAPE :: physics.Shape{3, 1}
+	TILT :: 0.2
+	// The platform's pose after a number of ticks of 1 m/s in z.
+	platform_at :: proc(tick: int) -> (physics.Position, physics.Rotation) {
+		return {
+			0,
+			2,
+			20 + f64(tick) * f64(STEP),
+		}, {0, 0, math.sin(f32(TILT) / 2), math.cos(f32(TILT) / 2)}
+	}
+	// step_platform moves the platform on by steps and gives where a character is after them.
+	step_platform :: proc(
+		t: ^testing.T,
+		api: ^physics.Physics_API,
+		w: physics.World,
+		tick: ^int,
+		steps: int,
+	) {
+		for _ in 0 ..< steps {
+			tick^ += 1
+			position, rotation := platform_at(tick^)
+			list := physics.command_list(context.temp_allocator)
+			physics.cmd_move_kinematic(&list, PLATFORM, position, rotation, STEP)
+			testing.expect(t, physics.submit(api, w, list))
+			step_character(t, api, w, RIDER, 1)
+		}
+	}
+
+	list := physics.command_list(context.temp_allocator)
+	ramp(&list, {5, 1}, {2, 1}, GENTLE, 0)
+	physics.cmd_create_body(&list, physics.body_desc({6, 1}, BOX_SHAPE, .Static, {0, 0.5, 10}))
+	physics.cmd_create_shape(&list, PLATFORM_SHAPE, .Box, {1.5, 0.1, 1.5})
+	tick := 0
+	platform := physics.body_desc(PLATFORM, PLATFORM_SHAPE, .Kinematic, {})
+	platform.position, platform.rotation = platform_at(0)
+	physics.cmd_create_body(&list, platform)
+	// The ramp's top is 1.2 m up at its middle.
+	middle := 1 + 3 * f64(math.cos(GENTLE))
+	physics.cmd_create_character(&list, physics.character_desc(CHARACTER, {middle, 2, -1}))
+	physics.cmd_create_character(&list, physics.character_desc(PAST_EDGE, {0.6, 1.05, 10}))
+	physics.cmd_create_character(&list, physics.character_desc(RIDER, {0, 2.2, 20}))
+	testing.expect(t, physics.submit(api, w, list))
+
+	step_platform(t, api, w, &tick, 60)
+	bodies := [?]physics.Body{CHARACTER, PAST_EDGE, RIDER}
+	names := [?]string{"on the ramp", "past the edge", "on the platform"}
+	landed: [len(bodies)]physics.Position
+	for body, i in bodies {
+		landed[i] = state(api, w, body).position
+	}
+	testing.expectf(
+		t,
+		abs(landed[0].x - middle) < 0.005,
+		"the ramp stops it where it lands, at x = %v: %v",
+		middle,
+		landed[0],
+	)
+	step_platform(t, api, w, &tick, 180)
+	for body, i in bodies {
+		s, _ := character_result(api, w, body)
+		moved := s.position - landed[i]
+		if body == RIDER {
+			moved.z -= 3
+		}
+		testing.expectf(
+			t,
+			abs(moved.x) < 0.005 && abs(moved.y) < 0.005 && abs(moved.z) < 0.005,
+			"the one %s stays there for 3 s: it moved %v",
+			names[i],
+			moved,
+		)
+		testing.expectf(
+			t,
+			s.ground == .Ground,
+			"the one %s is on the ground: %v",
+			names[i],
+			s.ground,
+		)
+	}
+
+	list = physics.command_list(context.temp_allocator)
+	physics.cmd_set_character_velocity(&list, CHARACTER, {0, 0, 1}, {.Gravity})
+	testing.expect(t, physics.submit(api, w, list))
+	before := state(api, w, CHARACTER).position
+	s, _ := step_character(t, api, w, CHARACTER, 60)
+	testing.expectf(
+		t,
+		abs(s.position.z - before.z - 1) < 0.02 && abs(s.position.x - before.x) < 0.005,
+		"a walk across the ramp keeps its height: from %v to %v",
+		before,
+		s.position,
+	)
+}
+
 // character_moving_platform: a character stands on a kinematic platform that moves at 1 m/s, which carries it, and
 // its ground is the platform with the platform's velocity.
 character_moving_platform :: proc(t: ^testing.T, api: ^physics.Physics_API) {

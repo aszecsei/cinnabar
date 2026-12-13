@@ -55,6 +55,7 @@ component_types :: proc(w: ^ecs.World, allocator: runtime.Allocator) -> link.Com
 #assert(int(ecs.Field_Kind.Enum) == int(link.Field_Kind.Enum))
 #assert(int(ecs.Field_Kind.Asset) == int(link.Field_Kind.Asset))
 #assert(int(ecs.Field_Kind.Vector2) == int(link.Field_Kind.Vector2))
+#assert(int(ecs.Field_Kind.Text) == int(link.Field_Kind.Text))
 #assert(len(render.Debug_View) == len(link.Debug_View))
 #assert(int(render.Debug_View.Shadow_Cascades) == int(link.Debug_View.Shadow_Cascades))
 #assert(int(render.Debug_View.Luminance) == int(link.Debug_View.Luminance))

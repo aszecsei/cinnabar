@@ -228,6 +228,7 @@ game_update :: proc(g: ^Game, host_dt: time.Duration, h: Hooks) -> (keep_running
 		for ecs.next_tick(&ticks) {
 			ecs.run_tick_systems(&ticks, g)
 			script.fixed_update(&g.scripts, &ticks, input)
+			anim.tick_attached(&g.animation, &g.world)
 			ecs.update_transforms(&g.world)
 			anim.tick_ragdolls(&g.animation, &g.world)
 			physics.tick(&g.physics, &g.world)
@@ -267,6 +268,9 @@ game_update :: proc(g: ^Game, host_dt: time.Duration, h: Hooks) -> (keep_running
 		// While the editor's answer is due, the world's changes wait for the scripts, which see them in the next phase.
 		}
 	}
+	// What hangs on an Animator's joints is placed in the pose that this frame draws, after everything that moves the
+	// Animators' entities, and before the audio, the cameras and the frame read where it is.
+	anim.present_attached(&g.animation, &g.world)
 
 	// The device takes one writer, and the test tone is that writer when it asks to be.
 	if g.platform.audio_test_tone {

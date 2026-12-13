@@ -186,6 +186,37 @@ Line_Light :: struct {
 	cast_shadows: bool,
 }
 
+// What a light that a script adds starts as: the editor's template of the same light (see EntityCatalog.cs), in white,
+// so entity:add gives a light that shows. A field left at 0 takes its default, as in a light of the editor. Registering
+// the light components has no defaults, so a light added from the editor's inspector starts from zeros.
+DEFAULT_POINT_LIGHT :: Point_Light {
+	color        = {1, 1, 1},
+	intensity    = 10,
+	cast_shadows = true,
+}
+DEFAULT_SPOT_LIGHT :: Spot_Light {
+	color        = {1, 1, 1},
+	intensity    = 25,
+	inner_angle  = 0.45,
+	outer_angle  = 0.7,
+	cast_shadows = true,
+}
+DEFAULT_QUAD_LIGHT :: Quad_Light {
+	color        = {1, 1, 1},
+	intensity    = 4,
+	cast_shadows = true,
+}
+DEFAULT_DISK_LIGHT :: Disk_Light {
+	color        = {1, 1, 1},
+	intensity    = 4,
+	cast_shadows = true,
+}
+DEFAULT_LINE_LIGHT :: Line_Light {
+	color        = {1, 1, 1},
+	intensity    = 4,
+	cast_shadows = true,
+}
+
 // Light_Options holds the settings that any light can carry
 // (see docs/rendering/lighting-and-shadows.md#lights-and-clusters). It is a component of its own on the light's entity,
 // as a Tint is beside a Mesh_Renderer, so a light without one pays nothing and takes DEFAULT_LIGHT_OPTIONS. It applies

@@ -1144,6 +1144,8 @@ build_scene :: proc(f: ^Frame, w: ^ecs.World, hidden: []u32, skins: []Skin_Pose)
 						rows = pose_rows(pose, f.view.position),
 						previous_rows = pose_rows(last, last_camera),
 						id = entity_id(e),
+						flags = tints != nil ? INSTANCE_TINTED : 0,
+						tint = tints != nil ? tint_value(tints[i]) : {},
 					},
 				)
 				s.previous[slot], s.seen[slot] = pose, s.frame
@@ -3386,7 +3388,19 @@ draw_scene_view :: proc(
 			continue
 		}
 		first := u32(view * sf.draws_per_view) + sf.bin_offsets[bin]
-		for pipeline in pipelines {
+		// The view model's transparent draws go again over the world's pixels, which they draw over whatever is there.
+		draws := [4]gpu.Pipeline{pipelines[0], pipelines[1], {}, {}}
+		if view == VIEW_VIEW_MODEL {
+			switch {
+			case pass == .Moments:
+				draws[3] = p.moments_world
+			case pass == .Transparent && group == .Moments:
+				draws[3] = p.transparent_world
+			case pass == .Transparent && group == .Sorted:
+				draws[2], draws[3] = p.over_world[0], p.over_world[1]
+			}
+		}
+		for pipeline in draws {
 			if pipeline == {} {
 				continue
 			}

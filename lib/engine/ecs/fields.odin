@@ -32,6 +32,36 @@ Field_Kind :: enum u8 {
 	Asset,
 	// [2]f32.
 	Vector2,
+	// Short_Text: a name of up to SHORT_TEXT_LENGTH bytes.
+	Text,
+}
+
+// SHORT_TEXT_LENGTH is the most bytes that a Short_Text holds. A skin's joint name is at most as long: Blender's names
+// are at most 63 bytes.
+SHORT_TEXT_LENGTH :: 64
+
+// Short_Text is a name in a component's field: its bytes up to the first zero, or all of them. A component's storage
+// holds no pointers, so a name that scenes, scripts and the editor write lives in the component, zero-padded. Make one
+// with short_text, and read it with short_text_string.
+Short_Text :: distinct [SHORT_TEXT_LENGTH]u8
+
+// short_text makes a Short_Text of a string, cut at a character boundary if it is longer than SHORT_TEXT_LENGTH.
+short_text :: proc(text: string) -> (t: Short_Text) {
+	n := min(len(text), SHORT_TEXT_LENGTH)
+	for n > 0 && n < len(text) && text[n] & 0xc0 == 0x80 {
+		n -= 1
+	}
+	copy(t[:], text[:n])
+	return
+}
+
+// short_text_string is the text of a Short_Text, which points into t.
+short_text_string :: proc(t: ^Short_Text) -> string {
+	n := 0
+	for n < len(t) && t[n] != 0 {
+		n += 1
+	}
+	return string(t[:n])
 }
 
 // Field_Traits is what every consumer of a field kind needs to know about it, in place of a switch of its own.
@@ -66,6 +96,7 @@ FIELD_TRAITS :: [Field_Kind]Field_Traits {
 	.Entity = {size = 8, align = 8},
 	.Asset = {size = 16, align = 1},
 	.Vector2 = {size = 8, align = 4, continuous = true},
+	.Text = {size = SHORT_TEXT_LENGTH, align = 1},
 }
 
 // field_traits is the kind's row of FIELD_TRAITS.
@@ -160,6 +191,8 @@ field_kind_of :: proc(ti: ^runtime.Type_Info) -> (kind, enum_base: Field_Kind, o
 		return .Entity, {}, true
 	case format.Guid:
 		return .Asset, {}, true
+	case Short_Text:
+		return .Text, {}, true
 	}
 	#partial switch v in runtime.type_info_base(ti).variant {
 	case runtime.Type_Info_Float:

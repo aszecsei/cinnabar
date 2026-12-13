@@ -24,7 +24,11 @@ out = os.path.abspath(argv[0])
 puff_grid = os.path.abspath(argv[1])
 out_dir = os.path.dirname(out)
 
-bpy.ops.wm.read_factory_settings(use_empty=True)
+# The factory's scene without what is in it, as bpy.ops.wm.read_factory_settings(use_empty=True) leaves it. The script
+# never calls that: on a user's own profile, it deletes the Python packages of the extensions installed there.
+assert bpy.app.factory_startup, "run Blender with --factory-startup, or the scene has your own startup file's settings"
+kept = (bpy.types.Scene, bpy.types.Screen, bpy.types.WindowManager, bpy.types.WorkSpace)
+bpy.data.batch_remove([i for i in bpy.data.all_ids if not isinstance(i, kept)])
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
 # A path through smoke scatters many times. The engine's march takes one: the difference is what the scene shows.

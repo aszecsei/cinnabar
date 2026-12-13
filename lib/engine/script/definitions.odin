@@ -143,6 +143,8 @@ field_type :: proc(f: ^Field, allocator: runtime.Allocator) -> string {
 		return "WorldPosition"
 	case .Entity:
 		return "Entity?"
+	case .Text:
+		return "string"
 	case .Vector2, .Asset:
 	}
 	return "any"

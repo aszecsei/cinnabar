@@ -40,6 +40,13 @@ WORLD_STENCIL :: gpu.Stencil_State {
 	read_mask = VIEW_MODEL_STENCIL,
 }
 
+// The stencil test of the view model's transparent draws over the world's pixels: the bit clear, as the view model's own
+// draws set it. The reference is the bit, as every view model draw has it.
+VIEW_MODEL_WORLD_STENCIL :: gpu.Stencil_State {
+	compare   = .Not_Equal,
+	read_mask = VIEW_MODEL_STENCIL,
+}
+
 // Debug lines are this many pixels wide, and the part that the scene hides draws with this alpha.
 DEBUG_LINE_WIDTH :: 2
 DEBUG_HIDDEN_ALPHA :: 0.3
