@@ -144,6 +144,11 @@ field_value :: proc(
 			kind  = .Asset,
 			asset = (^format.Guid)(src)^,
 		}
+	case .Text:
+		v = {
+			kind = .String,
+			text = strings.clone(ecs.short_text_string((^ecs.Short_Text)(src)), allocator),
+		}
 	}
 	return
 }

@@ -121,6 +121,11 @@ public class WorldModelTests
         asset[0] = 0x9d;
         Assert.Equal("9d" + new string('0', 30), FieldValues.Display(Field(FieldKind.Asset), asset).Text);
         Assert.Equal("none", FieldValues.Format(Field(FieldKind.Entity, 56), data));
+        // A text field's 64 bytes are its string up to the first zero.
+        var text = new byte[64];
+        System.Text.Encoding.UTF8.GetBytes("hand.R").CopyTo(text, 0);
+        Assert.Equal(DisplayKind.Text, FieldValues.Display(Field(FieldKind.Text), text).Kind);
+        Assert.Equal("\"hand.R\"", FieldValues.Format(Field(FieldKind.Text), text));
         // A field past the end of its component's bytes has no value.
         Assert.Null(FieldValues.Format(Field(FieldKind.Quaternion, 8), new byte[16]));
     }

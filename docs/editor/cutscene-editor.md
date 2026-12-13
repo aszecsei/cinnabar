@@ -370,7 +370,7 @@ A designer poses the world in the viewport and the inspector, and keys it. A key
 
 While a cutscene holds the preview in Edit, the properties panel shows a key button after each field that a track can animate, on an entity that a binding possesses. The binding's `possess` names the entity's scene by its GUID and the entity by its scene ID, as `@<guid>/<id>`. A spawned binding's entity cannot be selected, so it has no buttons. The fields are:
 - a root's `Transform` and a child's `Local_Transform`: position (or offset), rotation and scale, which a transform track keys;
-- the other fields of a number, a bool, an integer, an enum, a `[2]f32`, a `[3]f32` or a color, which a property track keys. An `f64`, an entity, an asset and a read-only field have none.
+- the other fields of a number, a bool, an integer, an enum, a `[2]f32`, a `[3]f32` or a color, which a property track keys. An `f64`, an entity, an asset, a name and a read-only field have none.
 
 The button has four states at the playhead:
 

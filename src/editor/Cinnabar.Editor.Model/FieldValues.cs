@@ -44,7 +44,7 @@ public static class FieldValues
         FieldKind.Entity => DisplayKind.Entity,
         FieldKind.Asset => DisplayKind.Asset,
         FieldKind.Vector2 or FieldKind.Vector3 or FieldKind.Quaternion or FieldKind.Position => DisplayKind.Axes,
-        FieldKind.Enum => DisplayKind.Text,
+        FieldKind.Enum or FieldKind.Text => DisplayKind.Text,
         _ => DisplayKind.Number,
     };
 
@@ -75,6 +75,8 @@ public static class FieldValues
         {
             case FieldKind.Bool:
                 return Flag(data[0] != 0);
+            case FieldKind.Text:
+                return Text($"\"{TextOf(data)}\"");
             case FieldKind.Entity:
                 return Entity(BinaryPrimitives.ReadUInt64LittleEndian(data));
             case FieldKind.Asset:
@@ -141,6 +143,13 @@ public static class FieldValues
     /// <summary>An asset reference's 16 bytes as 32 lowercase hex digits, or "" for the zero GUID, which is none.</summary>
     public static string AssetGuid(ReadOnlySpan<byte> data) => data.IndexOfAnyExcept((byte)0) < 0 ? "" : Convert.ToHexStringLower(data);
 
+    /// <summary>A Text field's string: its bytes up to the first zero, as UTF-8.</summary>
+    public static string TextOf(ReadOnlySpan<byte> data)
+    {
+        var end = data.IndexOf((byte)0);
+        return System.Text.Encoding.UTF8.GetString(end < 0 ? data : data[..end]);
+    }
+
     public static int Size(FieldKind kind) => kind switch
     {
         FieldKind.Bool or FieldKind.I8 or FieldKind.U8 => 1,
@@ -150,6 +159,7 @@ public static class FieldValues
         FieldKind.Vector3 => 12,
         FieldKind.Quaternion or FieldKind.Asset => 16,
         FieldKind.Position => 24,
+        FieldKind.Text => 64,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "not a field of fixed size"),
     };
 

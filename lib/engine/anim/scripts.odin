@@ -24,6 +24,7 @@ register_scripts :: proc(r: ^script.Runtime, s: ^State) {
 	script.expose(r, Animator, DEFAULT_ANIMATOR)
 	script.expose(r, Root_Motion)
 	script.expose(r, Ik_Targets)
+	script.expose(r, Joint_Attach, DEFAULT_JOINT_ATTACH)
 
 	script.define(r, "Animation.set_float", proc(L: ^luau.State) -> c.int {
 			a, index, ok := parameter_args(L, .Float, write = true)
@@ -135,6 +136,24 @@ register_scripts :: proc(r: ^script.Runtime, s: ^State) {
 			set_ik_weight(t, index, f32(luau.L_checknumber(L, 3)))
 			return 0
 		}, "(entity: Entity, goal: string, weight: number) -> ()")
+	script.define(r, "Animation.joint_position", proc(L: ^luau.State) -> c.int {
+			position, _, ok := joint_args(L)
+			if !ok {
+				luau.pushnil(L)
+				return 1
+			}
+			script.push_position(L, position)
+			return 1
+		}, "(entity: Entity, joint: string) -> WorldPosition?")
+	script.define(r, "Animation.joint_rotation", proc(L: ^luau.State) -> c.int {
+			_, rotation, ok := joint_args(L)
+			if !ok {
+				luau.pushnil(L)
+				return 1
+			}
+			script.push_quaternion(L, rotation)
+			return 1
+		}, "(entity: Entity, joint: string) -> Quaternion?")
 
 	script.define(
 		r,
@@ -320,6 +339,30 @@ parameter_args :: proc(
 		script.raise(L, fmt.tprintf("the parameter %s is a %v, not a %v", name, found, kind))
 	}
 	return
+}
+
+// joint_args reads the entity and a joint's name, and gives the joint's place in the world and the turn of its frame at
+// the last tick. It raises an error for a name that the skin does not have. While the graph loads, or if it cannot
+// load, it is not ok.
+@(private = "file")
+joint_args :: proc(
+	L: ^luau.State,
+) -> (
+	position: ecs.World_Position,
+	rotation: quaternion128,
+	ok: bool,
+) {
+	a := animator_arg(L)
+	name := luau.L_checkstring(L, 2)
+	s := state_of(L)
+	if _, ready := ready_graph(s, a); !ready {
+		return
+	}
+	index, found := joint_index(s, a, string(name))
+	if !found {
+		script.raise(L, fmt.tprintf("the entity's skin has no joint %s", name))
+	}
+	return joint_world(s, script.runtime_of(L).world, script.check_entity(L, 1), index)
 }
 
 // ik_args reads the entity and an inverse kinematics goal's name, and gives the entity's Ik_Targets and the goal. It

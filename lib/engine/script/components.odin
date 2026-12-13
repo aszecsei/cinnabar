@@ -219,6 +219,8 @@ push_field :: proc(L: ^luau.State, f: ^Field, data: [^]byte) {
 		push_position(L, (^ecs.World_Position)(p)^)
 	case .Entity:
 		push_entity(L, (^ecs.Entity)(p)^)
+	case .Text:
+		luau.pushodinstring(L, ecs.short_text_string((^ecs.Short_Text)(p)))
 	case .Vector2, .Asset:
 		// In HIDDEN_KINDS, so expose never makes such a field.
 		luau.pushnil(L)
@@ -271,6 +273,20 @@ set_field :: proc(r: ^Runtime, L: ^luau.State, f: ^Field, data: [^]byte, idx: c.
 		(^ecs.World_Position)(p)^ = check_position(L, idx)
 	case .Entity:
 		(^ecs.Entity)(p)^ = luau.isnil(L, idx) ? 0 : check_entity(L, idx)
+	case .Text:
+		text := checkodinstring(L, idx)
+		if len(text) > ecs.SHORT_TEXT_LENGTH {
+			raise(
+				L,
+				fmt.aprintf(
+					"%s is at most %d bytes",
+					f.name,
+					ecs.SHORT_TEXT_LENGTH,
+					allocator = frame(r),
+				),
+			)
+		}
+		(^ecs.Short_Text)(p)^ = ecs.short_text(text)
 	case .Vector2, .Asset:
 	// In HIDDEN_KINDS, so expose never makes such a field.
 	}

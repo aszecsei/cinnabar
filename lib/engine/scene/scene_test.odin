@@ -32,6 +32,7 @@ Probe :: struct {
 	},
 	hidden: i32 `editor:"-"`,
 	span:   [2]f32,
+	label:  ecs.Short_Text,
 }
 
 @(private = "file")
@@ -148,6 +149,7 @@ component 100 Probe
 	skins.1 = $ffeeddccbbaa99887766554433221100
 	inner.amount = 7
 	span = [0.5, 2]
+	label = "upper_arm.L"
 `
 	load(&f.world, nil, parse(t, text))
 
@@ -201,6 +203,7 @@ component 100 Probe
 	)
 	testing.expect_value(t, p.inner.amount, 7)
 	testing.expect_value(t, p.span, [2]f32{0.5, 2})
+	testing.expect_value(t, ecs.short_text_string(&p.label), "upper_arm.L")
 }
 
 @(test)
@@ -240,7 +243,8 @@ fields_flatten_and_hide :: proc(t: ^testing.T) {
 	for field in fields {
 		append(&names, field.name)
 	}
-	testing.expect_value(t, len(fields), 14)
+	testing.expect_value(t, len(fields), 15)
+	testing.expect_value(t, fields[14].kind, ecs.Field_Kind.Text)
 	testing.expect_value(t, fields[13].kind, ecs.Field_Kind.Vector2)
 	testing.expect_value(t, fields[12].name, "inner.amount")
 	testing.expect_value(t, fields[12].offset, u32(offset_of(Probe, inner)))
@@ -409,6 +413,7 @@ full_probe :: proc(f: ^Fixture) -> (probe: Probe, target: ecs.Entity) {
 		model = format.Guid{1 = 9},
 		skins = {{2 = 7}, {}},
 		span = {0.25, 4},
+		label = ecs.short_text("hand.R"),
 	}
 	probe.inner.amount = 1e-9
 	return

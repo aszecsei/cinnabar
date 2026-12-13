@@ -376,6 +376,7 @@ frame :: proc(f: ^Fixture, n: int) {
 			context.user_ptr = f
 			script.fixed_update(&f.runtime, &it, {})
 		}
+		tick_attached(&f.animation, &f.world)
 		ecs.update_transforms(&f.world)
 		if f.backend != .None {
 			tick_ragdolls(&f.animation, &f.world)
