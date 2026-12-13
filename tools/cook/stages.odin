@@ -71,7 +71,7 @@ STAGE_SETTINGS := []Setting_Info {
 		key = "normal_y",
 		values = {"file", "flip"},
 		default = "file",
-		description = "Take the normal maps' green channel as the files have it, or negate it, for maps made for the other convention.",
+		description = "Take the normal maps' green channel as the files have it, or negate it, for maps whose green points down the image.",
 	},
 	{
 		key = "point_instancers",

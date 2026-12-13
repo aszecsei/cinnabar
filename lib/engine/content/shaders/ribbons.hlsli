@@ -4,7 +4,8 @@
 #define RIBBONS_HLSLI
 
 // Matches RIBBON_VERTEX_SIZE in lib/engine/render/particles.odin: a ribbon's edge at a particle, in its system's anchor's
-// space. u is the particle's share of its life, v 0 on one edge and 1 on the other, and normal faces the camera.
+// space. u is the particle's share of its life, v 0 on one edge and 1 on the other, normal faces the camera, and tangent
+// is along u.
 struct Ribbon_Vertex {
 	float3 position;
 	float u;

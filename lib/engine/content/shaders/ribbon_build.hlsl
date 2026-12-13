@@ -128,7 +128,8 @@ void cs_main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
 		Ribbon_Vertex v;
 		v.u = t;
 		v.normal = cross(side, tangent);
-		v.tangent = tangent;
+		// Toward the older particles, the way that u grows.
+		v.tangent = -tangent;
 		v.padding = 0;
 		v.color = curve_at(e.curves + CURVE_COLOR, t);
 		RWByteAddressBuffer vertices = cn_rw_buffer(push.vertices);

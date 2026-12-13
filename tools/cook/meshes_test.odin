@@ -221,6 +221,88 @@ octahedral_vectors_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, encode_tangent({1, 0, 0, 1}).y & 1, 0)
 }
 
+// tangent_gltf is a model of two meshes of the same quad, which shows its image upright from +z. Own has the tangents that
+// glTF asks for, whose bitangent is up the image, and Made has none.
+@(private = "file")
+tangent_gltf :: proc() -> string {
+	positions := [?][3]f32{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}}
+	uvs := [?][2]f32{{0, 1}, {1, 1}, {1, 0}, {0, 0}}
+	normals: [4][3]f32 = {
+		0 ..= 3 = {0, 0, 1},
+	}
+	tangents: [4][4]f32 = {
+		0 ..= 3 = {1, 0, 0, 1},
+	}
+	indices := [?]u16{0, 1, 2, 0, 2, 3}
+	buffer := make([dynamic]byte, context.temp_allocator)
+	append(&buffer, ..mem.slice_to_bytes(positions[:]))
+	append(&buffer, ..mem.slice_to_bytes(uvs[:]))
+	append(&buffer, ..mem.slice_to_bytes(normals[:]))
+	append(&buffer, ..mem.slice_to_bytes(tangents[:]))
+	append(&buffer, ..mem.slice_to_bytes(indices[:]))
+	encoded := base64.encode(buffer[:], allocator = context.temp_allocator)
+	return fmt.tprintf(
+		`{{
+  "asset": {{"version": "2.0"}},
+  "buffers": [{{"byteLength": %d, "uri": "data:application/octet-stream;base64,%s"}}],
+  "bufferViews": [
+    {{"buffer": 0, "byteOffset": 0, "byteLength": 48}},
+    {{"buffer": 0, "byteOffset": 48, "byteLength": 32}},
+    {{"buffer": 0, "byteOffset": 80, "byteLength": 48}},
+    {{"buffer": 0, "byteOffset": 128, "byteLength": 64}},
+    {{"buffer": 0, "byteOffset": 192, "byteLength": 12}}
+  ],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"}},
+    {{"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC3"}},
+    {{"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC4"}},
+    {{"bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR"}}
+  ],
+  "meshes": [
+    {{"name": "Own", "primitives": [
+      {{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1, "NORMAL": 2, "TANGENT": 3}}, "indices": 4}}
+    ]}},
+    {{"name": "Made", "primitives": [
+      {{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1, "NORMAL": 2}}, "indices": 4}}
+    ]}}
+  ],
+  "nodes": [{{"mesh": 0}}, {{"mesh": 1}}],
+  "scenes": [{{"nodes": [0, 1]}}],
+  "scene": 0
+}}`,
+		len(buffer),
+		encoded,
+	)
+}
+
+// A mesh's bitangent is along v, down the image, whether the file has tangents or the cooker makes them, so a normal map
+// looks the same on both.
+@(test)
+a_files_tangents_and_made_ones_give_the_same_frame :: proc(t: ^testing.T) {
+	tree := make_tree(t, {{"content/quad.gltf", tangent_gltf()}})
+	defer remove_tree(tree)
+	testing.expect(t, cook(tree_options(tree), {.Model}).ok)
+	meta := read_meta(t, tree, "quad.gltf")
+	for name in ([]string{"Own", "Made"}) {
+		guid, found := format.meta_subasset(meta, format.MESH_KIND, name)
+		testing.expect(t, found)
+		data, blob, ok := mesh_blob(t, tree, guid)
+		if !ok {
+			continue
+		}
+		attributes := (^format.Mesh_Attributes)(&format.blob_bytes(data, blob.attributes)[0])
+		// The mirrored u axis is -x, and cross(+z, -x) is -y, down the image.
+		testing.expectf(
+			t,
+			attributes.tangent == encode_tangent({-1, 0, 0, 1}),
+			"%s's tangent is %v",
+			name,
+			attributes.tangent,
+		)
+	}
+}
+
 // grid_gltf is a mesh of one gently bumpy square of size by size quads, which simplifies into several levels. Without
 // normals, the cooker makes flat ones, which give each corner a vertex of its own. With them, the quads share their
 // vertices, so a meshlet fills to its most triangles before its most vertices.

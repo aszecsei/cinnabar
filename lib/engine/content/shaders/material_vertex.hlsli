@@ -263,9 +263,11 @@ Material_Inputs material_inputs(Varyings i, bool front) {
 	inputs.front_facing = front;
 	inputs.time = frame.time;
 #if MATERIAL_TWO_SIDED
-	// A back face shades as the other side of the surface.
+	// A back face shades as the other side of the surface. The bitangent comes from the normal, so its sign turns too, which
+	// leaves it along v.
 	if (!front) {
 		inputs.normal = -inputs.normal;
+		inputs.tangent.w = -inputs.tangent.w;
 	}
 #endif
 	return inputs;
