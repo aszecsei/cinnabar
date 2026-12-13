@@ -6149,6 +6149,7 @@ a_decal_waits_for_its_textures_and_falls_back_to_the_default_material :: proc(t:
 			waiting,
 			textures = {
 				{offset = u32(offset_of(format.Decal_Params, base_color)), guid = guid(9)},
+				{offset = u32(offset_of(format.Decal_Params, normal)), guid = guid(10)},
 			},
 		),
 	)
@@ -6180,6 +6181,10 @@ a_decal_waits_for_its_textures_and_falls_back_to_the_default_material :: proc(t:
 
 	f, table := decal_extract(rig)
 	testing.expect(t, table.waiting)
+	// Its textures load together: the frame asks for both, and not for the second once the first is there.
+	for texture in ([]format.Guid{guid(9), guid(10)}) {
+		testing.expect(t, {texture, .Texture} in rig.r.residency.index)
+	}
 	records := f.decals.records
 	// The one that waits for its texture is left out.
 	testing.expect_value(t, len(records), 5)

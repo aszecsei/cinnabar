@@ -285,14 +285,18 @@ make_decal_use :: proc(
 	if blob.domain != .Decal || len(b.block) != size_of(format.Decal_Params) {
 		return
 	}
+	// Asks for every texture before it waits for any, so that they load together.
+	ready := true
 	for t in b.textures {
 		if t.guid == {} {
 			continue
 		}
-		if _, ready := resident_texture(&r.residency, t.guid); !ready {
-			table.waiting = true
-			return {}, true
-		}
+		_, resident := resident_texture(&r.residency, t.guid)
+		ready &&= resident
+	}
+	if !ready {
+		table.waiting = true
+		return {}, true
 	}
 	offset := u32(len(table.bytes))
 	append(&table.bytes, ..b.block)
