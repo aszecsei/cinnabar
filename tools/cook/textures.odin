@@ -478,7 +478,7 @@ Texture_Cook :: struct {
 	channel:         int,
 	// For a mask, decode the source from sRGB first, as a channel of a color texture is.
 	srgb:            bool,
-	// For a normal map, negate y: one made for the other convention.
+	// For a normal map, negate y: one whose green points down the image.
 	flip_y:          bool,
 	// For a color texture, the cutoff at which each mip's alpha keeps mip 0's coverage. 0 leaves alpha as it filters.
 	coverage_cutoff: f32,

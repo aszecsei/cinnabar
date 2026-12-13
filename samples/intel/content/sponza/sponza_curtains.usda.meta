@@ -1,5 +1,6 @@
 # cinnabar asset metadata. Keep this file next to its asset (see docs/content/identity-and-cooking.md#identity).
 guid = cc0542807a0e07763d9282a4241a2528
+normal_y = flip
 texture.pkg_a_curtains/textures/metal_door_01_BaseColor.png@color = dfcaae32910f9e0ac723dceed4dcf2d1
 texture.pkg_a_curtains/textures/metal_door_01_Normal.png@normal = 810cfe764d9d9736da910488959ba1be
 texture.pkg_a_curtains/textures/metal_door_01_Metalness.png@mask.r = 1ca5ed2e3b386206cb1368a972156454

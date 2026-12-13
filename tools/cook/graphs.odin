@@ -227,7 +227,7 @@ NODE_KINDS := []Node_Kind {
 		name = "normal_map",
 		label = "Normal Map",
 		category = "Textures",
-		description = "Samples a two-channel normal map, and gives the tangent-space normal.",
+		description = "Samples a two-channel normal map, whose green points up the image, and gives the tangent-space normal.",
 		inputs = {
 			{name = "texture", type = .Texture},
 			{name = "uv", type = .Float2, code = "inputs.uv0", default_label = "UV0"},

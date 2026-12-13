@@ -1,5 +1,6 @@
 # cinnabar asset metadata. Keep this file next to its asset (see docs/content/identity-and-cooking.md#identity).
 guid = ef3bcb678b7f7e0b58e1c39c1253dc73
+normal_y = flip
 texture.main_sponza/textures/stone_trims_01_BaseColor.png@color = 3f7c5bd8c9461180902af844a688452a
 texture.main_sponza/textures/stone_trims_01_Normal.png@normal = 5fd8423129e8c01cbe37dd1312f76987
 texture.main_sponza/textures/stone_trims_01_Metalness.png@mask.r = b67640b1352c993c4da65d6818d8cc0c

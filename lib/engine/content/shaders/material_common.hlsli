@@ -465,7 +465,7 @@ struct Material_Inputs {
 	float3 position;
 	float3 object_position;
 	float3 normal;
-	// The bitangent is cross(normal, tangent.xyz) * tangent.w.
+	// The tangent is along u. The bitangent, along v, is cross(normal, tangent.xyz) * tangent.w.
 	float4 tangent;
 	float2 uv0;
 	float2 uv1;
@@ -657,15 +657,20 @@ float4 cn_sample_level(Cn_Texture t, float2 uv, float level) {
 	return cn_texture(t).SampleLevel(cn_sampler(t), uv, level);
 }
 
-// cn_normal_map reads a tangent-space normal from a two-channel normal map (BC5), which keeps x and y.
-float3 cn_normal_map(Cn_Texture t, float2 uv) {
-	float2 xy = cn_sample(t, uv).xy * 2 - 1;
+// normal_of_texel is the tangent-space normal in a texel of a two-channel normal map (BC5), which keeps x and y. A normal
+// map's green points up the image, as glTF has it, and the tangent frame's y is along v, down the image, so y turns.
+float3 normal_of_texel(float2 texel) {
+	float2 xy = (texel * 2 - 1) * float2(1, -1);
 	return float3(xy, sqrt(saturate(1 - dot(xy, xy))));
 }
 
+// cn_normal_map reads a tangent-space normal from a normal map whose green points up the image.
+float3 cn_normal_map(Cn_Texture t, float2 uv) {
+	return normal_of_texel(cn_sample(t, uv).xy);
+}
+
 float3 cn_normal_map_level(Cn_Texture t, float2 uv, float level) {
-	float2 xy = cn_sample_level(t, uv, level).xy * 2 - 1;
-	return float3(xy, sqrt(saturate(1 - dot(xy, xy))));
+	return normal_of_texel(cn_sample_level(t, uv, level).xy);
 }
 
 float4 unpack_unorm8(uint c) {

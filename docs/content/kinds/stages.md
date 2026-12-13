@@ -118,7 +118,7 @@ A stage cooks each mesh and texture as a job of its own, the meshes first, many 
 | `collision` | `true`, `false` | `false` | Writes the meshes' collision data. |
 | `impostor` | `true`, `false` | `false` | Bakes each mesh's impostor (see [Impostors](meshes.md#impostors)). |
 | `texture_max_size` | `256` to `16384` | `4096` | Halves each texture until it fits. |
-| `normal_y` | `file`, `flip` | `file` | Negates the normal maps' green channel, for maps made for the other convention. |
+| `normal_y` | `file`, `flip` | `file` | `flip` negates the normal maps' green channel, for a stage whose maps have green down the image, such as Intel's Sponza. The engine takes green as up (see [Textures](textures.md#textures)). |
 | `point_instancers` | `instanced`, `skip`, `entities` | `instanced` | Draws each point instancer with an instance set, leaves them out, or makes an entity of each point (see [Point instancers](#point-instancers)). |
 
 ## LightUSD

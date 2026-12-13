@@ -26,9 +26,11 @@ void cs_hit(uint3 id : SV_DispatchThreadID) {
 	inputs.front_facing = tri.front;
 	inputs.time = frame.time;
 #if MATERIAL_TWO_SIDED
-	// A back face shades as the other side of the surface.
+	// A back face shades as the other side of the surface. The bitangent comes from the normal, so its sign turns too, which
+	// leaves it along v.
 	if (!tri.front) {
 		inputs.normal = -inputs.normal;
+		inputs.tangent.w = -inputs.tangent.w;
 	}
 #endif
 	Surface s = evaluate(inputs);

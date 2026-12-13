@@ -23,7 +23,7 @@ import "vendor:cgltf"
 import format "cinnabar:engine/asset/format"
 
 // Changing how the cooker cooks models changes this, which invalidates every cooked mesh.
-MODEL_COOK_VERSION :: "models 9"
+MODEL_COOK_VERSION :: "models 10"
 MODEL_EXTENSIONS :: []string{".gltf", ".glb"}
 // How much meshoptimizer weighs a meshlet's normal cone against its size, without cluster_lod: some, so culling by cone
 // works.
@@ -84,7 +84,7 @@ MODEL_SETTINGS := []Setting_Info {
 Vertex :: struct {
 	position: [3]f32,
 	normal:   [3]f32,
-	// xyz, and the bitangent's sign in w.
+	// Along u in xyz, and in w the sign that puts the bitangent along v.
 	tangent:  [4]f32,
 	uv0:      [2]f32,
 	uv1:      [2]f32,
@@ -953,8 +953,8 @@ read_primitive :: proc(
 				_ = cgltf.accessor_read_float(tangent, index, &v.tangent[0], 4)
 				v.tangent.xyz =
 					linalg.normalize0(linalg.matrix3_from_matrix4(m) * v.tangent.xyz) * mirror
-				// The mirror flips the frame's handedness, so the bitangent's sign flips too.
-				v.tangent.w = -v.tangent.w
+				// glTF's bitangent is up the image, as its normal maps' green is, and the engine's is along v, down
+				// it. The mirror flips the frame's handedness, so the file's sign gives the engine's bitangent.
 			}
 			if uv0 != nil {
 				_ = cgltf.accessor_read_float(uv0, index, &v.uv0[0], 2)

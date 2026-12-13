@@ -13,11 +13,11 @@ Meshes come from `.gltf` and `.glb` files, read with `vendor:cgltf`, and from `.
 | Stream | Contents | Size |
 |---|---|---|
 | Positions | `f32` x, y, z | 12 bytes |
-| Attributes | The normal, octahedral in a `snorm16` pair; the tangent, octahedral in a `unorm16` pair whose second value's lowest bit is the bitangent's sign (set is -1); the first UV set in `f32`; then the second UV set in `f32` and the vertex color in `unorm8`, when the file has them | 16 to 28 bytes |
+| Attributes | The normal, octahedral in a `snorm16` pair; the tangent, octahedral in a `unorm16` pair whose second value's lowest bit is the sign that puts the bitangent along `v` (set is -1); the first UV set in `f32`; then the second UV set in `f32` and the vertex color in `unorm8`, when the file has them | 16 to 28 bytes |
 | Skin | For a mesh that a node draws with a skin: four joints in `u16` and their weights in `unorm16` (see [Skins and animations](skins-and-animations.md#skin-stream)) | 16 bytes |
 
 - **Processing** with meshoptimizer: weld identical vertices, order each submesh's triangles for the vertex cache and the mesh's vertices for fetching, and build each submesh's meshlets and their levels of detail (see [Meshlets](#meshlets)). A mesh of 65 536 vertices or more then orders its vertices by their first use in the meshlets. Indices are 16-bit when the mesh has fewer than 65 536 vertices.
-- **Tangents** come from the file, or from `meshopt_generateTangents` in its MikkTSpace-compatible mode, which matches how normal maps are baked. A mesh with any primitive that has no tangents gets made tangents for all of them, so its frame is consistent.
+- **Tangents** come from the file, or from `meshopt_generateTangents` in its MikkTSpace-compatible mode, which matches how normal maps are baked. A mesh with any primitive that has no tangents gets made tangents for all of them, so its frame is consistent. The tangent is along `u` and the bitangent along `v`, down the image. A file's bitangent is up the image, as a glTF normal map's green is, so the cooker turns it, and both kinds of tangents show a normal map the same.
 - **Bounds:** the mesh and each submesh have an axis-aligned box and a sphere.
 - **Skins and animations** are `Skin` and `Animation` sub-assets of the model, with `skin.<name>` and `animation.<name>` lines, and a skinned mesh has the skin stream (see [Skins and animations](skins-and-animations.md)).
 - **Not imported:** the node hierarchy (except with `combine`), the file's materials, textures, cameras, lights and morph targets. A USD stage brings its materials, textures and hierarchy (see [Stages](stages.md)).
