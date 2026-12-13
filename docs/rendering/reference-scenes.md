@@ -133,7 +133,7 @@ It changes the scene in memory only, and does not save the `.blend`.
 - **The images** are `reference.png`, 16-bit RGB in the Standard view at an exposure of one stop, which `refdiff` reads, and `reference_agx.png`, 8-bit in AgX at no exposure, to look at.
 - **The mesh** is `reference_room.gltf` and its `.bin`, the room's object (`Cube.001`) alone, with +Y up. The room's copy in `models/` then had its mesh and materials renamed `Room`, `Wall` and `Blue` by hand, which name its slots.
 - **The arguments** after the output folder are the samples, 4096 by default, the object to export, `Cube.001` by default, and the glTF's name, `reference_room` by default. The metal scene's are `4096 Metal_Scene reference_metal`.
-- **`--factory-startup`** keeps Blender's add-ons out, which can fail to load in the background.
+- **`--factory-startup`** keeps Blender's add-ons out, which can fail to load in the background. The `build_reference.py` scripts stop without it, since their scenes start from the factory's. They empty that scene themselves and never call `read_factory_settings`, which deletes the Python packages of the extensions in a user's own profile.
 
 The fumes scene's `build_reference.py` writes its volumes and the `.blend`, and `room/render_reference.py` renders it with `Floor` as its object, whose glTF the scene does not use: it places the engine's 1 m box (`meshes/reference_fumes_floor.mesh`).
 
