@@ -696,6 +696,19 @@ float3 transform_direction(float4 rows[3], float3 d) {
 	return float3(dot(rows[0].xyz, d), dot(rows[1].xyz, d), dot(rows[2].xyz, d));
 }
 
+// mirrored is whether the rows mirror, as a negative scale on one axis or on all three does: their determinant is
+// negative. They turn a triangle's winding over then, so the vertex paths that draw a mesh give its corners in the other
+// order, and its front stays its front (see docs/rendering/gpu-scene.md#mirroring-scales).
+bool mirrored(float4 rows[3]) {
+	return dot(cross(rows[0].xyz, rows[1].xyz), rows[2].xyz) < 0;
+}
+
+// transform_tangent turns a tangent by the rows, with its bitangent's sign in w. Rows that mirror turn the cross product
+// of the normal and the tangent over, so the sign turns too, which leaves the bitangent along v.
+float4 transform_tangent(float4 rows[3], float3 tangent, float bitangent_sign) {
+	return float4(transform_direction(rows, tangent), mirrored(rows) ? -bitangent_sign : bitangent_sign);
+}
+
 // A mesh's vertex in its own space, as its buffers hold it.
 struct Mesh_Vertex {
 	float3 local;

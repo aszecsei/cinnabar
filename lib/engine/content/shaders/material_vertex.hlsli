@@ -128,9 +128,21 @@ uint draw_marks(Draw_Record d, Instance_Record instance) {
 	return draw_untraced(d) | ((((instance.flags >> INSTANCE_LAYERS_SHIFT) & 0xff) ^ 1) << MARKS_LAYERS_SHIFT);
 }
 
-// draw_index is the mesh's vertex at a corner of the draw's indices.
-uint draw_index(Draw_Record d, Mesh_Record m, uint vertex_id) {
-	return mesh_index(m, d.first + vertex_id);
+// front_vertex is the vertex of a list of triangles to draw in a vertex's place, so that the triangle's front stays its
+// front at the instance's pose: for a pose that mirrors, each triangle's last two corners change places (see mirrored).
+// A billboard's pose turns to face the camera by its scales' sizes, so it never mirrors (see billboard_rows).
+uint front_vertex(Instance_Record instance, uint vertex_id) {
+#if MATERIAL_BILLBOARD
+	return vertex_id;
+#else
+	uint corner = vertex_id % 3;
+	return mirrored(instance.rows) ? vertex_id - corner + (3 - corner) % 3 : vertex_id;
+#endif
+}
+
+// draw_index is the mesh's vertex at a corner of the draw's indices, as an instance draws it.
+uint draw_index(Draw_Record d, Mesh_Record m, Instance_Record instance, uint vertex_id) {
+	return mesh_index(m, d.first + front_vertex(instance, vertex_id));
 }
 
 // finish_vertex places a vertex of the mesh's space by its instance's pose, and moves it by the material's displacement
@@ -149,7 +161,7 @@ Material_Vertex finish_vertex_moved(Draw_Record d, Instance_Record instance, flo
 	v.previous = transform_point(instance.previous_rows, previous_local) - frame.previous_camera_offset.xyz;
 	v.local = local;
 	v.normal = transform_direction(instance.rows, normal);
-	v.tangent = float4(transform_direction(instance.rows, tangent), bitangent_sign);
+	v.tangent = transform_tangent(instance.rows, tangent, bitangent_sign);
 	v.uv0 = uv0;
 	v.uv1 = uv1;
 	v.color = color;
@@ -176,7 +188,7 @@ Material_Vertex finish_vertex_moved(Draw_Record d, Instance_Record instance, flo
 	before.position = v.previous;
 	before.object_position = previous_local;
 	before.normal = transform_direction(instance.previous_rows, normal);
-	before.tangent = float4(transform_direction(instance.previous_rows, tangent), bitangent_sign);
+	before.tangent = transform_tangent(instance.previous_rows, tangent, bitangent_sign);
 	before.time = frame.previous_time;
 	v.previous += displace(before);
 #endif
@@ -215,13 +227,14 @@ Material_Vertex load_vertex(uint vertex_id, uint instance_id) {
 	if ((d.flags & DRAW_PARTICLES) != 0) {
 		uint particle = vertex_id / d.count;
 		Instance_Record instance = cn_buffer(frame.particle_instances).Load<Instance_Record>((d.instance + particle) * sizeof(Instance_Record));
-		Material_Vertex v = place_vertex(d, m, instance, draw_index(d, m, vertex_id - particle * d.count));
+		Material_Vertex v = place_vertex(d, m, instance, draw_index(d, m, instance, vertex_id - particle * d.count));
 		v.color *= unpack_unorm8(instance.color);
 		// A particle takes no decals.
 		v.marks &= MARKS_UNTRACED;
 		return v;
 	}
-	return place_vertex(d, m, draw_instance(d, instance_id), draw_index(d, m, vertex_id));
+	Instance_Record instance = draw_instance(d, instance_id);
+	return place_vertex(d, m, instance, draw_index(d, m, instance, vertex_id));
 }
 #endif
 

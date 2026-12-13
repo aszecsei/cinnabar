@@ -2,7 +2,7 @@
 
 The persistent buffer of every instance's pose, the render origin it is relative to, stable slots, culling into bins, the acceleration structure, and the vertex paths beside vertex pulling: the mesh shader path, billboards and impostors. Read [Render extraction](../world/render-extraction.md) first.
 
-**In this document:** [Caster tracking](#caster-tracking) · [Mesh shader path](#mesh-shader-path) · [Billboards](#billboards) · [Impostors](#impostors) · [Instanced meshes](#instanced-meshes)
+**In this document:** [Caster tracking](#caster-tracking) · [Mesh shader path](#mesh-shader-path) · [Mirroring scales](#mirroring-scales) · [Billboards](#billboards) · [Impostors](#impostors) · [Instanced meshes](#instanced-meshes)
 
 The GPU scene holds every instance's record in a persistent buffer, `Gpu_Scene` in `lib/engine/render/scene.odin`: its pose and its last frame's pose as the rows of 3x4 matrices, and its entity's ID for the editor. Each frame's draw items carry the rest: the mesh, the submesh's indices and bounds, and the material.
 
@@ -58,6 +58,14 @@ With `Caps.mesh_shaders`, the opaque passes, the prepass, the shadow maps and th
 - **Turning the selection off.** `.Meshlet_Hierarchy` in `Frame_Desc.disable`, or the viewport's toggle, makes each item test every meshlet of every level. It draws the same meshlets, so it is for profiling. A paged mesh then draws from the pages that are resident and asks for no more, as only the walk writes the feedback.
 - **Debug views:** `Meshlets` colors each meshlet, and `Lod_Depth` colors each by its level (see [Debug views](post-processing.md#debug-views)). On the vertex-pulling path, every surface is one color, at level 0. An impostor is level 8, past every mesh's levels.
 - **Shadows by ray query** trace each mesh's acceleration structure, which is level 0, so a distant surface's traced shadow may differ a little from its drawn level.
+
+## Mirroring scales
+
+A negative scale on one axis, or on all three, mirrors a mesh: the determinant of its instance's rows is negative. A negative scale on two axes only turns it. The scale that counts is the whole one, of the entity, its parents and, in an [instance set](#instanced-meshes), the instance. A mirrored mesh shades as the same mesh with its vertices mirrored would, on its front and on its back:
+
+- **Its front stays its front.** A front face is clockwise on screen, and a mirror turns a triangle's winding over. So for an instance that mirrors, the vertex paths give each triangle's last two corners in the other order: the mesh shaders in `cluster_triangle`, and vertex pulling in `front_vertex`, for meshes, mesh particles and patch surfaces. Nothing after them needs to know: every pass culls the mesh's back faces, a two-sided material shades them as its other side, a sorted one draws them first, and the meshlets' normal cones, which turn with the rows, cull what the rasterizer would.
+- **Its bitangent stays along v.** The bitangent is the cross product of the normal and the tangent times a sign, and a mirror turns the product over. So `transform_tangent` turns the sign, for the vertex paths, for an impostor's pixels and for a ray's hit.
+- **What does not change.** A ray's hit has its front from the acceleration structure, which finds it in the mesh's own space, whatever the instance's scale is. An [impostor](#impostors)'s quad culls no faces, and its pixels shade as fronts. A [billboard](#billboards) takes its scales' sizes, so it never mirrors.
 
 ## Billboards
 

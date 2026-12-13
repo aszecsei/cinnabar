@@ -61,8 +61,8 @@ Hit_Triangle load_hit_triangle(uint ray) {
 	tri.local = v[0].local * w.x + v[1].local * w.y + v[2].local * w.z;
 	tri.position = corners[0] * w.x + corners[1] * w.y + corners[2] * w.z;
 	tri.normal = normalize(transform_direction(instance.rows, v[0].normal * w.x + v[1].normal * w.y + v[2].normal * w.z));
-	float3 tangent = transform_direction(instance.rows, v[0].tangent * w.x + v[1].tangent * w.y + v[2].tangent * w.z);
-	tri.tangent = float4(normalize(tangent), v[0].bitangent_sign);
+	tri.tangent = transform_tangent(instance.rows, v[0].tangent * w.x + v[1].tangent * w.y + v[2].tangent * w.z, v[0].bitangent_sign);
+	tri.tangent.xyz = normalize(tri.tangent.xyz);
 	tri.uv0 = v[0].uv0 * w.x + v[1].uv0 * w.y + v[2].uv0 * w.z;
 	tri.uv1 = v[0].uv1 * w.x + v[1].uv1 * w.y + v[2].uv1 * w.z;
 	tri.color = v[0].color * w.x + v[1].color * w.y + v[2].color * w.z;

@@ -268,7 +268,8 @@ bool impostor_surface(Impostor_Varyings i, float bias, out Impostor_Surface hit)
 	v.position = float4(i.position.xy, hit.depth, 1);
 	v.local = local;
 	v.normal = normalize(transform_direction(instance.rows, normal));
-	v.tangent = float4(normalize(transform_direction(instance.rows, tangent)), sign);
+	v.tangent = transform_tangent(instance.rows, tangent, sign);
+	v.tangent.xyz = normalize(v.tangent.xyz);
 	v.uv0 = float2(f16tof32(texel.uv), f16tof32(texel.uv >> 16));
 	v.uv1 = 0;
 	v.color = 1;

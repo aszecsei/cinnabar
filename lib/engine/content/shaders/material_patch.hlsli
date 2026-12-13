@@ -49,6 +49,7 @@ Material_Vertex load_vertex(uint vertex_id, uint instance_id) {
 	float cell = s.cell * float(1u << level);
 	float2 origin = s.root_origin + float2(node) * (cell * SURFACE_PATCH_QUADS);
 	// The vertex: a corner of a triangle of a quad of the grid.
+	vertex_id = front_vertex(instance, vertex_id);
 	uint tri = vertex_id / 3;
 	uint corner = vertex_id - tri * 3;
 	uint quad = tri >> 1;
