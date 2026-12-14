@@ -28,7 +28,7 @@ The alternative designs, and why they were not taken: `f64` positions lose preci
 
 ## Transforms
 
-- `Transform` is the world-space pose: a `World_Position`, a rotation and a scale. Every placed entity has one.
+- `Transform` is the world-space pose: a `World_Position`, a rotation and a scale. Every placed entity has one. A negative scale on one axis, or on all three, mirrors what the entity draws (see [GPU scene: Mirroring scales](../rendering/gpu-scene.md#mirroring-scales)).
 - For a root entity, `Transform` is the source of truth. A child has `Parent` and `Local_Transform`. Its `Local_Transform` holds an `f32` offset, a rotation and a scale relative to the parent, and it is the source of truth. Transform propagation writes the child's `Transform`.
 - Engine components have small explicit IDs (`TRANSFORM_ID` and others). The game registers them with `register_engine_components` in its registration procedure.
 - **Change `Parent` only with `add`, `remove` or their commands**, so the world knows that the hierarchy changed. A write through `get` or `get_write` does not reach the child lists, so scripts can only read `Parent`. The world logs a cycle, or a hierarchy deeper than 64 levels, and does not propagate it.

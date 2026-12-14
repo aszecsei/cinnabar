@@ -223,6 +223,8 @@ struct Cluster {
 	uint index;
 	uint vertex_count;
 	uint triangle_count;
+	// Whether the instance's pose mirrors, which turns its triangles over (see mirrored).
+	bool mirrored;
 };
 
 // load_cluster is a meshlet of the draw, at the instance's poses that its amplification group placed. A paged mesh's
@@ -263,6 +265,7 @@ Cluster load_cluster(uint meshlet, float4 r0, float4 r1, float4 r2, float4 p0, f
 	c.index = meshlet & ((1u << MESHLET_DEPTH_SHIFT) - 1);
 	c.vertex_count = c.meshlet.counts & 0xff;
 	c.triangle_count = (c.meshlet.counts >> 8) & 0xff;
+	c.mirrored = mirrored(c.instance.rows);
 	return c;
 }
 
@@ -288,7 +291,7 @@ Material_Vertex cluster_vertex(Cluster c, uint i) {
 // cluster_triangle is a meshlet's triangle, as indices into its vertices: three bytes, which a load of whole aligned
 // words reads from the word that they start in and, when they cross into it, the next. The streams start at multiples
 // of 4 and are padded to them, so the next word is never past the stream. Matches meshlet_triangle in
-// lib/engine/asset/format/mesh.odin.
+// lib/engine/asset/format/mesh.odin. A pose that mirrors changes the last two corners, as front_vertex does.
 uint3 cluster_triangle(Cluster c, uint i) {
 	uint at = c.triangles_offset + (c.meshlet.triangle_offset + i) * 3;
 	uint word = at & ~3u;
@@ -297,7 +300,8 @@ uint3 cluster_triangle(Cluster c, uint i) {
 	if (shift > 8) {
 		t |= cn_buffer(c.triangles).Load(word + 4) << (32 - shift);
 	}
-	return uint3(t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff);
+	uint3 corners = uint3(t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff);
+	return c.mirrored ? corners.xzy : corners;
 }
 
 #endif
